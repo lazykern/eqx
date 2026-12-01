@@ -42,6 +42,7 @@
 ```sh
 git clone https://github.com/lazykern/eqx
 cd eqx
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 ./bundle.sh install          # builds and copies eqx.app to ~/Applications and the CLI to ~/.local/bin/eqx
 eqx autostart on             # start at login (optional)
 open -n ~/Applications/eqx.app --args run
