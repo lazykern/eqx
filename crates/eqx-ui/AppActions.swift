@@ -87,13 +87,13 @@ extension EqxStore {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Quit eqx?"
-        alert.informativeText = "Quit Everything stops EQ, effects and app volume, and audio plays unprocessed.\n\nKeep EQ Running closes only the menu bar app. Your sound stays processed; open eqx again to get the menu back."
+        alert.informativeText = "Keep EQ Running hides the menu bar icon but keeps your sound processed."
         alert.addButton(withTitle: "Quit Everything")
         alert.addButton(withTitle: "Keep EQ Running")
         alert.addButton(withTitle: "Cancel")
         alert.buttons[2].keyEquivalent = "\u{1b}"
         alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Remember my choice (hold ⌥ while quitting to be asked again)"
+        alert.suppressionButton?.title = "Remember my choice"
         let r = alert.runModal()
         let remember = alert.suppressionButton?.state == .on
         switch r {
