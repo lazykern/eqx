@@ -70,7 +70,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 menu.addItem(.separator())
                 menu.addItem(.sectionHeader(title: "Apps"))
                 for app in store.apps.prefix(5) {
-                    menu.addItem(hosted(PanelAppRow(store: store, app: app)))
+                    menu.addItem(hosted(MenuAppRow(store: store, app: app)))
                 }
             }
         } else {
@@ -128,7 +128,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             parent.submenu = sub
             menu.addItem(parent)
         } else if let s = store.suggestion {
-            let it = item("Tune for \(s.hit.name)…") { [weak self] in self?.store.applyAutoEq(s.hit) }
+            let it = item("Correct for \(s.hit.name)…") { [weak self] in self?.store.applyAutoEq(s.hit) }
             it.toolTip = "Evens out the built-in tuning of \(s.hit.name) using a lab measurement. Optional; turn it off any time."
             it.isEnabled = store.autoEqApplying == nil
             menu.addItem(it)

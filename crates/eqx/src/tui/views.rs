@@ -407,7 +407,7 @@ fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_type(th.border_type)
         .border_style(Style::default().fg(if a_active { th.border_active } else { th.border_idle }))
-        .title(" AutoEQ Search (/ query · Enter search/apply) ");
+        .title(" AutoEq Search (/ query · Enter search/apply) ");
     let a_inner = a_block.inner(cols[1]);
     f.render_widget(a_block, cols[1]);
 
@@ -581,7 +581,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         Tab::Eq => " hjkl/↑↓ · Enter edit · Space on/off · a add · d del · t type · c ch · S solo · v graph · p preset",
         Tab::Effects => " ↑↓ fx · [/] or J/K param · ←→ adj · Enter edit · Space on/off · a add · e preset · {/} move · d del",
         Tab::Apps => " ↑↓ app · ←→ vol ±5% · Enter % · m mute · 0 100% · d clear",
-        Tab::Presets => " ←→ pane · ↑↓ sel · Enter load · e EQ · f FX · L lock · s save · d del · / AutoEQ",
+        Tab::Presets => " ←→ pane · ↑↓ sel · Enter load · e EQ · f FX · L lock · s save · d del · / AutoEq",
         Tab::Outputs => " ↑↓ output · Enter set default · a bind preset · T theme",
     };
     let right_hint = " ? help · ^q quit ";
@@ -648,7 +648,7 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 Line::from("  a yy Y dd v n/N Add / Yank / Paste / Delete / Graphic / Preset / R Reset"),
                 Line::styled(" Tab 2 — FX · Tab 3 — Apps · Tab 4 — Presets · Tab 5 — Outputs", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
                 Line::from("  FX: a / add FX/AU · H/L 5× · yy/Y yank/paste · [/] J/K param · {/} move"),
-                Line::from("  Presets: / filter/AutoEQ · Enter load · e EQ · f FX · L lock FX"),
+                Line::from("  Presets: / filter/AutoEq · Enter load · e EQ · f FX · L lock FX"),
                 Line::from("  Modals: Ctrl+n/p or Ctrl+j/k navigate filtered lists"),
                 Line::styled(" Press Esc or ? to close", Style::default().fg(th.muted)),
             ];

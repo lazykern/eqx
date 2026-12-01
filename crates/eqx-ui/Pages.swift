@@ -145,7 +145,7 @@ struct HeadphonesPage: View {
                     if let s = store.suggestion {
                         SuggestionBanner(store: store, suggestion: s)
                     }
-                    Text("Off for this output. To use one, search for your headphone model below or import an EqualizerAPO / AutoEQ ParametricEQ.txt file.")
+                    Text("Off for this output. To use one, search for your headphone model below or import an EqualizerAPO / AutoEq ParametricEQ.txt file.")
                         .foregroundStyle(.secondary)
                     HStack {
                         Spacer()
@@ -214,7 +214,7 @@ struct HeadphonesPage: View {
                     }
                 }
                 if !store.autoEqSearching && store.autoEqHits.isEmpty && !query.isEmpty {
-                    Text("Press Return to search the AutoEQ database (about 5,000 headphones).").font(.caption).foregroundStyle(.secondary)
+                    Text("Press Return to search the AutoEq database (about 5,000 headphones).").font(.caption).foregroundStyle(.secondary)
                 }
             }
 

@@ -267,13 +267,13 @@ fn execute_command(app: &mut App, client: &mut impl Api, raw: &str) -> bool {
             app.preset_focus = PresetFocus::AutoEq;
             app.autoeq_query = arg.to_string();
             if let Some(tx) = &app.async_tx {
-                app.message = format!("Searching AutoEQ for '{arg}'…");
+                app.message = format!("Searching AutoEq for '{arg}'…");
                 let _ = tx.send(AsyncReq::AutoEqSearch(arg.to_string()));
             } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqSearch { query: arg.to_string() })) {
                 app.autoeq_hits = r.autoeq_hits.unwrap_or_default();
                 app.autoeq_sel = 0;
                 if app.autoeq_hits.is_empty() {
-                    app.message = "no matching AutoEQ profiles".into();
+                    app.message = "no matching AutoEq profiles".into();
                 }
             }
         }
@@ -611,7 +611,6 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
         return false;
     }
 
-    // Quit ONLY on Ctrl+c or Ctrl+q (Esc only clears solo / disarms confirm)
     if mods.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c') | KeyCode::Char('q')) {
         return true;
     }
@@ -687,7 +686,6 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
         }
     }
 
-    // Tab switching (always global on ALL 5 tabs)
     match code {
         KeyCode::Tab => {
             app.tab = app.tab.next();
@@ -707,7 +705,6 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
         _ => {}
     }
 
-    // Global actions (always work on ALL 5 tabs)
     match code {
         KeyCode::Char('?') => {
             app.modal = Some(Modal::Help);
@@ -799,7 +796,6 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
             }
             return false;
         }
-        // Global Master controls (matches always-visible Master Inspector!)
         KeyCode::Char('P') => {
             start_edit(app, EditKind::Preamp);
             return false;
@@ -1296,13 +1292,13 @@ fn handle_autoeq_typing(app: &mut App, client: &mut impl Api, code: KeyCode, mod
             app.autoeq_typing = false;
             let q = app.autoeq_query.clone();
             if let Some(tx) = &app.async_tx {
-                app.message = "Searching AutoEQ…".into();
+                app.message = "Searching AutoEq…".into();
                 let _ = tx.send(AsyncReq::AutoEqSearch(q));
             } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqSearch { query: q })) {
                 app.autoeq_hits = r.autoeq_hits.unwrap_or_default();
                 app.autoeq_sel = 0;
                 if app.autoeq_hits.is_empty() {
-                    app.message = "no matching AutoEQ profiles".into();
+                    app.message = "no matching AutoEq profiles".into();
                 }
             }
         }
@@ -1372,7 +1368,7 @@ fn handle_presets_tab_key(app: &mut App, client: &mut impl Api, code: KeyCode) {
                         if let Some(s) = r.settings {
                             adopt(app, s);
                         }
-                        app.message = format!("applied AutoEQ: {}", hit.name);
+                        app.message = format!("applied AutoEq: {}", hit.name);
                     }
                 }
             }

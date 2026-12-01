@@ -40,7 +40,7 @@ struct OnboardingView: View {
                 .font(.title3)
             VStack(alignment: .leading, spacing: 10) {
                 point("slider.vertical.3", "Sound", "Pick a style like Bass boost or Vocal, or shape it yourself.")
-                point("headphones", "Headphone tuning (optional)", "Even out your headphones' built-in coloration using measurements of thousands of models.")
+                point("headphones", "Headphone correction (optional)", "Even out your headphones' built-in coloration using measurements of thousands of models.")
                 point("menubar.rectangle", "Menu bar", "Everyday controls live in the menu bar. Press ⌃⌥⌘E anywhere to turn eqx on or off.")
             }
             .padding(.top, 8)
@@ -63,7 +63,7 @@ struct OnboardingView: View {
 
     private var headphones: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Tune for your headphones? (optional)").font(.title2.weight(.semibold))
+            Text("Correct for your headphones? (optional)").font(.title2.weight(.semibold))
             Text("eqx can even out your headphones' built-in tuning using lab measurements of thousands of models. Many people find it clearer and more natural; some prefer their headphones as they are. You can turn it off any time.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

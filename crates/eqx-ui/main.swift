@@ -36,7 +36,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let app = NSApplication.shared
         let delegate = EqxUiApp()
-        delegate.isAgent = CommandLine.arguments.contains("--popover")
+        delegate.isAgent = CommandLine.arguments.contains("--agent")
         delegate.managed = CommandLine.arguments.contains("--managed")
         app.delegate = delegate
         app.setActivationPolicy(delegate.isAgent ? .accessory : .regular)

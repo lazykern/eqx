@@ -160,21 +160,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    var displayName: String {
-        switch self {
-        case .AudioUnit(let a): return a.name.isEmpty ? "AudioUnit" : a.name
-        case .Compressor: return "Compressor"
-        case .BassEnhancer: return "Bass Enhancer"
-        case .Crossfeed: return "Crossfeed"
-        case .Widener: return "Stereo Widener"
-        case .Room: return "Room Reverb"
-        case .Exciter: return "Exciter"
-        case .Tube: return "Tube Warmth"
-        case .Loudness: return "Loudness (ISO 226)"
-        case .MagicBoost: return "Magic Boost"
-        }
-    }
-
     var isEnabled: Bool {
         get {
             switch self {
@@ -335,19 +320,10 @@ struct Status: Codable, Sendable {
     var output_name: String = ""
     var active_preset: String = ""
     var sample_rate: Double = 48000.0
-    var in_rms: Double = 0.0
-    var out_rms: Double = 0.0
-    var in_l_rms: Double = 0.0
-    var in_r_rms: Double = 0.0
     var out_l_rms: Double = 0.0
     var out_r_rms: Double = 0.0
-    var in_l_peak: Double = 0.0
-    var in_r_peak: Double = 0.0
     var out_l_peak: Double = 0.0
     var out_r_peak: Double = 0.0
-    var limiter_gr_db: Double = 0.0
-    var callbacks: UInt64 = 0
-    var unsupported: UInt64 = 0
     var spectrum: [Float] = []
 }
 

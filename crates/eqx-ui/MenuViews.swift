@@ -65,7 +65,7 @@ struct DeviceIcon: View {
     }
 }
 
-struct PanelAppRow: View {
+struct MenuAppRow: View {
     @Bindable var store: EqxStore
     var app: AppInfo
 

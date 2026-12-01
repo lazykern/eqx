@@ -95,7 +95,6 @@ fn esc_never_quits_while_ctrl_q_quits_and_tabs_work_everywhere() {
     assert!(!key(&mut app, &mut c, KeyCode::Esc));
     assert!(!key(&mut app, &mut c, KeyCode::Char('2')));
     assert_eq!(app.tab, Tab::Effects);
-    // 1-5 still switch tabs on Effects tab!
     assert!(!key(&mut app, &mut c, KeyCode::Char('1')));
     assert_eq!(app.tab, Tab::Eq);
     assert!(handle_key(&mut app, &mut c, KeyCode::Char('q'), KeyModifiers::CONTROL));
@@ -199,7 +198,6 @@ fn undo_coalescing_and_ab_compare_preserve_settings() {
     handle_key(&mut app, &mut c, KeyCode::Char('r'), KeyModifiers::CONTROL);
     assert_eq!(app.settings.bands[0].gain_db, 2.5);
 
-    // First A toggle clones current into slot B (no wipe!)
     key(&mut app, &mut c, KeyCode::Char('A'));
     assert!(app.ab_is_b);
     assert_eq!(app.settings.bands[0].gain_db, 2.5);
@@ -216,7 +214,6 @@ fn effects_add_modal_edit_reorder_delete_and_global_keys_work() {
     key(&mut app, &mut c, KeyCode::Char('2'));
     assert_eq!(app.tab, Tab::Effects);
 
-    // 'a' opens unified AddEffect modal
     key(&mut app, &mut c, KeyCode::Char('a'));
     assert!(matches!(app.modal, Some(Modal::AddEffect { .. })));
     for ch in "Exciter".chars() {
@@ -226,11 +223,9 @@ fn effects_add_modal_edit_reorder_delete_and_global_keys_work() {
     assert_eq!(app.settings.effects.len(), 1);
     assert_eq!(app.settings.effects[0].name(), "Exciter");
 
-    // Global 'u' undoes even on Effects tab!
     key(&mut app, &mut c, KeyCode::Char('u'));
     assert!(app.settings.effects.is_empty());
 
-    // Add Room and cycle preset with 'e'
     key(&mut app, &mut c, KeyCode::Char('a'));
     for ch in "Room".chars() {
         key(&mut app, &mut c, KeyCode::Char(ch));
@@ -240,7 +235,6 @@ fn effects_add_modal_edit_reorder_delete_and_global_keys_work() {
     key(&mut app, &mut c, KeyCode::Char('e'));
     assert!(app.settings.effects[0].params()[1].value > rt_before);
 
-    // Double-press delete
     assert!(!handle_effects_key(&mut app, KeyCode::Char('d')));
     assert!(handle_effects_key(&mut app, KeyCode::Char('d')));
     assert!(app.settings.effects.is_empty());
@@ -346,10 +340,8 @@ fn failed_push_rolls_back_and_double_click_canvas_adds_band() {
     let before = app.settings.bands.len();
     let x = inner.x + inner.width / 2;
     let y = inner.y + 1;
-    // Single click does not add
     handle_mouse(&mut app, &mut c, MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
     assert_eq!(app.settings.bands.len(), before);
-    // Double click adds
     handle_mouse(&mut app, &mut c, MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
     assert_eq!(app.settings.bands.len(), before + 1);
 }
@@ -359,7 +351,6 @@ fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
 
-    // gt / gT tab switching
     key(&mut app, &mut c, KeyCode::Char('g'));
     key(&mut app, &mut c, KeyCode::Char('t'));
     assert_eq!(app.tab, Tab::Effects);
@@ -367,14 +358,12 @@ fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
     key(&mut app, &mut c, KeyCode::Char('T'));
     assert_eq!(app.tab, Tab::Eq);
 
-    // G / gg bottom/top jump
     key(&mut app, &mut c, KeyCode::Char('G'));
     assert_eq!(app.selected, 9);
     key(&mut app, &mut c, KeyCode::Char('g'));
     key(&mut app, &mut c, KeyCode::Char('g'));
     assert_eq!(app.selected, 0);
 
-    // H / L coarse gain, Ctrl+u / Ctrl+d ±3 dB, 0 zeros gain
     key(&mut app, &mut c, KeyCode::Char('L'));
     assert_eq!(app.settings.bands[0].gain_db, 2.0);
     handle_key(&mut app, &mut c, KeyCode::Char('u'), KeyModifiers::CONTROL);
@@ -384,7 +373,6 @@ fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
     key(&mut app, &mut c, KeyCode::Char('0'));
     assert_eq!(app.settings.bands[0].gain_db, 0.0);
 
-    // yy / Y yank & paste band
     key(&mut app, &mut c, KeyCode::Char('L'));
     key(&mut app, &mut c, KeyCode::Char('y'));
     key(&mut app, &mut c, KeyCode::Char('y'));
@@ -394,7 +382,6 @@ fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
     assert_eq!(app.settings.bands.len(), count_before + 1);
     assert_eq!(app.settings.bands[1].gain_db, 2.0);
 
-    // Ctrl+n / Ctrl+p navigation inside modal
     key(&mut app, &mut c, KeyCode::Char('p'));
     assert!(matches!(app.modal, Some(Modal::QuickPreset { sel: 0, .. })));
     handle_key(&mut app, &mut c, KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -403,7 +390,6 @@ fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
     assert!(matches!(app.modal, Some(Modal::QuickPreset { sel: 0, .. })));
     key(&mut app, &mut c, KeyCode::Esc);
 
-    // : command mode (:bypass, :preamp -3, :flat, :q)
     key(&mut app, &mut c, KeyCode::Char(':'));
     assert!(matches!(app.modal, Some(Modal::Command(_))));
     for ch in "bypass".chars() {

@@ -194,7 +194,7 @@ struct SuggestionBanner: View {
         HStack(spacing: 12) {
             Image(systemName: "headphones").font(.title2).foregroundStyle(Color.accentColor)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Tune for \(suggestion.hit.name)?").font(.body.weight(.semibold))
+                Text("Correct for \(suggestion.hit.name)?").font(.body.weight(.semibold))
                 Text("Optional. Evens out the tuning of your headphones based on a lab measurement (by \(suggestion.hit.source)). Your sound settings stay as they are, and you can turn it off any time.")
                     .font(.caption).foregroundStyle(.secondary)
             }

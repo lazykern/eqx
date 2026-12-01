@@ -189,13 +189,13 @@ pub fn run() -> i32 {
                 AsyncRes::AutoEqSearch(Ok(hits)) => {
                     app.autoeq_hits = hits;
                     app.autoeq_sel = 0;
-                    app.message = if app.autoeq_hits.is_empty() { "no matching AutoEQ profiles".into() } else { String::new() };
+                    app.message = if app.autoeq_hits.is_empty() { "no matching AutoEq profiles".into() } else { String::new() };
                 }
                 AsyncRes::AutoEqSearch(Err(e)) => app.message = e,
                 AsyncRes::AutoEqApply { name, res: Ok(s) } => {
                     app.undo.push(app.settings.clone());
                     adopt(&mut app, s);
-                    app.message = format!("applied AutoEQ: {name}");
+                    app.message = format!("applied AutoEq: {name}");
                 }
                 AsyncRes::AutoEqApply { res: Err(e), .. } => app.message = e,
             }

@@ -210,7 +210,7 @@ pub fn run(no_menubar: bool) -> i32 {
 fn supervise_menubar_ui(bin: &std::path::Path) {
     let mut recent: Vec<Instant> = Vec::new();
     loop {
-        let status = std::process::Command::new(bin).args(["--popover", "--managed"]).status();
+        let status = std::process::Command::new(bin).args(["--agent", "--managed"]).status();
         match status {
             Ok(s) if s.success() => return,
             Ok(s) => eprintln!("menu bar app exited ({s}); restarting"),

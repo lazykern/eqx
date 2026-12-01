@@ -6,7 +6,7 @@ pub const MAX_BANDS: usize = 64;
 pub const MAX_CORRECTION_BANDS: usize = 32;
 const MAX_TOTAL_BANDS: usize = MAX_BANDS + MAX_CORRECTION_BANDS;
 
-/// Per-output-device correction (AutoEQ, imported file). Runs before the sound bands and is
+/// Per-output-device correction (AutoEq, imported file). Runs before the sound bands and is
 /// never replaced by loading a preset.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -420,24 +420,6 @@ impl Limiter {
             self.min_gain = self.gain;
         }
         (out_l * self.gain, out_r * self.gain)
-    }
-
-    #[inline]
-    pub fn gain_for(&mut self, peak: f32) -> f32 {
-        let peak = if peak.is_finite() { peak } else { 0.0 };
-        let needed = if peak > self.ceiling { self.ceiling / peak } else { 1.0 };
-        if needed < self.gain {
-            self.gain = needed;
-        } else {
-            self.gain = needed + (self.gain - needed) * self.release;
-            if self.gain > 1.0 {
-                self.gain = 1.0;
-            }
-        }
-        if self.gain < self.min_gain {
-            self.min_gain = self.gain;
-        }
-        self.gain
     }
 
     pub fn take_block_gr_db(&mut self) -> f32 {
