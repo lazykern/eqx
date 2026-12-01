@@ -142,42 +142,9 @@ pub const ROOM_PRESETS: [(&str, RoomParams); 5] = [
     ("Cathedral", RoomParams { enabled: true, size: 3.0, rt60_s: 5.5, damping: 0.25, predelay_ms: 45.0, mix: 0.35 }),
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct AuParamValue {
-    pub id: u32,
-    pub name: String,
-    pub min: f64,
-    pub max: f64,
-    pub value: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AuSpec {
-    pub enabled: bool,
-    pub name: String,
-    pub subtype: String,
-    pub manufacturer: String,
-    pub params: Vec<AuParamValue>,
-}
-
-impl Default for AuSpec {
-    fn default() -> Self {
-        Self { enabled: true, name: String::new(), subtype: String::new(), manufacturer: String::new(), params: Vec::new() }
-    }
-}
-
-pub const MAX_AUS: usize = 4;
-
-pub trait BlockProcessor: Send {
-    fn process(&mut self, interleaved: &mut [f32]);
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum EffectSpec {
-    AudioUnit(AuSpec),
     Compressor(CompressorParams),
     BassEnhancer(BassParams),
     Crossfeed(CrossfeedParams),
@@ -234,7 +201,6 @@ impl EffectSpec {
 
     pub fn name(&self) -> &str {
         match self {
-            EffectSpec::AudioUnit(a) => if a.name.is_empty() { "AudioUnit" } else { &a.name },
             EffectSpec::Compressor(_) => "Compressor",
             EffectSpec::BassEnhancer(_) => "BassEnhancer",
             EffectSpec::Crossfeed(_) => "Crossfeed",
@@ -249,7 +215,6 @@ impl EffectSpec {
 
     pub fn enabled(&self) -> bool {
         match self {
-            EffectSpec::AudioUnit(c) => c.enabled,
             EffectSpec::Compressor(c) => c.enabled,
             EffectSpec::BassEnhancer(c) => c.enabled,
             EffectSpec::Crossfeed(c) => c.enabled,
@@ -264,7 +229,6 @@ impl EffectSpec {
 
     pub fn set_enabled(&mut self, on: bool) {
         match self {
-            EffectSpec::AudioUnit(c) => c.enabled = on,
             EffectSpec::Compressor(c) => c.enabled = on,
             EffectSpec::BassEnhancer(c) => c.enabled = on,
             EffectSpec::Crossfeed(c) => c.enabled = on,
@@ -279,7 +243,6 @@ impl EffectSpec {
 
     pub fn params(&self) -> Vec<ParamInfo> {
         match self {
-            EffectSpec::AudioUnit(a) => a.params.iter().map(|q| p(&q.name, q.value, q.min, q.max, ((q.max - q.min) / 100.0).max(1e-6))).collect(),
             EffectSpec::Compressor(c) => vec![
                 p("threshold dB", c.threshold_db, -60.0, 0.0, 1.0),
                 p("ratio", c.ratio, 1.0, 20.0, 0.5),
@@ -307,10 +270,6 @@ impl EffectSpec {
     pub fn set_param(&mut self, idx: usize, v: f64) {
         let Some(info) = self.params().into_iter().nth(idx) else { return };
         let v = v.clamp(info.min, info.max);
-        if let EffectSpec::AudioUnit(a) = self {
-            a.params[idx].value = v;
-            return;
-        }
         match (self, idx) {
             (EffectSpec::Compressor(c), 0) => c.threshold_db = v,
             (EffectSpec::Compressor(c), 1) => c.ratio = v,
@@ -339,10 +298,6 @@ impl EffectSpec {
     }
 
     pub fn sanitized(mut self) -> EffectSpec {
-        if let EffectSpec::AudioUnit(a) = &mut self {
-            a.params.truncate(512);
-            a.params.retain(|q| q.min.is_finite() && q.max.is_finite() && q.min <= q.max);
-        }
         for i in 0..self.params().len() {
             let v = self.params()[i].value;
             let v = if v.is_finite() { v } else { 0.0 };
@@ -457,7 +412,6 @@ pub struct MagicBoostState {
 }
 
 pub enum EffectState {
-    Au,
     Room(RoomParams),
     Compressor(CompState),
     Bass(BassState),
@@ -493,7 +447,6 @@ impl EffectState {
     pub fn new(spec: &EffectSpec, sr: f64) -> EffectState {
         let sm = smooth_alpha(sr);
         match spec {
-            EffectSpec::AudioUnit(_) => EffectState::Au,
             EffectSpec::Compressor(c) => EffectState::Compressor(CompState {
                 p: *c,
                 env: 0.0,
@@ -592,7 +545,6 @@ impl EffectState {
                 s.p = *c;
                 true
             }
-            (EffectState::Au, EffectSpec::AudioUnit(_)) => true,
             (EffectState::Room(s), EffectSpec::Room(c)) => {
                 *s = *c;
                 true
@@ -622,7 +574,6 @@ impl EffectState {
 
     pub fn enabled(&self) -> bool {
         match self {
-            EffectState::Au => true,
             EffectState::Room(p) => p.enabled,
             EffectState::Compressor(s) => s.p.enabled,
             EffectState::Bass(s) => s.p.enabled,
@@ -643,7 +594,7 @@ impl EffectState {
     #[inline]
     pub fn render(&mut self, l: f32, r: f32) -> (f32, f32) {
         match self {
-            EffectState::Au | EffectState::Room(_) => (l, r),
+            EffectState::Room(_) => (l, r),
             EffectState::Compressor(s) => {
                 approach(&mut s.threshold, s.p.threshold_db, s.sm);
                 approach(&mut s.ratio, s.p.ratio, s.sm);

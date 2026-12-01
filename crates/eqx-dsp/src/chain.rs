@@ -1,6 +1,6 @@
 use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs, ResponsePoint};
 use crate::denormal::FlushDenormals;
-use crate::effects::{BlockProcessor, EffectSpec, EffectState, MAX_AUS, MAX_EFFECTS};
+use crate::effects::{EffectSpec, EffectState, MAX_EFFECTS};
 use crate::room::Fdn;
 
 pub const MAX_BANDS: usize = 64;
@@ -263,9 +263,6 @@ pub struct Chain {
     sound: Bank,
     fx: Vec<FxSlot>,
     fdn: Fdn,
-    aus: [Option<Box<dyn BlockProcessor>>; MAX_AUS],
-    au_want: [bool; MAX_AUS],
-    au_on: [f32; MAX_AUS],
     preamp: f32,
     target_preamp: f32,
     gain_l: f32,
@@ -294,9 +291,6 @@ impl Chain {
             sound: Bank::new(MAX_BANDS),
             fx: Vec::with_capacity(MAX_EFFECTS),
             fdn: Fdn::new(),
-            aus: std::array::from_fn(|_| None),
-            au_want: [false; MAX_AUS],
-            au_on: [0.0; MAX_AUS],
             preamp: 1.0,
             target_preamp: 1.0,
             gain_l: 1.0,
@@ -402,17 +396,6 @@ impl Chain {
             }
         }
 
-        self.au_want = [false; MAX_AUS];
-        let mut k = 0;
-        for spec in s.effects[..m].iter() {
-            if let EffectSpec::AudioUnit(a) = spec {
-                if k < MAX_AUS {
-                    self.au_want[k] = a.enabled;
-                }
-                k += 1;
-            }
-        }
-
         let preamp_db = if s.auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
         self.target_preamp = db_to_lin(preamp_db) as f32;
         (self.target_gain_l, self.target_gain_r) = balance_gains(s.balance);
@@ -427,9 +410,6 @@ impl Chain {
         self.gain_l = self.target_gain_l;
         self.gain_r = self.target_gain_r;
         self.wet = if self.bypass { 0.0 } else { 1.0 };
-        for k in 0..MAX_AUS {
-            self.au_on[k] = if self.au_want[k] { 1.0 } else { 0.0 };
-        }
     }
 
     pub fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32]) {
@@ -448,13 +428,6 @@ impl Chain {
                 r[i + k] = tmp[2 * k + 1];
             }
             i += len;
-        }
-    }
-
-    pub fn install_processor(&mut self, slot: usize, p: Option<Box<dyn BlockProcessor>>) -> Option<Box<dyn BlockProcessor>> {
-        match self.aus.get_mut(slot) {
-            Some(s) => std::mem::replace(s, p),
-            None => p,
         }
     }
 
@@ -526,28 +499,6 @@ impl Chain {
         }
         if !room_used && !self.fdn.is_clean() {
             self.fdn.clear_some(frames * 64);
-        }
-        for k in 0..MAX_AUS {
-            let target = if self.au_want[k] { 1.0 } else { 0.0 };
-            let Some(p) = self.aus[k].as_mut() else {
-                self.au_on[k] = target;
-                continue;
-            };
-            if self.au_on[k] == target {
-                if target == 1.0 {
-                    p.process(buf);
-                }
-                continue;
-            }
-            let mut pre = [0f32; CHUNK * 2];
-            pre[..buf.len()].copy_from_slice(buf);
-            p.process(buf);
-            for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(pre.as_chunks::<2>().0) {
-                self.au_on[k] = ramp(self.au_on[k], target, step);
-                let g = smoothstep(self.au_on[k]);
-                f[0] = d[0] + (f[0] - d[0]) * g;
-                f[1] = d[1] + (f[1] - d[1]) * g;
-            }
         }
         let wet_target = if self.bypass { 0.0 } else { 1.0 };
         for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(dry.as_chunks::<2>().0) {

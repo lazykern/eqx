@@ -266,7 +266,7 @@ fn draw_effects_tab(f: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_type(th.border_type)
             .border_style(Style::default().fg(th.border_active))
-            .title(" Effects Chain (a add FX/AU · e preset · { } move) "),
+            .title(" Effects Chain (a add FX · e preset · { } move) "),
     );
     let mut state = TableState::default().with_selected(Some(app.eff_sel.min(app.settings.effects.len().saturating_sub(1))));
     f.render_stateful_widget(left, cols[0], &mut state);
@@ -320,7 +320,7 @@ fn draw_effects_tab(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(Paragraph::new(lines), inner);
     } else {
         f.render_widget(
-            Paragraph::new("No effects active.\nPress 'a' to add Compressor, Bass, Crossfeed, Widener, Room, Exciter, Tube, Loudness, MagicBoost, or AudioUnits.")
+            Paragraph::new("No effects active.\nPress 'a' to add Compressor, Bass, Crossfeed, Widener, Room, Exciter, Tube, Loudness or MagicBoost.")
                 .wrap(Wrap { trim: true })
                 .style(Style::default().fg(th.muted)),
             inner,
@@ -647,7 +647,7 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 Line::from("  Enter / E / Spc Edit Gain→Freq→Q (E = Freq) / Toggle band"),
                 Line::from("  a yy Y dd v n/N Add / Yank / Paste / Delete / Graphic / Preset / R Reset"),
                 Line::styled(" Tab 2 — FX · Tab 3 — Apps · Tab 4 — Presets · Tab 5 — Outputs", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
-                Line::from("  FX: a / add FX/AU · H/L 5× · yy/Y yank/paste · [/] J/K param · {/} move"),
+                Line::from("  FX: a / add FX · H/L 5× · yy/Y yank/paste · [/] J/K param · {/} move"),
                 Line::from("  Presets: / filter/AutoEq · Enter load · e EQ · f FX · L lock FX"),
                 Line::from("  Modals: Ctrl+n/p or Ctrl+j/k navigate filtered lists"),
                 Line::styled(" Press Esc or ? to close", Style::default().fg(th.muted)),
@@ -698,29 +698,20 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 r,
             );
         }
-        Modal::AddEffect { au_items, sel, filter, loading } => {
-            let mut entries: Vec<(String, bool)> = EffectSpec::KINDS.iter().map(|k| (format!("Built-in: {k}"), true)).collect();
-            for u in au_items {
-                entries.push((format!("AU: {}", u.name), false));
-            }
-            let filtered: Vec<&String> = entries
-                .iter()
-                .map(|(n, _)| n)
-                .filter(|n| filter.is_empty() || n.to_ascii_lowercase().contains(&filter.to_ascii_lowercase()))
-                .collect();
+        Modal::AddEffect { sel, filter } => {
+            let filtered: Vec<&str> = EffectSpec::KINDS.into_iter().filter(|n| filter.is_empty() || n.to_ascii_lowercase().contains(&filter.to_ascii_lowercase())).collect();
             let r = centered(area, 64, 19);
             f.render_widget(Clear, r);
             let vis = r.height.saturating_sub(3) as usize;
             let s = (*sel).min(filtered.len().saturating_sub(1));
             let start = s.saturating_sub(vis.saturating_sub(1)).min(filtered.len().saturating_sub(vis));
-            let status_txt = if *loading { " (scanning AudioUnits…)" } else { "" };
-            let mut lines = vec![Line::styled(format!(" Filter: {filter}_{status_txt}"), Style::default().fg(th.accent))];
+            let mut lines = vec![Line::styled(format!(" Filter: {filter}_"), Style::default().fg(th.accent))];
             for (i, n) in filtered.iter().enumerate().skip(start).take(vis) {
                 let st = if i == s { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
                 lines.push(Line::styled(format!(" {n} "), st));
             }
             f.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Add Effect / AudioUnit (type filter · Enter add) ")),
+                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Add Effect (type filter · Enter add) ")),
                 r,
             );
         }

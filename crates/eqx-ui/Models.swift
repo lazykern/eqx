@@ -51,22 +51,6 @@ struct BandParams: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct AuParamValue: Codable, Equatable, Identifiable, Sendable {
-    var id: UInt32
-    var name: String
-    var min: Double
-    var max: Double
-    var value: Double
-}
-
-struct AuSpec: Codable, Equatable, Sendable {
-    var enabled: Bool
-    var name: String
-    var subtype: String
-    var manufacturer: String
-    var params: [AuParamValue]
-}
-
 struct CompressorParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var threshold_db: Double = -18.0
@@ -134,7 +118,6 @@ struct MagicBoostParams: Codable, Equatable, Sendable {
 }
 
 enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
-    case AudioUnit(AuSpec)
     case Compressor(CompressorParams)
     case BassEnhancer(BassParams)
     case Crossfeed(CrossfeedParams)
@@ -147,7 +130,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
 
     var id: String {
         switch self {
-        case .AudioUnit(let a): return "au-\(a.subtype)-\(a.manufacturer)-\(a.name)"
         case .Compressor: return "comp"
         case .BassEnhancer: return "bass"
         case .Crossfeed: return "crossfeed"
@@ -163,7 +145,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     var isEnabled: Bool {
         get {
             switch self {
-            case .AudioUnit(let a): return a.enabled
             case .Compressor(let c): return c.enabled
             case .BassEnhancer(let b): return b.enabled
             case .Crossfeed(let c): return c.enabled
@@ -177,7 +158,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         }
         set {
             switch self {
-            case .AudioUnit(var a): a.enabled = newValue; self = .AudioUnit(a)
             case .Compressor(var c): c.enabled = newValue; self = .Compressor(c)
             case .BassEnhancer(var b): b.enabled = newValue; self = .BassEnhancer(b)
             case .Crossfeed(var c): c.enabled = newValue; self = .Crossfeed(c)
@@ -197,7 +177,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind)
         switch kind {
-        case "AudioUnit": self = .AudioUnit(try AuSpec(from: decoder))
         case "Compressor": self = .Compressor(try CompressorParams(from: decoder))
         case "BassEnhancer": self = .BassEnhancer(try BassParams(from: decoder))
         case "Crossfeed": self = .Crossfeed(try CrossfeedParams(from: decoder))
@@ -215,9 +194,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .AudioUnit(let a):
-            try c.encode("AudioUnit", forKey: .kind)
-            try a.encode(to: encoder)
         case .Compressor(let p):
             try c.encode("Compressor", forKey: .kind)
             try p.encode(to: encoder)
@@ -353,13 +329,6 @@ struct OutputItem: Codable, Identifiable, Equatable, Sendable {
     var is_default: Bool
 }
 
-struct AuItem: Codable, Identifiable, Equatable, Sendable {
-    var id: String { "\(subtype)-\(manufacturer)" }
-    var name: String
-    var subtype: String
-    var manufacturer: String
-}
-
 struct AutoEqHit: Codable, Identifiable, Equatable, Sendable {
     var id: String { path }
     var name: String
@@ -374,7 +343,6 @@ struct Response: Codable, Sendable {
     var presets: [String]?
     var status: Status?
     var apps: [AppInfo]?
-    var audio_units: [AuItem]?
     var outputs: [OutputItem]?
     var device_profiles: [String: String]?
     var autoeq_hits: [AutoEqHit]?

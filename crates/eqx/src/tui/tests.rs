@@ -6,7 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use crate::presets;
-use crate::proto::{AppInfo, AuItem, AutoEqHit, LoadScope, OutputItem, Request, Response, Status};
+use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, Response, Status};
 use crate::tui::input::{handle_apps_key, handle_effects_key, handle_key, handle_mouse, parse_value};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
 use crate::tui::theme::ThemeKind;
@@ -59,9 +59,6 @@ impl Api for Fake {
             }
             Request::AutoEqSearch { .. } => {
                 r.autoeq_hits = Some(vec![AutoEqHit { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "oratory1990/HD650".into() }]);
-            }
-            Request::ListAudioUnits => {
-                r.audio_units = Some(vec![AuItem { name: "Apple: AUDelay".into(), subtype: "dely".into(), manufacturer: "appl".into() }]);
             }
             _ => {}
         }

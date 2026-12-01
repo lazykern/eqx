@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use eqx_dsp::{ChannelMode, EqSettings, FilterType};
 use ratatui::layout::Rect;
 
-use crate::proto::{AppInfo, AuItem, AutoEqHit, Client, LoadScope, OutputItem, Request, Response, Status};
+use crate::proto::{AppInfo, AutoEqHit, Client, LoadScope, OutputItem, Request, Response, Status};
 use crate::tui::theme::{Theme, ThemeKind};
 
 pub trait Api {
@@ -23,13 +23,11 @@ impl Api for Client {
 }
 
 pub enum AsyncReq {
-    ListAudioUnits,
     AutoEqSearch(String),
     AutoEqApply { path: String, name: String },
 }
 
 pub enum AsyncRes {
-    AudioUnits(Result<Vec<AuItem>, String>),
     AutoEqSearch(Result<Vec<AutoEqHit>, String>),
     AutoEqApply { name: String, res: Result<EqSettings, String> },
 }
@@ -127,7 +125,7 @@ pub enum Modal {
     SavePreset(String),
     Command(String),
     Edit(Edit),
-    AddEffect { au_items: Vec<AuItem>, sel: usize, filter: String, loading: bool },
+    AddEffect { sel: usize, filter: String },
     QuickPreset { filter: String, sel: usize, scope: LoadScope },
     QuickOutput { items: Vec<OutputItem>, sel: usize },
     BindDevice { uid: String, name: String, sel: usize },

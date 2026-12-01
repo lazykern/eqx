@@ -461,8 +461,8 @@ mod tests {
         assert_eq!(s.balance, 0.1);
         let c = s.correction.as_ref().unwrap();
         assert_eq!((c.name.as_str(), c.preamp_db, c.bands.len()), ("HD 600", -6.2, 1));
-        assert!(s.effects.contains(&known_compressor()));
-        assert!(s.effects.iter().all(|e| e.name() != "Flanger"));
+        assert_eq!(s.effects.len(), 2);
+        assert_eq!(s.effects[1], known_compressor());
     }
 
     #[test]
@@ -470,7 +470,8 @@ mod tests {
         let s: EqSettings = serde_json::from_str(OLD_PRESET).unwrap();
         assert_eq!(s.bands.len(), 1);
         assert_eq!(s.preamp_db, -3.0);
-        assert!(s.effects.contains(&EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })));
+        assert_eq!(s.effects.len(), 2);
+        assert_eq!(s.effects[0], EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() }));
     }
 
     #[test]

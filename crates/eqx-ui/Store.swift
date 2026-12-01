@@ -16,8 +16,6 @@ final class EqxStore {
     var presets: [String] = []
     var apps: [AppInfo] = []
     var outputs: [OutputItem] = []
-    var audioUnits: [AuItem] = []
-    var audioUnitsLoading = false
     var deviceProfiles: [String: String] = [:]
     var corrections: [String: Correction] = [:]
     var library: [String: Correction] = [:]
@@ -580,33 +578,6 @@ final class EqxStore {
 
     // MARK: Effects
 
-    func loadAudioUnits() {
-        guard audioUnits.isEmpty, !audioUnitsLoading else { return }
-        audioUnitsLoading = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "list_audio_units"], timeoutMs: 8000)
-            Task { @MainActor [weak self] in
-                self?.audioUnitsLoading = false
-                if let items = r?.audio_units { self?.audioUnits = items }
-            }
-        }
-    }
-
-    func addAudioUnit(_ item: AuItem) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "add_audio_unit", "subtype": item.subtype, "manufacturer": item.manufacturer], timeoutMs: 5000)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let r, !r.ok {
-                    self.message = r.error ?? "Could not add \(item.name)"
-                } else if let s = r?.settings {
-                    self.beginUndoGroup()
-                    self.settings = s
-                }
-            }
-        }
-    }
-
     func effectIndex(_ kind: EffectKind) -> Int? {
         settings.effects.firstIndex { $0.kind == kind }
     }
@@ -619,8 +590,8 @@ final class EqxStore {
         mutate { s in
             if let i = s.effects.firstIndex(where: { $0.kind == kind }) {
                 s.effects[i].isEnabled = on
-            } else if on, s.effects.count < 16, let spec = kind.makeDefault() {
-                s.effects.append(spec)
+            } else if on, s.effects.count < 16 {
+                s.effects.append(kind.makeDefault())
             }
         }
     }

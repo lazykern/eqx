@@ -11,7 +11,6 @@ Capture uses a Core Audio process tap and a private aggregate device. No driver,
 | Simple, 10-band and parametric EQ | Works; parametric up to 64 bands, 8 filter types |
 | Headphone correction | Works; AutoEq search and apply, `ParametricEQ.txt` import, per output, saved headphone list |
 | Spectrum | Works in the editor window and the TUI |
-| AudioUnit hosting | In-process effect AUs only, tested with Apple's; no plugin windows |
 | Room reverb | Algorithmic, 5 presets; not convolution |
 | Compressor, bass enhancer, crossfeed, widener, loudness | Works |
 | Per-app volume | Tested with separate processes; few real apps tested |

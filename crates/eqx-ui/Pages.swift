@@ -71,22 +71,9 @@ struct AddEffectMenu: View {
             ForEach(EffectKind.builtins.filter { store.effectIndex($0) == nil }) { k in
                 Button { store.setEffect(k, on: true) } label: { Label(k.title, systemImage: k.symbol) }
             }
-            Divider()
-            Menu("Audio Units") {
-                if store.audioUnitsLoading {
-                    Text("Loading…")
-                } else if store.audioUnits.isEmpty {
-                    Text("None found")
-                } else {
-                    ForEach(store.audioUnits) { au in
-                        Button(au.name) { store.addAudioUnit(au) }
-                    }
-                }
-            }
         } label: {
             Label("Add Effect", systemImage: "plus")
         }
-        .onAppear { store.loadAudioUnits() }
         .help("Add an effect")
     }
 }

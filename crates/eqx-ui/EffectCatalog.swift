@@ -1,7 +1,7 @@
 import Foundation
 
 enum EffectKind: String, CaseIterable, Identifiable {
-    case loudness, bass, compressor, crossfeed, widener, room, exciter, tube, magicBoost, audioUnit
+    case loudness, bass, compressor, crossfeed, widener, room, exciter, tube, magicBoost
     var id: String { rawValue }
 
     var title: String {
@@ -15,7 +15,6 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .exciter: return "Clarity"
         case .tube: return "Warmth"
         case .magicBoost: return "Speaker boost"
-        case .audioUnit: return "Audio Unit"
         }
     }
 
@@ -30,7 +29,6 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .exciter: return "Adds high-frequency detail to dull recordings."
         case .tube: return "Gentle analog-style saturation."
         case .magicBoost: return "Louder, clearer sound for laptop and small speakers."
-        case .audioUnit: return "A third-party Audio Unit effect."
         }
     }
 
@@ -45,14 +43,13 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .exciter: return "sparkle"
         case .tube: return "flame"
         case .magicBoost: return "laptopcomputer"
-        case .audioUnit: return "puzzlepiece.extension"
         }
     }
 
     static let quick: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed]
     static let builtins: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed, .widener, .room, .exciter, .tube, .magicBoost]
 
-    func makeDefault() -> EffectSpec? {
+    func makeDefault() -> EffectSpec {
         switch self {
         case .loudness: return .Loudness(LoudnessParams())
         case .bass: return .BassEnhancer(BassParams())
@@ -63,7 +60,6 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .exciter: return .Exciter(ExciterParams())
         case .tube: return .Tube(TubeParams())
         case .magicBoost: return .MagicBoost(MagicBoostParams())
-        case .audioUnit: return nil
         }
     }
 }
@@ -84,7 +80,6 @@ private func ms(_ v: Double) -> String { v < 10 ? String(format: "%.1f ms", v) :
 extension EffectSpec {
     var kind: EffectKind {
         switch self {
-        case .AudioUnit: return .audioUnit
         case .Compressor: return .compressor
         case .BassEnhancer: return .bass
         case .Crossfeed: return .crossfeed
@@ -98,8 +93,7 @@ extension EffectSpec {
     }
 
     var title: String {
-        if case .AudioUnit(let a) = self { return a.name.isEmpty ? "Audio Unit" : a.name }
-        return kind.title
+        kind.title
     }
 
     var params: [EffectParam] {
@@ -149,12 +143,6 @@ extension EffectSpec {
                 EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .MagicBoost(var c) = s { c.amount = v; s = .MagicBoost(c) } },
                 EffectParam(label: "Clarity", value: p.clarity, range: 0...1, display: pct) { s, v in if case .MagicBoost(var c) = s { c.clarity = v; s = .MagicBoost(c) } },
             ]
-        case .AudioUnit(let a):
-            return a.params.enumerated().map { i, prm in
-                EffectParam(label: prm.name, value: prm.value, range: prm.min...max(prm.max, prm.min + 0.001), display: { String(format: "%.2f", $0) }) { s, v in
-                    if case .AudioUnit(var c) = s, i < c.params.count { c.params[i].value = v; s = .AudioUnit(c) }
-                }
-            }
         }
     }
 }
