@@ -74,37 +74,21 @@ extension EqxStore {
         settings.effects.filter { $0.isEnabled && !EffectKind.quick.contains($0.kind) }.count
     }
 
-    /// Asks whether to stop audio processing too or only close the menu bar app, unless a choice was remembered.
+    /// Asks whether to stop audio processing too or only close the menu bar app.
     func confirmQuitAll() {
-        let key = "quitChoice"
         guard connected else { NSApp.terminate(nil); return }
-        let askAnyway = NSEvent.modifierFlags.contains(.option)
-        switch askAnyway ? nil : UserDefaults.standard.string(forKey: key) {
-        case "all": quitAll(); return
-        case "ui": NSApp.terminate(nil); return
-        default: break
-        }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Quit eqx?"
-        alert.informativeText = "Keep EQ Running hides the menu bar icon but keeps your sound processed."
+        alert.informativeText = "Quit Everything stops EQ for all audio. To only close the window, press ⌘W."
         alert.addButton(withTitle: "Quit Everything")
         alert.addButton(withTitle: "Keep EQ Running")
         alert.addButton(withTitle: "Cancel")
         alert.buttons[2].keyEquivalent = "\u{1b}"
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Remember my choice"
-        let r = alert.runModal()
-        let remember = alert.suppressionButton?.state == .on
-        switch r {
-        case .alertFirstButtonReturn:
-            if remember { UserDefaults.standard.set("all", forKey: key) }
-            quitAll()
-        case .alertSecondButtonReturn:
-            if remember { UserDefaults.standard.set("ui", forKey: key) }
-            NSApp.terminate(nil)
-        default:
-            return
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: quitAll()
+        case .alertSecondButtonReturn: NSApp.terminate(nil)
+        default: return
         }
     }
 }
