@@ -40,6 +40,7 @@ pub struct EqSettings {
     pub balance: f64,
     pub limiter_ceiling_db: f64,
     pub bypass: bool,
+    #[serde(default, deserialize_with = "crate::effects::deserialize_effects")]
     pub effects: Vec<EffectSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solo_band: Option<usize>,

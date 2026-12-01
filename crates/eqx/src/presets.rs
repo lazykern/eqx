@@ -415,4 +415,92 @@ mod tests {
         assert_eq!(load_json::<BTreeMap<String, f64>>(&p), Some(m));
         fs::remove_dir_all(&d).unwrap();
     }
+
+    const OLD_CURRENT: &str = r#"{
+      "bands": [
+        {"kind": "LowShelf", "freq": 105.0, "gain_db": 4.5, "q": 0.71, "enabled": true, "channel": "Stereo"},
+        {"kind": "Peak", "freq": 3000.0, "gain_db": -2.0, "q": 1.4, "enabled": true}
+      ],
+      "correction": {"name": "HD 600", "enabled": true, "preamp_db": -6.2, "bands": [{"kind": "Peak", "freq": 20.0, "gain_db": 5.5, "q": 0.5, "enabled": true}]},
+      "preamp_db": -4.5,
+      "auto_preamp": false,
+      "balance": 0.1,
+      "limiter_ceiling_db": -0.3,
+      "bypass": false,
+      "effects": [
+        {"kind": "Room", "enabled": true, "size": 1.0, "rt60_s": 0.8, "damping": 0.45, "predelay_ms": 8.0, "mix": 0.2},
+        {"kind": "Compressor", "enabled": true, "threshold_db": -24.0, "ratio": 3.0, "attack_ms": 5.0, "release_ms": 120.0, "makeup_db": 3.0},
+        {"kind": "AudioUnit", "enabled": true, "name": "AUDelay", "subtype": "dely", "manufacturer": "appl", "params": [{"id": 0, "name": "dry/wet mix", "min": 0.0, "max": 100.0, "value": 50.0}]},
+        {"kind": "Flanger", "enabled": true, "depth": 0.5}
+      ]
+    }"#;
+
+    const OLD_PRESET: &str = r#"{
+      "bands": [{"kind": "HighShelf", "freq": 8000.0, "gain_db": 3.0, "q": 0.71, "enabled": true}],
+      "preamp_db": -3.0,
+      "balance": 0.0,
+      "limiter_ceiling_db": -0.3,
+      "bypass": false,
+      "effects": [
+        {"kind": "Crossfeed", "enabled": true, "level_db": -6.0, "cutoff": 700.0},
+        {"kind": "Room", "enabled": true, "size": 1.0, "rt60_s": 0.8, "damping": 0.45, "predelay_ms": 8.0, "mix": 0.15},
+        {"kind": "AudioUnit", "subtype": "rvb2", "manufacturer": "appl"}
+      ]
+    }"#;
+
+    fn known_compressor() -> EffectSpec {
+        EffectSpec::Compressor(CompressorParams { threshold_db: -24.0, ratio: 3.0, attack_ms: 5.0, release_ms: 120.0, makeup_db: 3.0, ..Default::default() })
+    }
+
+    #[test]
+    fn old_current_json_with_removed_effects_still_parses() {
+        let s: EqSettings = serde_json::from_str(OLD_CURRENT).unwrap();
+        assert_eq!(s.bands.len(), 2);
+        assert_eq!((s.bands[0].kind, s.bands[0].freq, s.bands[0].gain_db), (FilterType::LowShelf, 105.0, 4.5));
+        assert_eq!(s.preamp_db, -4.5);
+        assert_eq!(s.balance, 0.1);
+        let c = s.correction.as_ref().unwrap();
+        assert_eq!((c.name.as_str(), c.preamp_db, c.bands.len()), ("HD 600", -6.2, 1));
+        assert!(s.effects.contains(&known_compressor()));
+        assert!(s.effects.iter().all(|e| e.name() != "Flanger"));
+    }
+
+    #[test]
+    fn old_preset_with_removed_effects_still_parses() {
+        let s: EqSettings = serde_json::from_str(OLD_PRESET).unwrap();
+        assert_eq!(s.bands.len(), 1);
+        assert_eq!(s.preamp_db, -3.0);
+        assert!(s.effects.contains(&EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })));
+    }
+
+    #[test]
+    fn old_files_with_removed_effects_are_not_quarantined() {
+        let d = temp_dir("compat");
+        for (name, text) in [("current.json", OLD_CURRENT), ("old.json", OLD_PRESET)] {
+            let p = d.join(name);
+            fs::write(&p, text).unwrap();
+            let s = load_json::<EqSettings>(&p).unwrap();
+            assert!(!s.bands.is_empty() && !s.effects.is_empty());
+            assert!(p.exists());
+            assert!(!d.join(format!("{name}.bad")).exists());
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    #[ignore = "reads the real ~/.config/eqx without modifying it"]
+    fn real_config_files_parse() {
+        let dir = config_dir();
+        let mut files = vec![dir.join("current.json")];
+        if let Ok(rd) = fs::read_dir(dir.join("presets")) {
+            files.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")));
+        }
+        for p in files.iter().filter(|p| p.exists()) {
+            let text = fs::read_to_string(p).unwrap();
+            let s: EqSettings = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+            let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let raw_effects = raw.get("effects").and_then(|v| v.as_array()).map_or(0, |a| a.len());
+            println!("{}: ok, {} bands, preamp {} dB, {}/{} effects kept", p.display(), s.bands.len(), s.preamp_db, s.effects.len(), raw_effects);
+        }
+    }
 }

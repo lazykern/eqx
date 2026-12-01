@@ -886,3 +886,11 @@ fn removed_bands_and_effects_fade_out_to_exact_passthrough() {
     let delay = chain.latency_samples() * 2;
     assert_eq!(&buf[delay..], &orig[..orig.len() - delay]);
 }
+
+#[test]
+fn unknown_or_malformed_effects_are_dropped_not_fatal() {
+    let s: EqSettings = serde_json::from_str(r#"{"preamp_db":-2.0,"effects":[1,"x",{"kind":"Nope"},{"kind":"Widener","width":1.5},{"kind":"Tube","drive":"hot"}]}"#).unwrap();
+    assert_eq!(s.preamp_db, -2.0);
+    assert_eq!(s.effects, vec![EffectSpec::Widener(WidenerParams { width: 1.5, ..Default::default() })]);
+    assert!(serde_json::from_str::<EqSettings>("{}").unwrap().effects.is_empty());
+}

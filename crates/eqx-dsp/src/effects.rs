@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::biquad::{BandParams, BiquadState, Coeffs, FilterType};
 
@@ -187,6 +187,19 @@ pub enum EffectSpec {
     Tube(TubeParams),
     Loudness(LoudnessParams),
     MagicBoost(MagicBoostParams),
+}
+
+/// Decodes an effect list, dropping entries whose kind is unknown or malformed so settings
+/// saved by older versions still load.
+pub fn deserialize_effects<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<EffectSpec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Lenient {
+        Known(EffectSpec),
+        Unknown(serde::de::IgnoredAny),
+    }
+    let v: Vec<Lenient> = Vec::deserialize(d)?;
+    Ok(v.into_iter().filter_map(|e| if let Lenient::Known(s) = e { Some(s) } else { None }).collect())
 }
 
 pub struct ParamInfo {

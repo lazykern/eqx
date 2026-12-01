@@ -249,6 +249,11 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+private struct LenientEffect: Decodable {
+    let value: EffectSpec?
+    init(from decoder: Decoder) throws { value = try? EffectSpec(from: decoder) }
+}
+
 struct Correction: Codable, Equatable, Sendable {
     var name: String = ""
     var enabled: Bool = true
@@ -310,7 +315,7 @@ struct EqSettings: Codable, Equatable, Sendable {
         balance = (try? c.decode(Double.self, forKey: .balance)) ?? 0.0
         limiter_ceiling_db = (try? c.decode(Double.self, forKey: .limiter_ceiling_db)) ?? -0.3
         bypass = (try? c.decode(Bool.self, forKey: .bypass)) ?? false
-        effects = (try? c.decode([EffectSpec].self, forKey: .effects)) ?? []
+        effects = ((try? c.decode([LenientEffect].self, forKey: .effects)) ?? []).compactMap(\.value)
         solo_band = try? c.decodeIfPresent(Int.self, forKey: .solo_band)
     }
 }
