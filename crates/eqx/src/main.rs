@@ -465,14 +465,10 @@ pub(crate) fn launch_ui(args: &[String]) -> i32 {
     }
 }
 
-fn launched_from_bundle(args: &[String]) -> bool {
-    args.iter().skip(1).all(|a| a.starts_with("-psn_")) && std::env::current_exe().map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/")).unwrap_or(false)
-}
-
 fn main() {
     use clap::{CommandFactory, Parser};
     let args: Vec<String> = std::env::args().collect();
-    if launched_from_bundle(&args) {
+    if std::env::current_exe().is_ok_and(|exe| cli::is_bundle_launch(&args, &exe)) {
         std::process::exit(daemon::run(false));
     }
     if args.len() < 2 {

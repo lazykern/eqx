@@ -342,6 +342,11 @@ fn local<T>(r: Result<T, String>) -> Res<T> {
     r.map_err(Fail::Local)
 }
 
+/// Finder and `open eqx.app` start the bundle's `eqx` with no arguments (or only `-psn_*`); that runs the daemon.
+pub fn is_bundle_launch(args: &[String], exe: &std::path::Path) -> bool {
+    args.iter().skip(1).all(|a| a.starts_with("-psn_")) && exe.to_string_lossy().contains(".app/Contents/MacOS/")
+}
+
 /// Rewrites the pre-clap `eqx ctl ...` and `eqx autoeq ...` forms into the current command tree.
 pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
     let Some(first) = args.get(1) else { return args };
@@ -375,7 +380,7 @@ pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
                 Some("set") => [v(&["eq", "patch"]), tail].concat(),
                 _ => return args,
             };
-            [v(&["--json"]), new].concat()
+            if sub == Some("response") { new } else { [v(&["--json"]), new].concat() }
         }
         "autoeq" => match sub {
             Some("search") => [v(&["correction", "search"]), tail].concat(),
@@ -603,11 +608,11 @@ impl Ctx {
         }
     }
 
-    fn resolve_app(&mut self, query: &str) -> Res<(String, String)> {
+    fn resolve_app(&mut self, query: &str, raw_key_ok: bool) -> Res<(String, String)> {
         let apps = self.call(&Request::ListApps)?.apps.unwrap_or_default();
         match find_one(&apps, query, "app", |a| vec![a.display_name.clone(), a.key.clone()], |a| format!("{} ({})", a.display_name, a.key)) {
             Ok(a) => Ok((a.key.clone(), a.display_name.clone())),
-            Err(_) if !apps.iter().any(|a| a.display_name.to_lowercase().contains(&query.to_lowercase()) || a.key.to_lowercase().contains(&query.to_lowercase())) => Ok((query.to_string(), query.to_string())),
+            Err(_) if raw_key_ok && !apps.iter().any(|a| a.display_name.to_lowercase().contains(&query.to_lowercase()) || a.key.to_lowercase().contains(&query.to_lowercase())) => Ok((query.to_string(), query.to_string())),
             Err(e) => Err(Fail::Local(e)),
         }
     }
@@ -1034,13 +1039,13 @@ fn app(ctx: &mut Ctx, c: AppCmd) -> Res {
             Ok(())
         }
         AppCmd::Vol { app, volume } => {
-            let (key, name) = ctx.resolve_app(&app)?;
+            let (key, name) = ctx.resolve_app(&app, app.contains('.'))?;
             let r = ctx.call(&Request::SetAppVolume { key, gain: volume })?;
             ctx.show(&r, |_| println!("{name}: {:.0}%", volume * 100.0));
             Ok(())
         }
         AppCmd::Reset { app } => {
-            let (key, name) = ctx.resolve_app(&app)?;
+            let (key, name) = ctx.resolve_app(&app, true)?;
             let r = ctx.call(&Request::ClearApp { key })?;
             ctx.show(&r, |_| println!("{name}: volume reset"));
             Ok(())
@@ -1078,6 +1083,18 @@ mod tests {
 
     fn cmd(args: &[&str]) -> Cmd {
         parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}")).cmd
+    }
+
+    #[test]
+    fn bundle_launch_detection() {
+        let app = std::path::Path::new("/Users/x/Applications/eqx.app/Contents/MacOS/eqx");
+        let bin = std::path::Path::new("/Users/x/.local/bin/eqx");
+        let a = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_bundle_launch(&a(&["eqx"]), app));
+        assert!(is_bundle_launch(&a(&["eqx", "-psn_0_12345"]), app));
+        assert!(!is_bundle_launch(&a(&["eqx", "status"]), app));
+        assert!(!is_bundle_launch(&a(&["eqx", "run", "--no-menubar"]), app));
+        assert!(!is_bundle_launch(&a(&["eqx"]), bin));
     }
 
     #[test]
@@ -1173,7 +1190,8 @@ mod tests {
         assert!(matches!(cmd(&["ctl", "au-add", "abcd", "appl"]), Cmd::Au(AuCmd::Add { .. })));
         assert!(matches!(cmd(&["ctl", "appvol", "com.spotify.client", "0.5"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
         assert!(matches!(cmd(&["ctl", "appclear", "com.spotify.client"]), Cmd::App(AppCmd::Reset { .. })));
-        assert!(matches!(cmd(&["ctl", "response", "1000"]), Cmd::Eq(EqCmd::Response { .. })));
+        let p = parse(&["ctl", "response", "1000"]).unwrap();
+        assert!(!p.json && matches!(p.cmd, Cmd::Eq(EqCmd::Response { .. })));
         assert!(matches!(cmd(&["ctl", "load", "Bass", "boost", "--fx"]), Cmd::Preset(PresetCmd::Load { fx: true, .. })));
         assert!(matches!(cmd(&["ctl", "delete-preset", "Mine"]), Cmd::Preset(PresetCmd::Rm { .. })));
         assert!(matches!(cmd(&["ctl", "set", r#"{"preamp_db":3}"#]), Cmd::Eq(EqCmd::Patch { transient: false, .. })));
