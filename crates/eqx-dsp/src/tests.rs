@@ -782,6 +782,34 @@ fn latent_effect_transitions_have_no_comb_and_constant_latency() {
 }
 
 #[test]
+fn reported_latency_is_exact_with_oversampled_effects_bypass_and_list_edits() {
+    let exciter = EqSettings { effects: vec![EffectSpec::Exciter(ExciterParams { amount: 0.0, ..Default::default() })], limiter_ceiling_db: 20.0, ..Default::default() };
+    let empty = EqSettings { limiter_ceiling_db: 20.0, ..Default::default() };
+    let bypassed = EqSettings { bypass: true, ..exciter.clone() };
+    let input = sine_stereo(2250.0, 0.3, 0.2, 2.4);
+    let mut out = input.clone();
+    let mut chain = Chain::new(SR);
+    chain.apply(&exciter);
+    let delay = chain.latency_samples() * 2;
+    let part = (0.4 * SR) as usize * 2;
+    let plan = [&exciter, &bypassed, &exciter, &empty, &exciter, &exciter];
+    for (cfg, chunk) in plan.iter().zip(out.chunks_mut(part)) {
+        chain.apply(cfg);
+        chain.process_interleaved(chunk);
+    }
+    let settled = |i: usize| i * part + (0.2 * SR) as usize * 2..(i + 1) * part;
+    assert!(out[..delay].iter().all(|x| *x == 0.0));
+    assert_eq!(&out[delay..part], &input[..part - delay]);
+    for i in [1, 2, 3, 4, 5] {
+        let r = settled(i);
+        let err = out[r.clone()].iter().zip(&input[r.start - delay..r.end - delay]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(err < 1e-6, "segment {i} misaligned, error {err}");
+    }
+    let err = out[part..2 * part].iter().zip(&input[part - delay..2 * part - delay]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(err < 1e-6, "bypass crossfade misaligned, error {err}");
+}
+
+#[test]
 fn oversampled_effects_beyond_the_latency_budget_fall_back_without_comb() {
     let exciter = EffectSpec::Exciter(ExciterParams { amount: 0.0, ..Default::default() });
     let tube = EffectSpec::Tube(TubeParams { drive: 0.0, mix: 1.0, ..Default::default() });
