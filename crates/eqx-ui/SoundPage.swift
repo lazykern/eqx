@@ -5,12 +5,20 @@ struct SoundPage: View {
     @AppStorage("soundMode") private var modeRaw = SoundMode.simple.rawValue
     @AppStorage("dbRange") private var dbRange = 12.0
 
-    private var mode: SoundMode { SoundMode(rawValue: modeRaw) ?? .simple }
+    /// The daemon's EQ type picks the editor; a daemon without types falls back to the stored choice.
+    private var mode: SoundMode { store.supportsEqTypes ? store.eqType.soundMode : (SoundMode(rawValue: modeRaw) ?? .simple) }
+
+    private var modeSelection: Binding<String> {
+        Binding(get: { mode.rawValue }, set: { raw in
+            modeRaw = raw
+            if let m = SoundMode(rawValue: raw) { store.setSoundMode(m) }
+        })
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             PageTopBar {
-                ModeStrip(items: SoundMode.allCases.map { ($0.rawValue, $0.rawValue) }, selection: $modeRaw)
+                ModeStrip(items: SoundMode.allCases.map { ($0.rawValue, $0.rawValue) }, selection: modeSelection)
             } trailing: {
                 HoldToBypassButton(store: store)
                 CompareControls(store: store)
@@ -25,6 +33,20 @@ struct SoundPage: View {
                             Text("±24 dB").tag(24.0)
                         }
                         Divider()
+                    }
+                    if mode == .graphic && store.supportsEqTypes {
+                        Picker("Graphic Bands", selection: Binding(get: { store.eqType.graphicCount ?? 10 }, set: { store.setGraphicCount($0) })) {
+                            Text("10 Bands").tag(10)
+                            Text("15 Bands").tag(15)
+                            Text("31 Bands").tag(31)
+                        }
+                        Divider()
+                    }
+                    if store.supportsEqTypes {
+                        if mode != .parametric {
+                            Button("Copy to Parametric") { store.copyToParametric() }
+                        }
+                        Button(store.resetActiveEqLabel) { store.resetActiveEq() }
                     }
                     Button("Reset to Flat") { store.resetToFlat() }
                 } label: {
@@ -95,7 +117,7 @@ struct SimpleSound: View {
                         ToneSlider(store: store, role: .treble)
                     }
                     .frame(maxWidth: 560)
-                    Text("Each slider owns one band added to the current sound (tagged BASS, MID, TREBLE in Parametric). Loading a preset replaces them.")
+                    Text(store.supportsEqTypes ? "Simple plays just these three bands. Graphic and Parametric keep their own bands for when you switch back." : "Each slider owns one band added to the current sound (tagged BASS, MID, TREBLE in Parametric). Loading a preset replaces them.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -243,9 +265,14 @@ struct GraphicSound: View {
         bands.indices.filter { bands[$0].role == .none }
     }
 
+    /// The active graphic type's centres and Q; 10 bands for a daemon without EQ types.
+    private var bandSet: (freqs: [Double], q: Double) {
+        (store.supportsEqTypes ? store.eqType.graphicSet : nil) ?? (Self.freqs, 1.41)
+    }
+
     private var isGraphic: Bool {
         let b = Self.graphicIndices(store.settings.bands).map { store.settings.bands[$0] }
-        return b.count == 10 && zip(b, Self.freqs).allSatisfy { abs($0.freq - $1) < 1 && $0.kind == .Peak }
+        return b.count == bandSet.freqs.count && zip(b, bandSet.freqs).allSatisfy { abs($0.freq / $1 - 1) < 0.03 && $0.kind == .Peak }
     }
 
     var body: some View {
@@ -256,8 +283,8 @@ struct GraphicSound: View {
                 .panel()
             if isGraphic {
                 HStack(spacing: 0) {
-                    ForEach(0..<10, id: \.self) { i in
-                        Fader(store: store, slot: i, range: dbRange)
+                    ForEach(Array(bandSet.freqs.enumerated()), id: \.offset) { i, f in
+                        Fader(store: store, slot: i, freq: f, range: dbRange)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -266,11 +293,11 @@ struct GraphicSound: View {
                 VStack(spacing: 10) {
                     Text("This sound uses \(Self.graphicIndices(store.settings.bands).count) custom bands.")
                         .font(.headline)
-                    Text("The graphic editor works with 10 fixed bands. Converting keeps the curve as close as possible, but fine details may be lost. Tone bands from Simple are kept as they are.")
+                    Text(store.supportsEqTypes ? "The graphic editor works with \(bandSet.freqs.count) fixed bands. Converting keeps the curve as close as possible, but fine details may be lost." : "The graphic editor works with 10 fixed bands. Converting keeps the curve as close as possible, but fine details may be lost. Tone bands from Simple are kept as they are.")
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
-                    Button("Convert to 10 Bands") { convert() }
+                    Button("Convert to \(bandSet.freqs.count) Bands") { convert() }
                 }
                 .frame(maxWidth: .infinity, minHeight: 230)
             }
@@ -281,10 +308,12 @@ struct GraphicSound: View {
 
     private func convert() {
         let sr = store.status?.sample_rate ?? 48000
+        let (freqs, q) = bandSet
+        let keepTone = !store.supportsEqTypes
         store.mutate { s in
             let others = s.bands.filter { $0.role == .none }
-            let gains = Self.freqs.map { f in others.reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: f, sampleRate: sr) } }
-            s.bands = zip(Self.freqs, gains).map { BandParams(kind: .Peak, freq: $0, gain_db: (($1 * 2).rounded() / 2).clamped(to: -12...12), q: 1.41) } + s.bands.filter { $0.role != .none }
+            let gains = freqs.map { f in others.reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: f, sampleRate: sr) } }
+            s.bands = zip(freqs, gains).map { BandParams(kind: .Peak, freq: $0, gain_db: (($1 * 2).rounded() / 2).clamped(to: -12...12), q: q) } + (keepTone ? s.bands.filter { $0.role != .none } : [])
             s.solo_band = nil
         }
     }
@@ -293,6 +322,7 @@ struct GraphicSound: View {
 struct Fader: View {
     @Bindable var store: EqxStore
     var slot: Int
+    var freq: Double
     var range: Double
     @State private var start: Double? = nil
 
@@ -335,10 +365,10 @@ struct Fader: View {
                 }.onEnded { _ in start = nil })
                 .onTapGesture(count: 2) { store.beginUndoGroup(); set(0) }
             }
-            Text(formatHzShort(GraphicSound.freqs[slot])).font(.pixel(11)).foregroundStyle(.secondary)
+            Text(formatHzShort(freq)).font(.pixel(11)).foregroundStyle(.secondary)
         }
         .accessibilityElement()
-        .accessibilityLabel("\(formatHz(GraphicSound.freqs[slot]))")
+        .accessibilityLabel("\(formatHz(freq))")
         .accessibilityValue(formatDb(gain))
         .accessibilityAdjustableAction { dir in
             store.beginUndoGroup()

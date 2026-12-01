@@ -27,10 +27,23 @@ enum DaemonLauncher {
     @MainActor static var ownsMenuBar = false
     @MainActor private static var lastLaunch = Date.distantPast
 
+    /// Starts this bundle's `eqx run`. A daemon from an older protocol already running is asked to
+    /// quit by the new one, which takes over. When this app is the old daemon's managed menu bar
+    /// app it goes away with it, so the new daemon brings its own.
+    @MainActor static func restart(store: EqxStore) {
+        lastLaunch = .distantPast
+        store.message = "Restarting eqx…"
+        start(store: store, menuBar: CommandLine.arguments.contains("--managed") || !ownsMenuBar)
+    }
+
     @MainActor static func start(store: EqxStore) {
+        start(store: store, menuBar: !ownsMenuBar)
+    }
+
+    @MainActor private static func start(store: EqxStore, menuBar: Bool) {
         guard Date().timeIntervalSince(lastLaunch) > 3 else { return }
         lastLaunch = Date()
-        let args = ownsMenuBar ? ["run", "--no-menubar"] : ["run"]
+        let args = menuBar ? ["run"] : ["run", "--no-menubar"]
         let bundle = Bundle.main.bundleURL
         if bundle.pathExtension == "app" {
             let config = NSWorkspace.OpenConfiguration()

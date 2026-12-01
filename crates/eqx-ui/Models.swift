@@ -360,7 +360,7 @@ struct CallApp: Codable, Equatable, Sendable {
 
 struct StatusNotice: Equatable, Identifiable, Sendable {
     enum Kind: Sendable { case problem, quiet }
-    enum Action: Sendable { case openPrivacySettings, startDaemon }
+    enum Action: Sendable { case openPrivacySettings, startDaemon, restartDaemon }
 
     var id: String
     var kind: Kind
@@ -372,6 +372,7 @@ struct StatusNotice: Equatable, Identifiable, Sendable {
         switch action {
         case .openPrivacySettings: return "Open System Settings"
         case .startDaemon: return "Start eqx"
+        case .restartDaemon: return "Restart"
         case nil: return nil
         }
     }
@@ -384,11 +385,14 @@ struct StatusNotice: Equatable, Identifiable, Sendable {
     }
 
     /// Problems first; a missing engine report counts as idle.
-    static func all(connected: Bool, engine: EngineHealth, deviceBypass: Bool, calls: [CallApp]) -> [StatusNotice] {
+    static func all(connected: Bool, engine: EngineHealth, deviceBypass: Bool, calls: [CallApp], versionSkew: Bool = false) -> [StatusNotice] {
         guard connected else {
             return [StatusNotice(id: "offline", kind: .problem, title: "eqx isn't running", detail: "EQ and effects are not being applied.", action: .startDaemon)]
         }
         var out: [StatusNotice] = []
+        if versionSkew {
+            out.append(StatusNotice(id: "updated", kind: .problem, title: "eqx was updated. Restart eqx to finish.", action: .restartDaemon))
+        }
         switch engine.state {
         case .no_permission:
             out.append(StatusNotice(id: "permission", kind: .problem, title: "eqx can't hear system audio",
@@ -430,6 +434,11 @@ struct Status: Codable, Sendable {
     var calls_bypass: Bool? = nil
     var calls: [CallApp]? = nil
     var device_bypass: Bool? = nil
+    /// Missing from daemons older than EQ types.
+    var proto: UInt32? = nil
+    var eq_type: String? = nil
+    /// Only in status replies and the first subscription frame.
+    var eq_slots: EqSlots? = nil
 }
 
 struct StateEvent: Decodable, Sendable {
@@ -453,6 +462,108 @@ struct StateEvent: Decodable, Sendable {
     var device_bypass: Bool?
     var device_off: [String]?
     var fallback_preset: String?
+    var proto: UInt32?
+    var eq_type: String?
+    var eq_slots: EqSlots?
+}
+
+/// The EQ types. Each keeps its own bands in a slot; only the active one plays.
+enum EqType: String, CaseIterable, Sendable {
+    case simple, graphic10, graphic15, graphic31, parametric
+
+    var label: String {
+        switch self {
+        case .simple: return "Simple"
+        case .graphic10: return "Graphic 10"
+        case .graphic15: return "Graphic 15"
+        case .graphic31: return "Graphic 31"
+        case .parametric: return "Parametric"
+        }
+    }
+
+    var graphicCount: Int? {
+        switch self {
+        case .graphic10: return 10
+        case .graphic15: return 15
+        case .graphic31: return 31
+        default: return nil
+        }
+    }
+
+    static func graphic(_ count: Int) -> EqType? {
+        switch count {
+        case 10: return .graphic10
+        case 15: return .graphic15
+        case 31: return .graphic31
+        default: return nil
+        }
+    }
+
+    /// The standard centres and Q of a graphic type, as in eqx-dsp's graphic.rs.
+    var graphicSet: (freqs: [Double], q: Double)? {
+        switch self {
+        case .graphic10: return ([31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000], 1.41)
+        case .graphic15: return ([25, 40, 63, 100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 10000, 16000], 2.15)
+        case .graphic31:
+            return ([20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000], 4.32)
+        default: return nil
+        }
+    }
+
+    var soundMode: SoundMode {
+        switch self {
+        case .simple: return .simple
+        case .parametric: return .parametric
+        default: return .graphic
+        }
+    }
+}
+
+struct EqSlots: Codable, Equatable, Sendable {
+    var simple: [BandParams] = []
+    var graphic10: [BandParams] = []
+    var graphic15: [BandParams] = []
+    var graphic31: [BandParams] = []
+    var parametric: [BandParams] = []
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        simple = try c.decodeIfPresent([BandParams].self, forKey: .simple) ?? []
+        graphic10 = try c.decodeIfPresent([BandParams].self, forKey: .graphic10) ?? []
+        graphic15 = try c.decodeIfPresent([BandParams].self, forKey: .graphic15) ?? []
+        graphic31 = try c.decodeIfPresent([BandParams].self, forKey: .graphic31) ?? []
+        parametric = try c.decodeIfPresent([BandParams].self, forKey: .parametric) ?? []
+    }
+
+    subscript(t: EqType) -> [BandParams] {
+        get {
+            switch t {
+            case .simple: return simple
+            case .graphic10: return graphic10
+            case .graphic15: return graphic15
+            case .graphic31: return graphic31
+            case .parametric: return parametric
+            }
+        }
+        set {
+            switch t {
+            case .simple: simple = newValue
+            case .graphic10: graphic10 = newValue
+            case .graphic15: graphic15 = newValue
+            case .graphic31: graphic31 = newValue
+            case .parametric: parametric = newValue
+            }
+        }
+    }
+}
+
+/// An undo step: the settings with the EQ type and every type's bands.
+struct EqSnapshot: Equatable, Sendable {
+    var settings: EqSettings
+    var eqType: EqType
+    var eqSlots: EqSlots
 }
 
 struct AppInfo: Codable, Identifiable, Equatable, Sendable {

@@ -132,8 +132,9 @@ extension EqxStore {
             out.append(PaletteCommand(id: "page.\(p.rawValue)", title: "Go to \(p.title)", detail: "Page", symbol: p.symbol) { go(p) })
         }
         for m in SoundMode.allCases {
-            out.append(PaletteCommand(id: "mode.\(m.rawValue)", title: "\(m.rawValue) Editor", detail: "Sound", symbol: "slider.vertical.3") {
+            out.append(PaletteCommand(id: "mode.\(m.rawValue)", title: "\(m.rawValue) Editor", detail: "Sound", symbol: "slider.vertical.3") { [self] in
                 UserDefaults.standard.set(m.rawValue, forKey: "soundMode")
+                setSoundMode(m)
                 go(.sound)
             })
         }

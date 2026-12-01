@@ -71,7 +71,7 @@ cd ..
 
 **Editor window** (Open eqx… in the menu):
 
-- Sound: Simple (presets plus Bass, Mids and Treble sliders, each owning one tone band), Graphic (a 10-band fader editor for 10-band curves, with a lossy convert for others) and Parametric (every band, tone bands included, fully editable)
+- Sound: three EQ types, each keeping its own bands so switching is instant and lossless; only the selected one plays. Simple (presets plus Bass, Mids and Treble sliders), Graphic (10, 15 or 31 faders) and Parametric (any bands, fully editable). Editing a Simple or Graphic sound beyond what it can show moves it to Parametric; a preset loads into its own type, except that Parametric keeps playing and takes it
 - Effects
 - Headphones & Outputs
 - App Volume

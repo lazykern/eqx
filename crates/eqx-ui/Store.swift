@@ -27,9 +27,23 @@ final class EqxStore {
     private var suggestionCheckedFor: String = ""
 
     var selectedBandIndex: Int? = 0
-    var undoStack: [EqSettings] = []
-    var redoStack: [EqSettings] = []
+    var undoStack: [EqSnapshot] = []
+    var redoStack: [EqSnapshot] = []
     var message: String = ""
+
+    /// The daemon protocol this app speaks; a different (or missing) number asks for a restart.
+    static let expectedProto: UInt32 = 2
+    /// The active EQ type and every type's bands, as the daemon reports them.
+    var eqType: EqType = .graphic10
+    var eqSlots = EqSlots()
+    private(set) var daemonProto: UInt32 = EqxStore.expectedProto
+    private var lastGraphic: EqType = .graphic10
+    private var pendingEq: EqSnapshot? = nil
+
+    /// True when the running daemon speaks another protocol than this app, i.e. one was updated.
+    var versionSkew: Bool { connected && daemonProto != Self.expectedProto }
+    var supportsEqTypes: Bool { daemonProto >= 2 }
+    var resetActiveEqLabel: String { "Reset \(eqType.label)" }
 
     /// Hold, compare and level matching live in the daemon; these mirror its pushed state.
     var comparing = false
@@ -79,7 +93,7 @@ final class EqxStore {
     private var epoch = 0
     private var rev: UInt64 = 0
     private var daemonSettings: EqSettings? = nil
-    private var stash: (rev: UInt64, settings: EqSettings)? = nil
+    private var stash: (rev: UInt64, settings: EqSettings, eq: (type: String?, slots: EqSlots?, proto: UInt32?))? = nil
     private let opQueue = DispatchQueue(label: "eqx.ops", qos: .userInitiated)
 
     private var appVolumes: [String: Double]? = nil
@@ -103,7 +117,7 @@ final class EqxStore {
     var isLive: Bool { meters != nil }
 
     var notices: [StatusNotice] {
-        StatusNotice.all(connected: connected, engine: engine, deviceBypass: deviceBypass, calls: calls)
+        StatusNotice.all(connected: connected, engine: engine, deviceBypass: deviceBypass, calls: calls, versionSkew: versionSkew)
     }
 
     /// The editor shows offline as a whole page, so its banner carries only engine problems.
@@ -126,6 +140,7 @@ final class EqxStore {
         switch action {
         case .openPrivacySettings: Self.openPrivacySettings()
         case .startDaemon: DaemonLauncher.start(store: self)
+        case .restartDaemon: DaemonLauncher.restart(store: self)
         }
     }
 
@@ -205,6 +220,7 @@ final class EqxStore {
 
     private func applyStatus(_ st: Status) {
         status = st
+        if busy { daemonProto = st.proto ?? 0 } else { adoptEq(type: st.eq_type, slots: st.eq_slots, proto: st.proto) }
         applyHealth(engine: st.engine, callsBypass: st.calls_bypass, calls: st.calls, deviceBypass: st.device_bypass)
         if st.output_uid != lastOutputUid {
             lastOutputUid = st.output_uid
@@ -237,13 +253,27 @@ final class EqxStore {
             setQueued = false
             ops.removeAll { $0.isSet }
             stash = nil
+            pendingEq = nil
             adopt(ev.settings, rev: ev.rev)
+            adoptEq(type: ev.eq_type, slots: ev.eq_slots, proto: ev.proto)
             if ev.hold && !holdPressed { enqueue(["cmd": "hold", "on": false]) }
         } else if busy {
-            if ev.rev > (stash?.rev ?? 0) { stash = (ev.rev, ev.settings) }
+            daemonProto = ev.proto ?? 0
+            if ev.rev > (stash?.rev ?? 0) { stash = (ev.rev, ev.settings, (ev.eq_type, ev.eq_slots, ev.proto)) }
         } else if ev.rev >= rev {
             adopt(ev.settings, rev: ev.rev)
+            adoptEq(type: ev.eq_type, slots: ev.eq_slots, proto: ev.proto)
         }
+    }
+
+    private func adoptEq(type: String?, slots: EqSlots?, proto: UInt32?) {
+        daemonProto = proto ?? 0
+        guard supportsEqTypes else { return }
+        if let t = type.flatMap(EqType.init(rawValue:)), t != eqType {
+            eqType = t
+            if t.graphicCount != nil { lastGraphic = t }
+        }
+        if let slots, slots != eqSlots { eqSlots = slots }
     }
 
     private func applyHealth(engine e: EngineHealth?, callsBypass cb: Bool?, calls c: [CallApp]?, deviceBypass db: Bool?) {
@@ -281,6 +311,7 @@ final class EqxStore {
         guard !busy, let st = stash else { return }
         stash = nil
         if st.rev > rev { adopt(st.settings, rev: st.rev) }
+        if st.rev >= rev { adoptEq(type: st.eq.type, slots: st.eq.slots, proto: st.eq.proto) }
     }
 
     /// Takes the daemon's settings after a stale or failed write instead of re-applying the edit.
@@ -402,9 +433,19 @@ final class EqxStore {
     private func makeSet() -> [String: Any]? {
         setQueued = false
         guard let base = daemonSettings else { return nil }
-        let patch = Self.patch(settings, against: base)
+        var patch = Self.patch(settings, against: base)
+        if let eq = pendingEq {
+            pendingEq = nil
+            patch["eq_type"] = eq.eqType.rawValue
+            patch["eq_slots"] = Self.jsonValue(eq.eqSlots)
+        }
         if patch.isEmpty { return nil }
         return ["cmd": "set", "settings": patch, "base_rev": NSNumber(value: rev)]
+    }
+
+    nonisolated private static func jsonValue(_ v: some Encodable) -> Any {
+        guard let data = try? JSONEncoder().encode(v), let obj = try? JSONSerialization.jsonObject(with: data) else { return NSNull() }
+        return obj
     }
 
     private func setDone(_ r: Response?) {
@@ -469,8 +510,15 @@ final class EqxStore {
 
     // MARK: Editing
 
+    /// The settings with the type and all slots; the active slot is the bands being edited.
+    func snapshot() -> EqSnapshot {
+        var slots = eqSlots
+        slots[eqType] = settings.bands
+        return EqSnapshot(settings: settings, eqType: eqType, eqSlots: slots)
+    }
+
     func beginUndoGroup() {
-        undoStack.append(settings)
+        undoStack.append(snapshot())
         if undoStack.count > 100 { undoStack.removeFirst() }
         redoStack.removeAll()
     }
@@ -483,15 +531,23 @@ final class EqxStore {
 
     func undo() {
         guard let prev = undoStack.popLast() else { return }
-        redoStack.append(settings)
-        settings = keepingCorrection(prev)
-        scheduleSend(after: 0)
+        redoStack.append(snapshot())
+        restore(prev)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(settings)
-        settings = keepingCorrection(next)
+        undoStack.append(snapshot())
+        restore(next)
+    }
+
+    /// Restores a snapshot through one `set` carrying the type and every slot, so undoing a type
+    /// switch brings the previous type back with its bands. Daemons without EQ types ignore them.
+    private func restore(_ snap: EqSnapshot) {
+        settings = keepingCorrection(snap.settings)
+        eqType = snap.eqType
+        eqSlots = snap.eqSlots
+        if supportsEqTypes { pendingEq = snap }
         scheduleSend(after: 0)
     }
 
@@ -567,6 +623,51 @@ final class EqxStore {
         }
         setHoldBypass(false)
         setComparing(false)
+    }
+
+    // MARK: EQ types
+
+    func setEqType(_ t: EqType) {
+        guard supportsEqTypes, t != eqType else { return }
+        sendEqChange(["cmd": "set_eq_type", "type": t.rawValue], to: t)
+    }
+
+    /// Switches to the 10, 15 or 31-band graphic EQ.
+    func setGraphicCount(_ count: Int) {
+        if let t = EqType.graphic(count) { setEqType(t) }
+    }
+
+    /// Simple, Graphic (the last band count used) or Parametric.
+    func setSoundMode(_ m: SoundMode) {
+        switch m {
+        case .simple: setEqType(.simple)
+        case .graphic: setEqType(eqType.graphicCount != nil ? eqType : lastGraphic)
+        case .parametric: setEqType(.parametric)
+        }
+    }
+
+    func copyToParametric() {
+        sendEqChange(["cmd": "copy_to_parametric"], to: .parametric)
+    }
+
+    /// Resets the active type's bands (and the preamp); the other types keep theirs.
+    func resetActiveEq() {
+        reset(scope: "eq")
+    }
+
+    private func sendEqChange(_ payload: [String: Any], to t: EqType) {
+        enqueue(payload) { [weak self] r in
+            guard let self else { return }
+            self.clientMessage(r, "Could not switch to \(t.label)")
+            guard let r, r.ok else { return }
+            self.beginUndoGroup()
+            self.eqSlots[self.eqType] = self.settings.bands
+            self.eqType = t
+            if t.graphicCount != nil { self.lastGraphic = t }
+            self.accept(r)
+            self.eqSlots[t] = self.settings.bands
+            self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
+        }
     }
 
     // MARK: Presets
