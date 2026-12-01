@@ -70,10 +70,10 @@ final class UiPrefs: @unchecked Sendable {
         var text = (try? String(contentsOf: url, encoding: .utf8)) ?? legacyTheme().map { "theme = \"\($0)\"\n" } ?? ""
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let line = "accent = \"\(accent)\""
+        lines.removeAll { $0.trimmingCharacters(in: .whitespaces).isEmpty }
         if let i = lines.firstIndex(where: { Self.key(of: $0) == "accent" }) {
             lines[i] = line
         } else {
-            if lines.last == "" { lines.removeLast() }
             lines.append(line)
         }
         text = lines.joined(separator: "\n") + "\n"
@@ -434,5 +434,26 @@ struct InfoButton: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(14)
             }
+    }
+}
+
+@MainActor
+final class ColorPanelBridge: NSObject {
+    static let shared = ColorPanelBridge()
+    private var onChange: ((Color) -> Void)?
+
+    func open(initial: Color, onChange: @escaping (Color) -> Void) {
+        self.onChange = onChange
+        let panel = NSColorPanel.shared
+        panel.showsAlpha = false
+        panel.isContinuous = true
+        panel.color = NSColor(initial)
+        panel.setTarget(self)
+        panel.setAction(#selector(changed(_:)))
+        panel.orderFront(nil)
+    }
+
+    @objc private func changed(_ sender: NSColorPanel) {
+        onChange?(Color(nsColor: sender.color))
     }
 }

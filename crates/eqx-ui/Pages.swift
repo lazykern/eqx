@@ -368,17 +368,14 @@ struct SettingsPage: View {
                     AccentSwatch(label: "macOS accent", color: Color(nsColor: .controlAccentColor), selected: !prefs.isCustom) {
                         prefs.setAccent("system")
                     }
-                    VStack(spacing: 6) {
-                        ColorPicker("Custom", selection: Binding(get: { custom }, set: { c in
+                    AccentSwatch(label: "Custom", color: custom, selected: prefs.isCustom) {
+                        prefs.setAccent(custom.hexString)
+                        ColorPanelBridge.shared.open(initial: custom) { c in
                             custom = c
                             prefs.setAccent(c.hexString)
-                        }), supportsOpacity: false)
-                        .labelsHidden()
-                        .frame(width: 44, height: 26)
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(prefs.isCustom ? Palette.ink : .clear, lineWidth: 2).allowsHitTesting(false))
-                        Text("Custom").font(.caption).foregroundStyle(prefs.isCustom ? Palette.ink : .secondary)
+                        }
                     }
-                    .onTapGesture { prefs.setAccent(custom.hexString) }
+                    .help("Pick a custom colour")
                     Spacer()
                 }
             } header: {
