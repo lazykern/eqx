@@ -679,8 +679,11 @@ mod tests {
         }
         let at = |s: &EqSettings, f: f64| s.processing_bands(FIT_RATE).map(|b| Coeffs::design(&b, FIT_RATE).magnitude_db(f, FIT_RATE)).sum::<f64>();
         assert!(close(at(&imported, 1000.0), 6.0, 1e-3) && close(at(&imported, 1000.0), at(&s, 1000.0), 1e-9), "{} {}", at(&imported, 1000.0), at(&s, 1000.0));
+        let (_, pbands) = crate::autoeq::parse_parametric(&crate::autoeq::export_parametric(&s)).unwrap();
+        assert!(pbands.iter().zip(&want).all(|(a, b)| (a.gain_db - b.gain_db).abs() < 0.006), "ParametricEQ.txt also gets the running filters");
         let plain = EqSettings { graphic_compensation: false, ..s };
         assert!(!export_settings(&plain).contains("compensation"));
+        assert!(!crate::autoeq::export_parametric(&plain).contains("compensation"));
     }
 
     #[test]

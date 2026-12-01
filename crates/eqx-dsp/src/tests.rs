@@ -1087,3 +1087,49 @@ fn chain_apply_never_solves() {
     chain.apply(&s);
     assert_eq!(crate::graphic::SOLVES.with(|c| c.get()), after_engine);
 }
+
+struct CountingAlloc;
+
+thread_local! {
+    static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ALLOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        if ARMED.with(|a| a.get()) {
+            ALLOCS.with(|c| c.set(c.get() + 1));
+        }
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: CountingAlloc = CountingAlloc;
+
+#[test]
+fn applying_compensated_settings_on_the_audio_thread_does_not_allocate() {
+    let a = EqSettings { auto_preamp: true, ..graphic_10([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 3.0, 2.0]) };
+    let b = EqSettings { auto_preamp: true, ..graphic_10([-4.0, 6.0, -2.0, 8.0, 0.0, -6.0, 3.0, 3.0, -1.0, 5.0]) };
+    let (ea, eb) = (a.for_engine(SR), b.for_engine(SR));
+    let mut chain = Chain::new(SR);
+    chain.apply(&ea);
+    let mut buf = vec![0.1f32; 1024];
+    chain.process_interleaved(&mut buf);
+    ARMED.with(|x| x.set(true));
+    chain.apply(&eb);
+    chain.process_interleaved(&mut buf);
+    chain.apply(&b);
+    chain.process_interleaved(&mut buf);
+    ARMED.with(|x| x.set(false));
+    assert_eq!(ALLOCS.with(|c| c.get()), 0);
+    ARMED.with(|x| x.set(true));
+    let probe = std::hint::black_box(Box::new(1u64));
+    ARMED.with(|x| x.set(false));
+    drop(probe);
+    assert_eq!(ALLOCS.with(|c| c.get()), 1, "the counter sees allocations");
+}

@@ -24,7 +24,7 @@
 
 ## What it does
 
-- EQ for everything your Mac plays: simple presets with Bass, Mids and Treble, a 10-band graphic EQ whose response meets each slider (graphic compensation), or a parametric EQ with up to 64 bands and 9 filter types
+- EQ for everything your Mac plays: simple presets with Bass, Mids and Treble, a 10-band graphic EQ (new graphic sounds solve the filter gains so the response meets each slider; `--graphic-compensation` switches it, built-in presets and older files keep it off), or a parametric EQ with up to 64 bands and 9 filter types
 - Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt` or Equalizer APO config, kept separate from your sound presets, with strength, bass shelf, tilt and keep-bass adjustments
 - Import and export [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) `config.txt` files (the format AutoEq, Peace and MacEQ share) as presets or corrections; unsupported lines are reported, not dropped silently
 - Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, exciter and tube saturation (both 4x oversampled), speaker boost

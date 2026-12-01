@@ -103,8 +103,12 @@ pub fn fetch_entry_by_path(path: &str) -> Result<(f64, Vec<BandParams>), String>
 }
 
 pub fn export_parametric(s: &EqSettings) -> String {
-    let mut out = format!("Preamp: {:+.1} dB\n", s.preamp_db);
-    for (i, b) in s.bands.iter().enumerate() {
+    let mut out = String::new();
+    if s.graphic_gains(48_000.0).is_some() {
+        out.push_str("# graphic EQ with compensation: filter gains solved at 48 kHz so the response meets each slider value\n");
+    }
+    out.push_str(&format!("Preamp: {:+.1} dB\n", s.preamp_db));
+    for (i, b) in s.effective_sound_bands(48_000.0).iter().enumerate() {
         let on = if b.enabled { "ON" } else { "OFF" };
         let kind = match b.kind {
             FilterType::Peak => "PK",

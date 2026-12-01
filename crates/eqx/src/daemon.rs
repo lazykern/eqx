@@ -1401,7 +1401,7 @@ fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> E
             correction: current.correction.clone(),
             ..loaded
         },
-        LoadScope::EqOnly => EqSettings { bands: loaded.bands, preamp_db: loaded.preamp_db, auto_preamp: loaded.auto_preamp, solo_band: None, ..current.clone() },
+        LoadScope::EqOnly => EqSettings { bands: loaded.bands, preamp_db: loaded.preamp_db, auto_preamp: loaded.auto_preamp, graphic_compensation: loaded.graphic_compensation, solo_band: None, ..current.clone() },
         LoadScope::FxOnly => EqSettings { effects: loaded.effects, ..current.clone() },
     }
 }
@@ -1741,6 +1741,15 @@ mod tests {
             assert_eq!(m.balance, 0.2);
         }
         assert_eq!(merge_preset(&current, loaded.clone(), LoadScope::All).bands, loaded.bands);
+    }
+
+    #[test]
+    fn graphic_compensation_travels_with_the_bands() {
+        let current = presets::graphic_10_flat();
+        let loaded = presets::load("Bass boost").unwrap();
+        assert!(!merge_preset(&current, loaded.clone(), LoadScope::All).graphic_compensation);
+        assert!(!merge_preset(&current, loaded.clone(), LoadScope::EqOnly).graphic_compensation);
+        assert!(merge_preset(&current, loaded, LoadScope::FxOnly).graphic_compensation);
     }
 
     #[test]
