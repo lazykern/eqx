@@ -1,0 +1,217 @@
+import AppKit
+import SwiftUI
+
+enum NativeColors {
+    static let amberFill = Color(hex: 0xFFB340)
+
+    static func amberText(for scheme: ColorScheme) -> Color {
+        scheme == .light ? Color(hex: 0xA84300) : Color(hex: 0xFFB340)
+    }
+
+    static func accent() -> Color { UiPrefs.shared.accentColor }
+
+    static func cardBg(for scheme: ColorScheme) -> Color {
+        scheme == .light ? Color.black.opacity(0.035) : Color.white.opacity(0.05)
+    }
+
+    static func fillBg(for scheme: ColorScheme) -> Color {
+        scheme == .light ? Color.black.opacity(0.05) : Color.white.opacity(0.06)
+    }
+
+    static func selectedBg(for scheme: ColorScheme) -> Color {
+        scheme == .light ? Color.black.opacity(0.09) : Color.white.opacity(0.11)
+    }
+
+    static func separator(for scheme: ColorScheme) -> Color {
+        scheme == .light ? Color.black.opacity(0.10) : Color.white.opacity(0.10)
+    }
+}
+
+enum NativeSheet: Identifiable, Equatable {
+    case save(PresetKind)
+    case `import`
+    case manage(PresetKind)
+    case delete(String, PresetKind)
+    case setup
+    case about
+    case palette
+
+    var id: String {
+        switch self {
+        case .save(let k): return "save-\(k.rawValue)"
+        case .import: return "import"
+        case .manage(let k): return "manage-\(k.rawValue)"
+        case .delete(let n, let k): return "del-\(k.rawValue)-\(n)"
+        case .setup: return "setup"
+        case .about: return "about"
+        case .palette: return "palette"
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class NativeUiState {
+    var sidebarCollapsed = false
+    var inspectorOpen = false
+    var dbRange: Double = 12.0
+    var hpQuery = ""
+    var sheet: NativeSheet? = nil
+    var importPreview: EqxStore.ApoImportPreview? = nil
+    var hudText: String? = nil
+    var hudIcon: String = "checkmark"
+    var graphicLockHintUntil: Date = .distantPast
+    var copiedMessage: String? = nil
+
+    private var hudTask: Task<Void, Never>? = nil
+
+    func showHud(_ msg: String, icon: String = "checkmark") {
+        hudText = msg
+        hudIcon = icon
+        hudTask?.cancel()
+        hudTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.2))
+            if !Task.isCancelled { self?.hudText = nil }
+        }
+    }
+
+    func showLockHint() {
+        let target = Date().addingTimeInterval(4.5)
+        graphicLockHintUntil = target
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4.6))
+            if let self, self.graphicLockHintUntil <= target {
+                self.graphicLockHintUntil = .distantPast
+            }
+        }
+    }
+}
+
+// MARK: - Grouped Container Views
+
+struct NativeSectionHeader<Trailing: View>: View {
+    var title: String
+    @ViewBuilder var trailing: () -> Trailing
+
+    init(_ title: String, @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+        self.title = title
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+            Spacer()
+            trailing()
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 18)
+        .padding(.bottom, 6)
+    }
+}
+
+struct NativeCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .background(NativeColors.cardBg(for: colorScheme))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct NativeRowDivider: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var body: some View {
+        Rectangle()
+            .fill(NativeColors.separator(for: colorScheme))
+            .frame(height: 0.5)
+            .padding(.horizontal, 12)
+    }
+}
+
+struct NativeRow<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 10) {
+            content()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(minHeight: 40)
+    }
+}
+
+struct NativeFooterNote: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.top, 7)
+    }
+}
+
+struct NativeEditableValue: View {
+    var displayText: String
+    var editInitialText: String
+    var color: Color = .secondary
+    var width: CGFloat = 72
+    var onCommitNumber: (Double) -> Void
+    var onReset: () -> Void
+
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var hovering = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Group {
+            if editing {
+                TextField("", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12).monospacedDigit())
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: width)
+                    .focused($focused)
+                    .onSubmit { commit() }
+                    .onExitCommand { editing = false }
+                    .onChange(of: focused) { _, f in if !f && editing { commit() } }
+            } else {
+                Text(displayText)
+                    .font(.system(size: 13).monospacedDigit())
+                    .foregroundStyle(hovering ? Color.primary : color)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: width, minHeight: 24, alignment: .trailing)
+                    .background(hovering ? Color.primary.opacity(0.06) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onHover { hovering = $0 }
+                    .onTapGesture(count: 2) { onReset() }
+                    .onTapGesture(count: 1) {
+                        draft = editInitialText
+                        editing = true
+                        Task { focused = true }
+                    }
+                    .help("Click to type. Double-click to reset.")
+            }
+        }
+    }
+
+    private func commit() {
+        editing = false
+        if let v = TeFormat.parseNumber(draft) {
+            onCommitNumber(v)
+        }
+    }
+}

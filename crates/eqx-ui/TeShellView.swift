@@ -10,11 +10,16 @@ struct EqxRootView: View {
             switch style {
             case .te:
                 TeRootView(store: store)
-            case .classic, .native:
+            case .native:
+                NativeRootView(store: store)
+            case .classic:
                 StudioView(store: store)
             }
         }
         .onAppear { UiPrefs.shared.reload() }
+        .onChange(of: UiPrefs.shared.uiStyle) { _, _ in
+            NotificationCenter.default.post(name: .eqxUiStyleChanged, object: nil)
+        }
     }
 }
 

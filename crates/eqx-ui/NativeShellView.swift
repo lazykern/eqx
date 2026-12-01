@@ -1,0 +1,1108 @@
+import AppKit
+import SwiftUI
+
+struct NativeRootView: View {
+    @Bindable var store: EqxStore
+    @State private var ui = NativeUiState()
+    @AppStorage("page") private var pageRaw = Page.sound.rawValue
+    @AppStorage("onboarded") private var onboarded = false
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var windowWidth: CGFloat = 1120
+    @State private var keyMonitor: Any? = nil
+    @State private var spaceKeyDown = false
+
+    private var page: Page { Page(rawValue: pageRaw) ?? .sound }
+    private func setPage(_ p: Page) { pageRaw = p.rawValue }
+
+    private var showInspector: Bool {
+        page == .sound && store.eqType == .parametric && ui.inspectorOpen && store.connected && windowWidth >= 1000
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
+
+            HStack(spacing: 0) {
+                if !ui.sidebarCollapsed {
+                    sidebar
+                        .padding(8)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+
+                VStack(spacing: 0) {
+                    toolbar
+                    Divider()
+
+                    HStack(spacing: 0) {
+                        detailArea
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if showInspector {
+                            Divider()
+                            NativeBandInspector(store: store, ui: ui)
+                                .frame(width: 262)
+                                .frame(maxHeight: .infinity)
+                                .background(.regularMaterial)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if let hud = ui.hudText {
+                HStack(spacing: 8) {
+                    Image(systemName: ui.hudIcon)
+                        .foregroundStyle(NativeColors.accent())
+                    Text(hud)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 32)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
+                .padding(.top, 60)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
+        }
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { windowWidth = g.size.width }
+                .onChange(of: g.size.width) { _, w in windowWidth = w }
+        })
+        .sheet(item: $ui.sheet) { sheet in
+            NativeSheetHost(store: store, ui: ui, sheet: sheet)
+        }
+        .onAppear {
+            if !onboarded {
+                onboarded = true
+                ui.sheet = .setup
+            }
+            installKeyMonitor()
+        }
+        .onDisappear { removeKeyMonitor() }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxCommandPalette)) { _ in
+            ui.sheet = (ui.sheet == .palette) ? nil : .palette
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxSavePreset)) { _ in
+            guard store.connected else { return }
+            ui.sheet = .save(page == .effects ? .fx : .eq)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxShowOnboarding)) { _ in
+            ui.sheet = .setup
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxSelectPage)) { note in
+            if let p = note.object as? Page { setPage(p) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxAbout)) { _ in
+            ui.sheet = .about
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxImportPreset)) { _ in
+            openImportPicker()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxCopyParametric)) { _ in
+            let n = store.copyParametricToClipboard()
+            ui.showHud("Copied \(n) filters as ParametricEQ.txt", icon: "doc.on.doc")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxOpenSettings)) { _ in
+            setPage(.settings)
+        }
+    }
+
+    // MARK: - Sidebar (220px)
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { ui.sidebarCollapsed = true }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 24)
+                }
+                .buttonStyle(.borderless)
+                .help("Hide Sidebar")
+            }
+            .padding(.top, 10)
+            .padding(.trailing, 10)
+
+            VStack(spacing: 2) {
+                ForEach(Page.allCases) { p in
+                    let active = page == p
+                    Button { setPage(p) } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: p.symbol)
+                                .font(.system(size: 14))
+                                .foregroundStyle(NativeColors.accent())
+                                .frame(width: 18)
+                            Text(p == .headphones ? "Headphones" : p.short)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 30)
+                        .background(active ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 12)
+
+            Spacer()
+
+            VStack(alignment: .leading, spacing: 6) {
+                if store.callsBypass && store.connected, let callApp = store.calls.first {
+                    HStack(spacing: 6) {
+                        Image(systemName: "phone.fill").font(.system(size: 11))
+                        Text("\(callApp.name.isEmpty ? callApp.key : callApp.name) is in a call")
+                            .lineLimit(1)
+                    }
+                }
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 7, height: 7)
+                    Text(statusDotLabel)
+                        .lineLimit(1)
+                }
+                if store.connected {
+                    Text(store.currentOutputName)
+                        .padding(.leading, 13)
+                        .lineLimit(1)
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+        }
+        .frame(width: 220)
+        .frame(maxHeight: .infinity)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5)
+        )
+    }
+
+    private var statusDotColor: Color {
+        if !store.connected || store.settings.bypass { return Color.secondary.opacity(0.45) }
+        if store.engine.state == .no_permission || store.engine.state == .error { return Color.orange }
+        return Color.green
+    }
+
+    private var statusDotLabel: String {
+        if !store.connected { return "eqx isn't running" }
+        if store.engine.state == .error { return "Stopped with an error" }
+        if store.engine.state == .no_permission { return "Waiting for permission" }
+        return store.settings.bypass ? "Off" : "Running"
+    }
+
+    // MARK: - Toolbar (52px)
+
+    private var toolbar: some View {
+        let offline = !store.connected
+        let pkind: PresetKind = page == .effects ? .fx : .eq
+        let activeName = pkind == .fx ? store.fxPresetLabel : store.eqPresetLabel
+
+        return HStack(spacing: 8) {
+            if ui.sidebarCollapsed {
+                Color.clear.frame(width: 74, height: 1)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { ui.sidebarCollapsed = false }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 24)
+                }
+                .buttonStyle(.borderless)
+                .help("Show Sidebar")
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(page == .headphones ? "Headphones" : page.short)
+                    .font(.system(size: 15, weight: .bold))
+                if store.deviceBypass && !offline {
+                    Text("Off for this output")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize()
+
+            Spacer(minLength: 8)
+
+            if page == .sound {
+                HStack(spacing: 2) {
+                    ForEach(SoundMode.allCases) { m in
+                        let sel = store.eqType.soundMode == m
+                        Button { store.setSoundMode(m) } label: {
+                            Text(m.rawValue)
+                                .font(.system(size: 13, weight: sel ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .frame(height: 30)
+                                .background(sel ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 3)
+                .frame(height: 36)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .disabled(offline)
+                .opacity(offline ? 0.4 : 1)
+            }
+
+            // Preset pill group
+            HStack(spacing: 2) {
+                Button { store.stepPreset(delta: -1, kind: pkind) } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 12))
+                        .frame(width: 28, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
+
+                Menu {
+                    let cur = store.currentPresetName(for: pkind)
+                    let yours = store.userPresetsList(for: pkind)
+                    let builtins = store.builtinPresetsList(for: pkind)
+                    if !yours.isEmpty {
+                        Section("Yours") {
+                            ForEach(yours, id: \.self) { p in
+                                Button {
+                                    store.loadPreset(p, kind: pkind)
+                                    ui.showHud("Loaded \(p)")
+                                } label: {
+                                    HStack {
+                                        Text(p)
+                                        if cur == p { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Section("Built In") {
+                        ForEach(builtins, id: \.self) { p in
+                            Button {
+                                store.loadPreset(p, kind: pkind)
+                                ui.showHud("Loaded \(p)")
+                            } label: {
+                                HStack {
+                                    Text(p)
+                                    if cur == p { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Button(pkind == .fx ? "Manage Effect Presets…" : "Manage EQ Presets…") {
+                        ui.sheet = .manage(pkind)
+                    }
+                    if pkind == .eq {
+                        Button("Import EQ Preset…") { openImportPicker() }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(pkind == .fx ? "Effects" : "EQ").foregroundStyle(.secondary)
+                        Text(activeName).lineLimit(1).frame(maxWidth: 180)
+                        if pkind == .eq {
+                            Text("(\(store.eqType.label))").foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 8)
+                    .frame(height: 30)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
+                Button { store.stepPreset(delta: 1, kind: pkind) } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 12))
+                        .frame(width: 28, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("Next \(pkind == .fx ? "effect" : "EQ") preset")
+
+                Divider().frame(height: 18)
+
+                Button {
+                    ui.sheet = .save(pkind)
+                } label: {
+                    Text("Save…")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .frame(height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("Save preset (⌘S)")
+            }
+            .padding(.horizontal, 4)
+            .frame(height: 36)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+            .disabled(offline)
+            .opacity(offline ? 0.4 : 1)
+
+            // Power button
+            Button { store.toggleEnabled() } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(!store.settings.bypass ? NativeColors.accent() : .secondary)
+                    .frame(width: 32, height: 30)
+            }
+            .buttonStyle(.plain)
+            .frame(height: 36)
+            .padding(.horizontal, 3)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+            .disabled(offline)
+            .opacity(offline ? 0.4 : 1)
+            .help(!store.settings.bypass ? "Turn eqx Off (⌃⌥⌘E)" : "Turn eqx On (⌃⌥⌘E)")
+
+            if page == .sound {
+                if store.comparing {
+                    HStack(spacing: 2) {
+                        Button { store.selectCompareSlot(b: false) } label: {
+                            Text("A").font(.system(size: 12, weight: !store.compareIsB ? .semibold : .regular))
+                                .padding(.horizontal, 10).frame(height: 30)
+                                .background(!store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                                .clipShape(Capsule())
+                        }.buttonStyle(.plain)
+
+                        Button { store.selectCompareSlot(b: true) } label: {
+                            Text("B").font(.system(size: 12, weight: store.compareIsB ? .semibold : .regular))
+                                .padding(.horizontal, 10).frame(height: 30)
+                                .background(store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                                .clipShape(Capsule())
+                        }.buttonStyle(.plain)
+
+                        Button { store.setLevelMatch(!store.levelMatch) } label: {
+                            Image(systemName: "equal.circle")
+                                .foregroundStyle(store.levelMatch ? NativeColors.accent() : .secondary)
+                                .frame(width: 28, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Match loudness")
+
+                        Menu {
+                            let slot = store.compareIsB ? "B" : "A"
+                            let other = store.compareIsB ? "A" : "B"
+                            Button("Copy \(slot) to \(other)") {
+                                store.copyCurrentToOtherSlot()
+                                ui.showHud("Copied \(slot) to \(other)")
+                            }
+                            Divider()
+                            Button("Keep A and Stop Comparing") {
+                                store.selectCompareSlot(b: false)
+                                store.setComparing(false)
+                            }
+                            Button("Keep B and Stop Comparing") {
+                                store.selectCompareSlot(b: true)
+                                store.setComparing(false)
+                            }
+                        } label: {
+                            Image(systemName: "chevron.down").font(.system(size: 10))
+                                .frame(width: 22, height: 30)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(height: 36)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                    .disabled(offline)
+                }
+
+                // Ear / Inspector / More pill
+                HStack(spacing: 2) {
+                    Image(systemName: "ear")
+                        .font(.system(size: 14))
+                        .foregroundStyle(store.holdBypass ? NativeColors.accent() : .primary)
+                        .frame(width: 32, height: 30)
+                        .background(store.holdBypass ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                        .clipShape(Capsule())
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in store.setHoldBypass(true) }
+                                .onEnded { _ in store.setHoldBypass(false) }
+                        )
+                        .help("Hold for original")
+
+                    if store.eqType == .parametric {
+                        Button { ui.inspectorOpen.toggle() } label: {
+                            Image(systemName: "sidebar.right")
+                                .font(.system(size: 14))
+                                .foregroundStyle(ui.inspectorOpen ? NativeColors.accent() : .primary)
+                                .frame(width: 32, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .help(ui.inspectorOpen ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
+                    }
+
+                    Menu {
+                        Picker("Graph Range", selection: $ui.dbRange) {
+                            Text("±6 dB").tag(6.0)
+                            Text("±12 dB").tag(12.0)
+                            Text("±24 dB").tag(24.0)
+                        }
+                        Divider()
+                        Button(store.comparing ? "Stop Comparing A/B" : "Compare A/B…") {
+                            store.toggleCompareSlot()
+                        }
+                        if store.eqType != .parametric {
+                            Button("Copy to Parametric") {
+                                store.copyToParametric()
+                                ui.showHud("Copied to Parametric")
+                            }
+                        }
+                        Button(store.resetActiveEqLabel) {
+                            store.resetActiveEq()
+                            ui.showHud("\(store.eqType.label) reset")
+                        }
+                        Divider()
+                        Button("Import EQ Preset…") { openImportPicker() }
+                        Button("Copy as ParametricEQ.txt") {
+                            let n = store.copyParametricToClipboard()
+                            ui.showHud("Copied \(n) filters as ParametricEQ.txt", icon: "doc.on.doc")
+                        }
+                        Button("Manage EQ Presets…") { ui.sheet = .manage(.eq) }
+                        Divider()
+                        Button("Command Palette…") { ui.sheet = .palette }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 15))
+                            .frame(width: 32, height: 30)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("More")
+                }
+                .padding(.horizontal, 4)
+                .frame(height: 36)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .disabled(offline)
+                .opacity(offline ? 0.4 : 1)
+            }
+        }
+        .padding(.leading, ui.sidebarCollapsed ? 14 : 14)
+        .padding(.trailing, 12)
+        .frame(height: 52)
+    }
+
+    @ViewBuilder
+    private var detailArea: some View {
+        if !store.connected && page != .settings {
+            VStack(spacing: 10) {
+                Image(systemName: "power").font(.system(size: 38)).foregroundStyle(.tertiary)
+                Text("eqx isn't running").font(.system(size: 20, weight: .bold))
+                Text("The audio engine is stopped, so sound goes straight to your output with no EQ or effects.")
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 380)
+                Button("Start eqx") { store.perform(.startDaemon) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .padding(.top, 6)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    switch page {
+                    case .sound:
+                        NativeSoundPage(store: store, ui: ui)
+                    case .effects:
+                        NativeEffectsPage(store: store, ui: ui)
+                    case .headphones:
+                        NativeHeadphonesPage(store: store, ui: ui)
+                    case .apps:
+                        NativeAppsPage(store: store, ui: ui)
+                    case .settings:
+                        NativeSettingsPage(store: store, ui: ui)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 24)
+            }
+        }
+    }
+
+    private func openImportPicker() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.plainText]
+        p.allowsMultipleSelection = false
+        p.begin { resp in
+            guard resp == .OK, let url = p.url else { return }
+            if let preview = store.parseParametricPreview(url: url) {
+                ui.importPreview = preview
+                ui.sheet = .import
+            }
+        }
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { ev in
+            let typing = (NSApp.keyWindow?.firstResponder is NSTextView)
+            if ev.type == .keyUp {
+                if ev.keyCode == 49 && spaceKeyDown {
+                    spaceKeyDown = false
+                    store.setHoldBypass(false)
+                    return nil
+                }
+                return ev
+            }
+            if typing && !ev.modifierFlags.contains(.command) && ev.keyCode != 53 { return ev }
+            let cmd = ev.modifierFlags.contains(.command)
+            let opt = ev.modifierFlags.contains(.option)
+            let shift = ev.modifierFlags.contains(.shift)
+            let chars = ev.charactersIgnoringModifiers?.lowercased() ?? ""
+
+            if ev.keyCode == 53 && ui.sheet != nil { ui.sheet = nil; return nil }
+            if cmd && opt && chars == "i" { ui.inspectorOpen.toggle(); return nil }
+            if cmd && !opt && chars == "k" { ui.sheet = ui.sheet == .palette ? nil : .palette; return nil }
+            if cmd && chars == "b" { setPage(.sound); store.toggleCompareSlot(); return nil }
+            if cmd && chars == "," { setPage(.settings); return nil }
+            if cmd && shift && chars == "c" { NotificationCenter.default.post(name: .eqxCopyParametric, object: nil); return nil }
+            if cmd && !shift && !opt && chars == "i" { openImportPicker(); return nil }
+            if cmd && ev.keyCode == 51 { store.resetActiveEq(); ui.showHud("\(store.eqType.label) reset", icon: "arrow.counterclockwise"); return nil }
+            if cmd && ["1", "2", "3", "4", "5"].contains(chars), let i = Int(chars), i <= Page.allCases.count {
+                setPage(Page.allCases[i - 1])
+                return nil
+            }
+            if ev.keyCode == 49 && !cmd && ui.sheet == nil && !typing {
+                if !ev.isARepeat && store.connected && !store.settings.bypass {
+                    spaceKeyDown = true
+                    store.setHoldBypass(true)
+                }
+                return nil
+            }
+            return ev
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+    }
+}
+
+// MARK: - Right-Hand Parametric Inspector (262px)
+
+struct NativeBandInspector: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+
+    private var selectedIndex: Int? {
+        guard let i = store.selectedBandIndex, i >= 0, i < store.settings.bands.count else { return nil }
+        return i
+    }
+
+    var body: some View {
+        if let idx = selectedIndex {
+            let b = store.settings.bands[idx]
+            let isSolo = store.settings.solo_band == idx
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Band \(idx + 1)")
+                            .font(.system(size: 13, weight: .bold))
+                        if b.role != .none {
+                            Text(b.role == .mid ? "Mids tone" : "\(b.role.rawValue.capitalized) tone")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(get: { b.enabled }, set: { v in
+                            store.mutate { s in if idx < s.bands.count { s.bands[idx].enabled = v } }
+                        }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 4)
+
+                    NativeCard {
+                        NativeRow {
+                            Text("Type").frame(width: 72, alignment: .leading)
+                            if b.role != .none {
+                                Text(b.kind.shortLabel).font(.system(size: 12)).foregroundStyle(.secondary)
+                                Spacer()
+                            } else {
+                                Menu {
+                                    ForEach(FilterType.common + FilterType.advanced, id: \.self) { t in
+                                        Button(t.shortLabel) {
+                                            store.mutate { s in if idx < s.bands.count { s.bands[idx].setKind(t) } }
+                                        }
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(b.kind.shortLabel)
+                                        Spacer()
+                                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .menuStyle(.borderlessButton)
+                            }
+                        }
+                        NativeRowDivider()
+                        NativeRow {
+                            Text("Frequency").frame(width: 72, alignment: .leading)
+                            Spacer()
+                            NativeEditableValue(
+                                displayText: "\(Int(b.freq.rounded())) Hz",
+                                editInitialText: String(Int(b.freq.rounded())),
+                                color: .primary,
+                                width: 88,
+                                onCommitNumber: { v in store.mutate { s in if idx < s.bands.count { s.bands[idx].freq = v.clamped(to: 20...20000) } } },
+                                onReset: { store.mutate { s in if idx < s.bands.count { s.bands[idx].freq = 1000 } } }
+                            )
+                        }
+                        NativeRowDivider()
+                        NativeRow {
+                            Text("Gain").frame(width: 72, alignment: .leading)
+                            Spacer()
+                            if b.kind.hasGain {
+                                NativeEditableValue(
+                                    displayText: String(format: "%+.1f dB", b.gain_db),
+                                    editInitialText: String(format: "%.1f", b.gain_db),
+                                    color: .primary,
+                                    width: 88,
+                                    onCommitNumber: { v in store.mutate { s in if idx < s.bands.count { s.bands[idx].gain_db = v.clamped(to: -ui.dbRange...ui.dbRange) } } },
+                                    onReset: { store.mutate { s in if idx < s.bands.count { s.bands[idx].gain_db = 0 } } }
+                                )
+                            } else {
+                                Text("None").font(.system(size: 12)).foregroundStyle(.secondary)
+                            }
+                        }
+                        NativeRowDivider()
+                        NativeRow {
+                            Text("Q").frame(width: 72, alignment: .leading)
+                            Spacer()
+                            NativeEditableValue(
+                                displayText: String(format: "%.2f", b.q),
+                                editInitialText: String(format: "%.2f", b.q),
+                                color: .primary,
+                                width: 88,
+                                onCommitNumber: { v in store.mutate { s in if idx < s.bands.count { s.bands[idx].q = v.clamped(to: 0.1...18) } } },
+                                onReset: { store.mutate { s in if idx < s.bands.count { s.bands[idx].q = 0.71 } } }
+                            )
+                        }
+                        NativeRowDivider()
+                        NativeRow {
+                            Text("Channels").frame(width: 72, alignment: .leading)
+                            Menu {
+                                ForEach(ChannelMode.allCases, id: \.self) { ch in
+                                    Button(ch.label) {
+                                        store.mutate { s in if idx < s.bands.count { s.bands[idx].channel = ch } }
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    Text(b.channel == .Stereo ? "Stereo" : b.channel.rawValue)
+                                    Spacer()
+                                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+                                }
+                            }
+                            .menuStyle(.borderlessButton)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            store.mutate { s in s.solo_band = isSolo ? nil : idx }
+                        } label: {
+                            Label("Solo", systemImage: "headphones")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(isSolo ? NativeColors.accent() : nil)
+
+                        if b.role == .none {
+                            Button(role: .destructive) {
+                                store.removeBand(at: idx)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    Text(isSolo
+                         ? "Solo: you hear only this band."
+                         : (b.role != .none
+                            ? "A tone control. Its type is fixed; Simple shows it as a slider."
+                            : "Click a value to type, or double-click to reset."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                }
+                .padding(14)
+            }
+        } else {
+            Text("No band selected")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
+// MARK: - Native Sheets & Command Palette
+
+struct NativeSheetHost: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    var sheet: NativeSheet
+
+    var body: some View {
+        switch sheet {
+        case .save(let kind):
+            NativeSavePresetSheet(store: store, ui: ui, kind: kind) { ui.sheet = nil }
+        case .import:
+            NativeImportPresetSheet(store: store, ui: ui) { ui.sheet = nil }
+        case .manage(let kind):
+            NativeManagePresetsSheet(store: store, ui: ui, kind: kind) { ui.sheet = nil }
+        case .delete(let name, let kind):
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Delete \(name)?").font(.headline)
+                Text("The \(kind == .fx ? "effect" : "EQ") preset is removed from your list, the menu bar and any output that loads it.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { ui.sheet = nil }
+                    Button("Delete", role: .destructive) {
+                        store.deletePreset(name, kind: kind)
+                        ui.sheet = nil
+                        ui.showHud("\(name) deleted")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+            .frame(width: 420)
+        case .setup:
+            OnboardingView(store: store) { ui.sheet = nil }
+        case .about:
+            let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1"
+            VStack(alignment: .leading, spacing: 12) {
+                Text("eqx").font(.title2.bold())
+                Text("Version \(version) — System-wide equalizer for macOS.")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("OK") { ui.sheet = nil }.buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(20)
+            .frame(width: 340)
+        case .palette:
+            NativeCommandPalette(store: store, ui: ui) { ui.sheet = nil }
+        }
+    }
+}
+
+private struct NativeSavePresetSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    var kind: PresetKind
+    var onClose: () -> Void
+    @State private var name = ""
+
+    var body: some View {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let list = store.presetsList(for: kind)
+        let collision = !trimmed.isEmpty && list.contains(trimmed)
+        let collisionOwn = collision && store.isUserPreset(trimmed, kind: kind)
+
+        VStack(alignment: .leading, spacing: 12) {
+            Text(kind == .fx ? "Save Effect Preset" : "Save EQ Preset").font(.headline)
+            Text(kind == .fx
+                 ? "Saves the current effects chain. The EQ and headphone correction aren't included."
+                 : "Saves the \(store.eqType.label) EQ and its preamp. Effects and headphone correction aren't included.")
+                .font(.callout).foregroundStyle(.secondary)
+
+            HStack {
+                Text("Name:").frame(width: 50, alignment: .trailing)
+                TextField("Preset name", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { if !trimmed.isEmpty && !collision { save(trimmed) } }
+            }
+
+            if collision {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(collisionOwn
+                         ? "You already have a preset called \(trimmed). Replace it, or keep both?"
+                         : "\(trimmed) is built-in and can't be replaced. Keep both?")
+                        .font(.callout)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", action: onClose)
+                if collision {
+                    Button("Keep Both") { save(store.uniquePresetName(base: trimmed, kind: kind)) }
+                    if collisionOwn {
+                        Button("Replace") { save(trimmed) }.buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Button("Save") { save(trimmed) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(trimmed.isEmpty)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear {
+            let root = store.currentPresetName(for: kind) ?? "My preset"
+            name = store.uniquePresetName(base: root, kind: kind)
+        }
+    }
+
+    private func save(_ finalName: String) {
+        store.savePreset(finalName, kind: kind)
+        onClose()
+        ui.showHud("Saved \(finalName)")
+    }
+}
+
+private struct NativeImportPresetSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    var onClose: () -> Void
+    @State private var name = ""
+
+    var body: some View {
+        let preview = ui.importPreview
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let collision = !trimmed.isEmpty && store.eqPresets.contains(trimmed)
+        let collisionOwn = collision && store.isUserPreset(trimmed, kind: .eq)
+
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Import EQ Preset").font(.headline)
+            if let preview {
+                Text("\(preview.fileName) — creates a Parametric EQ preset from an EqualizerAPO file.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack {
+                    Text("Name:").frame(width: 50, alignment: .trailing)
+                    TextField("Preset name", text: $name).textFieldStyle(.roundedBorder)
+                }
+                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(TeFormat.db(preview.preampDb))")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach(preview.warnings, id: \.self) { w in
+                    Label(w, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(.orange)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: onClose)
+                if let preview {
+                    if collision {
+                        Button("Keep Both") { doImport(name: store.uniquePresetName(base: trimmed, kind: .eq), text: preview.text, overwrite: false) }
+                        if collisionOwn {
+                            Button("Replace") { doImport(name: trimmed, text: preview.text, overwrite: true) }.buttonStyle(.borderedProminent)
+                        }
+                    } else {
+                        Button("Import") { doImport(name: trimmed, text: preview.text, overwrite: false) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(trimmed.isEmpty)
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear { name = ui.importPreview?.name ?? "" }
+    }
+
+    private func doImport(name finalName: String, text: String, overwrite: Bool) {
+        store.importPreset(name: finalName, text: text, overwrite: overwrite) { r in
+            if let r, r.ok {
+                store.loadPreset(finalName, kind: .eq)
+                ui.importPreview = nil
+                onClose()
+                ui.showHud("Imported \(finalName)")
+            }
+        }
+    }
+}
+
+private struct NativeManagePresetsSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    @State var kind: PresetKind
+    var onClose: () -> Void
+
+    var body: some View {
+        let cur = store.currentPresetName(for: kind)
+        let yours = store.userPresetsList(for: kind)
+        let builtins = store.builtinPresetsList(for: kind)
+        let _ = store.pinRevision
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(kind == .fx ? "Effect Presets" : "EQ Presets").font(.headline)
+                Spacer()
+                Picker("", selection: $kind) {
+                    Text("EQ").tag(PresetKind.eq)
+                    Text("Effects").tag(PresetKind.fx)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 150)
+            }
+
+            List {
+                if !yours.isEmpty {
+                    Section("Yours") {
+                        ForEach(yours, id: \.self) { p in
+                            manageRow(p, isOwn: true, isPlaying: cur == p)
+                        }
+                    }
+                }
+                Section("Built In") {
+                    ForEach(builtins, id: \.self) { p in
+                        manageRow(p, isOwn: false, isPlaying: cur == p)
+                    }
+                }
+            }
+            .frame(height: 340)
+
+            HStack {
+                Spacer()
+                Button("Done", action: onClose).buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+    }
+
+    private func manageRow(_ name: String, isOwn: Bool, isPlaying: Bool) -> some View {
+        let pinned = PinnedPresets.isPinned(name, kind: kind)
+        return HStack {
+            Button {
+                store.loadPreset(name, kind: kind)
+                onClose()
+                ui.showHud("Loaded \(name)")
+            } label: {
+                HStack {
+                    if isPlaying { Image(systemName: "checkmark") }
+                    Text(name)
+                }
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            Text(store.presetNote(name, kind: kind)).font(.caption).foregroundStyle(.secondary)
+            Button(pinned ? "Pinned" : "Pin") {
+                store.togglePin(name, kind: kind)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            if isOwn {
+                Button("Delete", role: .destructive) {
+                    ui.sheet = .delete(name, kind)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+}
+
+private struct NativeCommandPalette: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    var onClose: () -> Void
+    @State private var q = ""
+
+    private struct Item: Identifiable {
+        var id: String { "\(cat):\(label)" }
+        var cat: String
+        var label: String
+        var run: () -> Void
+    }
+
+    private var allItems: [Item] {
+        var items: [Item] = []
+        for p in Page.allCases {
+            items.append(Item(cat: "Go to", label: p == .headphones ? "Headphones" : p.short) {
+                NotificationCenter.default.post(name: .eqxSelectPage, object: p)
+            })
+        }
+        for m in SoundMode.allCases {
+            items.append(Item(cat: "EQ", label: "EQ: \(m.rawValue)") {
+                NotificationCenter.default.post(name: .eqxSelectPage, object: Page.sound)
+                store.setSoundMode(m)
+            })
+        }
+        items.append(Item(cat: "eqx", label: store.settings.bypass ? "Turn eqx on" : "Turn eqx off") { store.toggleEnabled() })
+        for p in store.eqPresets {
+            items.append(Item(cat: "EQ preset", label: "Load EQ preset \(p)") { store.loadPreset(p, kind: .eq) })
+        }
+        for p in store.fxPresets {
+            items.append(Item(cat: "Effect preset", label: "Load effect preset \(p)") { store.loadPreset(p, kind: .fx) })
+        }
+        for o in store.outputs {
+            items.append(Item(cat: "Output", label: "Play through \(o.name)") { store.setOutput(o.uid) })
+        }
+        return items
+    }
+
+    var body: some View {
+        let query = q.trimmingCharacters(in: .whitespaces).lowercased()
+        let hits = query.isEmpty ? allItems : allItems.filter {
+            $0.label.lowercased().contains(query) || $0.cat.lowercased().contains(query)
+        }
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search actions, presets, outputs…", text: $q)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .onSubmit {
+                        if let first = hits.first { onClose(); first.run() }
+                    }
+                Button("Close", action: onClose).controlSize(.small)
+            }
+            .padding(14)
+            Divider()
+            List(hits.prefix(40)) { item in
+                Button {
+                    onClose()
+                    item.run()
+                } label: {
+                    HStack {
+                        Text(item.cat).font(.caption).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+                        Text(item.label)
+                        Spacer()
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(height: 320)
+        }
+        .frame(width: 560)
+    }
+}

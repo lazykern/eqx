@@ -74,10 +74,14 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        syncAppearance()
         PixelFont.register()
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             UiPrefs.shared.reload()
+            MainActor.assumeIsolated { self?.syncAppearance() }
+        }
+        NotificationCenter.default.addObserver(forName: .eqxUiStyleChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncAppearance() }
         }
         installMainMenu()
         NSApp.applicationIconImage = PixelArt.appIcon(size: 512)
@@ -245,10 +249,17 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         btn.appearsDisabled = state.dimmed
     }
 
+    private func syncAppearance() {
+        let isNative = UiPrefs.shared.uiStyle == .native
+        NSApp.appearance = isNative ? nil : NSAppearance(named: .darkAqua)
+        window?.backgroundColor = isNative ? .windowBackgroundColor : .black
+    }
+
     private func openWindow() {
         store.start()
         if isAgent { NSApp.setActivationPolicy(.regular) }
         if let w = window {
+            syncAppearance()
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -259,7 +270,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
-        w.backgroundColor = .black
+        w.backgroundColor = (UiPrefs.shared.uiStyle == .native) ? .windowBackgroundColor : .black
         w.setContentSize(NSSize(width: 1120, height: 760))
         w.minSize = NSSize(width: 820, height: 560)
         w.title = "eqx"
@@ -279,4 +290,5 @@ extension Notification.Name {
     static let eqxImportPreset = Notification.Name("eqxImportPreset")
     static let eqxCopyParametric = Notification.Name("eqxCopyParametric")
     static let eqxOpenSettings = Notification.Name("eqxOpenSettings")
+    static let eqxUiStyleChanged = Notification.Name("eqxUiStyleChanged")
 }

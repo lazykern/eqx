@@ -1,0 +1,702 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Effects Page
+
+struct NativeEffectsPage: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+
+    var body: some View {
+        let chain = store.settings.effects
+        let inChain = Set(chain.map(\.kind))
+        let addable = EffectKind.builtins.filter { !inChain.contains($0) }
+
+        VStack(alignment: .leading, spacing: 0) {
+            if chain.isEmpty {
+                NativeCard {
+                    NativeRow {
+                        Text("No effects. Add one to shape the sound after the EQ.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                ForEach(Array(chain.enumerated()), id: \.offset) { idx, fx in
+                    NativeSectionHeader(fx.title)
+                    NativeCard {
+                        NativeRow {
+                            Text(fx.kind.blurb)
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Toggle("", isOn: Binding(get: { fx.isEnabled }, set: { store.setEffectEnabled(at: idx, on: $0) }))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+
+                            Menu {
+                                Button("Move Earlier") { store.moveEffect(from: idx, by: -1) }
+                                    .disabled(idx == 0)
+                                Button("Move Later") { store.moveEffect(from: idx, by: 1) }
+                                    .disabled(idx == chain.count - 1)
+                                Divider()
+                                Button("Remove", role: .destructive) { store.removeEffect(at: idx) }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .frame(width: 24, height: 24)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                        }
+
+                        let defaults = fx.kind.makeDefault().params
+                        ForEach(Array(fx.params.enumerated()), id: \.offset) { pIdx, param in
+                            NativeRowDivider()
+                            NativeRow {
+                                Text(param.label).frame(width: 110, alignment: .leading)
+                                Slider(
+                                    value: Binding(
+                                        get: { param.value },
+                                        set: { v in
+                                            store.mutate { s in
+                                                guard idx < s.effects.count else { return }
+                                                param.apply(&s.effects[idx], v)
+                                            }
+                                        }
+                                    ),
+                                    in: param.range
+                                )
+                                .tint(NativeColors.accent())
+                                .disabled(!fx.isEnabled)
+
+                                let defVal = pIdx < defaults.count ? defaults[pIdx].value : param.value
+                                NativeEditableValue(
+                                    displayText: param.display(param.value),
+                                    editInitialText: String(format: "%.1f", param.value),
+                                    width: 72,
+                                    onCommitNumber: { raw in
+                                        let mapped = (param.range.upperBound <= 2.0 && raw > 2.0) ? (raw / 100.0) : raw
+                                        store.mutate { s in
+                                            guard idx < s.effects.count else { return }
+                                            param.apply(&s.effects[idx], mapped.clamped(to: param.range))
+                                        }
+                                    },
+                                    onReset: {
+                                        store.mutate { s in
+                                            guard idx < s.effects.count else { return }
+                                            param.apply(&s.effects[idx], defVal)
+                                        }
+                                    }
+                                )
+                            }
+                            .opacity(fx.isEnabled ? 1 : 0.45)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Menu("Add Effect") {
+                    ForEach(addable) { k in
+                        Button(k.title) { store.setEffect(k, on: true) }
+                    }
+                }
+                .fixedSize()
+                .disabled(addable.isEmpty)
+
+                Text(addable.isEmpty ? "Every effect is in the chain" : "Effects run top to bottom, after the EQ.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .padding(.top, 16)
+            .padding(.horizontal, 2)
+        }
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
+// MARK: - Headphones & Outputs Page
+
+struct NativeHeadphonesPage: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var searchDebounce: Task<Void, Never>? = nil
+    @State private var dropTargeted = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NativeSectionHeader("Correction for \(store.currentOutputName)")
+            if let corr = store.settings.correction {
+                NativeCard {
+                    NativeRow {
+                        Image(systemName: "headphones")
+                            .frame(width: 26, height: 26)
+                            .background(NativeColors.selectedBg(for: colorScheme))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(corr.name).font(.system(size: 13))
+                            Text(corr.source.isEmpty ? "\(corr.bands.count) filters, applied before your sound" : "Measured by \(corr.source)")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(get: { corr.enabled }, set: { store.setCorrectionEnabled($0) }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                    }
+                    NativeRowDivider()
+                    miniCurve(corr)
+                        .frame(height: 84)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .opacity(corr.enabled ? 1 : 0.45)
+                }
+
+                NativeSectionHeader("Adjust Correction")
+                NativeCard {
+                    adjSliderRow("Strength", value: corr.strength, range: Correction.strengthRange, display: "\(Int(corr.strength.rounded()))%", enabled: corr.enabled) { v in
+                        store.adjustCorrection(strength: (v / 5).rounded() * 5, bassDb: corr.bass_db, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
+                    } onReset: {
+                        store.adjustCorrection(strength: 100, bassDb: corr.bass_db, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
+                    }
+                    NativeRowDivider()
+                    adjSliderRow("Bass", value: corr.bass_db, range: Correction.bassRange, display: TeFormat.db(corr.bass_db), enabled: corr.enabled && !corr.keep_bass) { v in
+                        store.adjustCorrection(strength: corr.strength, bassDb: (v * 2).rounded() / 2, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
+                    } onReset: {
+                        store.adjustCorrection(strength: corr.strength, bassDb: 0, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
+                    }
+                    NativeRowDivider()
+                    adjSliderRow("Tilt", value: corr.tilt_db, range: Correction.tiltRange, display: TeFormat.db(corr.tilt_db), enabled: corr.enabled) { v in
+                        store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: (v * 2).rounded() / 2, keepBass: corr.keep_bass)
+                    } onReset: {
+                        store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: 0, keepBass: corr.keep_bass)
+                    }
+                    NativeRowDivider()
+                    NativeRow {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Keep my bass")
+                            Text("Correction leaves everything below 250 Hz alone.")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(get: { corr.keep_bass }, set: { v in
+                            store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: corr.tilt_db, keepBass: v)
+                        }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(!corr.enabled)
+                    }
+                    NativeRowDivider()
+                    NativeRow {
+                        Button("Reset") { store.resetCorrectionAdjustments() }
+                            .disabled(!corr.isAdjusted)
+                        Spacer()
+                        Button("Remove Correction") { store.setCorrection(nil) }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                NativeFooterNote("Strength scales the measured filters. Bass adds a shelf at 105 Hz; tilt pivots around 1 kHz.")
+            } else if let sug = store.suggestion, sug.outputUid == store.currentOutputUid {
+                NativeCard {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "headphones").font(.system(size: 20)).foregroundStyle(NativeColors.accent())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Correct for \(sug.hit.name)?").font(.system(size: 13, weight: .semibold))
+                            Text("AutoEq has a measurement of these headphones from \(sug.hit.source). Correction flattens their frequency response so presets sound as intended.")
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Not Now") { store.dismissSuggestion() }
+                        Button("Correct Them") { store.applyAutoEq(sug.hit) }.buttonStyle(.borderedProminent)
+                    }
+                    .padding(12)
+                }
+            } else {
+                NativeCard {
+                    NativeRow {
+                        Text("Off for this output. Search for your model, or import a file.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            NativeSectionHeader("Find a Correction")
+            NativeCard {
+                NativeRow {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search AutoEq by model", text: Binding(get: { ui.hpQuery }, set: { q in
+                            ui.hpQuery = q
+                            searchDebounce?.cancel()
+                            searchDebounce = Task {
+                                try? await Task.sleep(for: .milliseconds(160))
+                                if !Task.isCancelled { store.searchAutoEq(q.isEmpty ? "HD" : q) }
+                            }
+                        }))
+                        .textFieldStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(NativeColors.fillBg(for: colorScheme))
+                    .clipShape(Capsule())
+                }
+
+                ForEach(store.autoEqHits.prefix(8)) { hit in
+                    NativeRowDivider()
+                    let inUse = store.settings.correction?.name == hit.name && store.settings.correction?.source == hit.source
+                    NativeRow {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(hit.name)
+                            Text(hit.source).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if inUse {
+                            Label("In Use", systemImage: "checkmark")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Button("Use") { store.applyAutoEq(hit) }.controlSize(.small)
+                        }
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.text")
+                    Text("Or drop a ParametricEQ.txt file here, or")
+                    Button("Choose File…") { pickCorrectionFile() }.controlSize(.small)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(12)
+                .frame(maxWidth: .infinity)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .strokeBorder(dropTargeted ? NativeColors.accent() : Color.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                )
+                .padding([.horizontal, .bottom], 12)
+                .padding(.top, 4)
+                .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+                    guard let item = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else { return false }
+                    item.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { data, _ in
+                        guard let udata = data as? Data, let url = URL(dataRepresentation: udata, relativeTo: nil) else { return }
+                        Task { @MainActor in store.importCorrection(from: url) }
+                    }
+                    return true
+                }
+            }
+            NativeFooterNote("Results come from AutoEq. The same model can appear once per measurement source.")
+
+            NativeSectionHeader("Outputs")
+            NativeCard {
+                ForEach(Array(store.outputs.enumerated()), id: \.element.id) { idx, out in
+                    if idx > 0 { NativeRowDivider() }
+                    let isOff = store.deviceOff.contains(out.uid)
+                    let corr = store.corrections[out.uid]
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            Image(systemName: DeviceIcon.symbol(for: out.name))
+                                .frame(width: 26, height: 26)
+                                .background(NativeColors.selectedBg(for: colorScheme))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                            Button { store.setOutput(out.uid) } label: {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(out.name)
+                                    Text(isOff ? "eqx is off for this output" : (corr != nil ? "Corrected for \(corr!.name)" : "No correction"))
+                                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if out.is_default {
+                                Label("Playing", systemImage: "checkmark")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+
+                            Toggle("", isOn: Binding(get: { !isOff }, set: { store.setDeviceOff(uid: out.uid, off: !$0) }))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                        }
+
+                        HStack(spacing: 8) {
+                            Text("EQ").font(.system(size: 11)).foregroundStyle(.secondary)
+                            presetConnectMenu(kind: .eq, current: store.deviceProfiles[out.uid], disabled: isOff) { val in
+                                store.setDeviceProfile(uid: out.uid, preset: val, kind: .eq)
+                            }
+                            Text("Effects").font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 6)
+                            presetConnectMenu(kind: .fx, current: store.deviceFxProfiles[out.uid], disabled: isOff) { val in
+                                store.setDeviceProfile(uid: out.uid, preset: val, kind: .fx)
+                            }
+                        }
+                        .padding(.leading, 36)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+
+                NativeRowDivider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Outputs Without Their Own Presets Use")
+                    HStack(spacing: 8) {
+                        Text("EQ").font(.system(size: 11)).foregroundStyle(.secondary)
+                        presetConnectMenu(kind: .eq, current: store.fallbackPreset, disabled: false) { val in
+                            store.setFallbackPreset(val, kind: .eq)
+                        }
+                        Text("Effects").font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 6)
+                        presetConnectMenu(kind: .fx, current: store.fallbackFxPreset, disabled: false) { val in
+                            store.setFallbackPreset(val, kind: .fx)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            NativeFooterNote("Click an output to play through it. The switch turns eqx off for that output only.")
+        }
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private func adjSliderRow(_ label: String, value: Double, range: ClosedRange<Double>, display: String, enabled: Bool, onChange: @escaping (Double) -> Void, onReset: @escaping () -> Void) -> some View {
+        NativeRow {
+            Text(label).frame(width: 72, alignment: .leading)
+            Slider(value: Binding(get: { value }, set: onChange), in: range)
+                .tint(NativeColors.accent())
+                .disabled(!enabled)
+            NativeEditableValue(displayText: display, editInitialText: String(format: "%.1f", value), width: 70, onCommitNumber: { onChange($0.clamped(to: range)) }, onReset: onReset)
+                .disabled(!enabled)
+        }
+        .opacity(enabled ? 1 : 0.45)
+    }
+
+    private func miniCurve(_ corr: Correction) -> some View {
+        let bands = corr.effectiveBands
+        return Canvas { ctx, size in
+            let w = size.width, h = size.height
+            let yOf: (Double) -> CGFloat = { g in h / 2 - CGFloat(g.clamped(to: -9...9) / 9) * (h / 2 - 4) }
+            var zero = Path()
+            zero.move(to: CGPoint(x: 0, y: h / 2)); zero.addLine(to: CGPoint(x: w, y: h / 2))
+            ctx.stroke(zero, with: .color(NativeColors.separator(for: colorScheme)), lineWidth: 1)
+
+            var p = Path()
+            for i in 0...120 {
+                let f = 20.0 * pow(1000.0, Double(i) / 120.0)
+                let db = bands.filter(\.enabled).reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: f, sampleRate: store.sampleRate) }
+                let pt = CGPoint(x: CGFloat(i) / 120.0 * w, y: yOf(db))
+                if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+            }
+            ctx.stroke(p, with: .color(NativeColors.accent()), lineWidth: 2)
+        }
+    }
+
+    private func presetConnectMenu(kind: PresetKind, current: String?, disabled: Bool, onSelect: @escaping (String?) -> Void) -> some View {
+        Menu {
+            Button("Keep Current") { onSelect(nil) }
+            let yours = store.userPresetsList(for: kind)
+            let builtins = store.builtinPresetsList(for: kind)
+            if !yours.isEmpty {
+                Section("Yours") {
+                    ForEach(yours, id: \.self) { p in Button(p) { onSelect(p) } }
+                }
+            }
+            Section("Built In") {
+                ForEach(builtins, id: \.self) { p in Button(p) { onSelect(p) } }
+            }
+        } label: {
+            HStack {
+                Text(current ?? "Keep Current").lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            .frame(width: 170)
+        }
+        .disabled(disabled)
+    }
+
+    private func pickCorrectionFile() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.plainText]
+        p.allowsMultipleSelection = false
+        p.begin { resp in
+            guard resp == .OK, let url = p.url else { return }
+            store.importCorrection(from: url)
+        }
+    }
+}
+
+// MARK: - Apps Page
+
+struct NativeAppsPage: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let callKeys = Set(store.calls.map(\.key))
+        let callNote = store.callsBypass ? StatusNotice.callsNote(store.calls) : nil
+
+        VStack(alignment: .leading, spacing: 0) {
+            if let callNote {
+                NativeCard {
+                    HStack(spacing: 12) {
+                        Image(systemName: "phone.fill").font(.system(size: 18)).foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(callNote).font(.system(size: 13, weight: .semibold))
+                            Text("Zoom, FaceTime and other calls skip EQ and effects so voices stay natural.")
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Change…") { NotificationCenter.default.post(name: .eqxOpenSettings, object: nil) }
+                    }
+                    .padding(12)
+                }
+                .padding(.bottom, 8)
+            }
+
+            NativeSectionHeader("Apps")
+            NativeCard {
+                if store.apps.isEmpty {
+                    NativeRow {
+                        Text("No apps are playing audio right now.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(Array(store.apps.enumerated()), id: \.element.id) { idx, app in
+                        if idx > 0 { NativeRowDivider() }
+                        let pct = Int((app.gain * 100).rounded())
+                        let muted = app.controlled && pct == 0
+                        let inCall = store.callsBypass && callKeys.contains(app.key)
+
+                        NativeRow {
+                            Image(nsImage: store.icon(for: app))
+                                .resizable()
+                                .frame(width: 26, height: 26)
+                                .opacity(muted ? 0.45 : 1)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(app.label).lineLimit(1)
+                                Text(muted ? "Muted" : (inCall ? "In a call, unprocessed" : (app.running ? "Playing" : "Not playing")))
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                            .frame(width: 150, alignment: .leading)
+
+                            Button { store.toggleAppMute(app) } label: {
+                                Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(muted ? "Unmute" : "Mute")
+
+                            Slider(value: Binding(get: { app.gain }, set: { v in
+                                let stepped = (v * 20).rounded() / 20
+                                store.setAppVolume(key: app.key, gain: abs(stepped - 1) < 0.04 ? 1 : stepped)
+                            }), in: 0...2)
+                            .tint(pct > 100 ? NativeColors.amberFill : NativeColors.accent())
+                            .disabled(muted)
+
+                            HStack(spacing: 4) {
+                                if pct > 100 {
+                                    Text("BOOST")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(NativeColors.amberText(for: colorScheme))
+                                }
+                                NativeEditableValue(
+                                    displayText: "\(pct)%",
+                                    editInitialText: "\(pct)",
+                                    width: 48,
+                                    onCommitNumber: { v in store.setAppVolume(key: app.key, gain: v.clamped(to: 0...200) / 100) },
+                                    onReset: { store.clearApp(key: app.key) }
+                                )
+                            }
+                            .frame(width: 96, alignment: .trailing)
+
+                            Button { store.clearApp(key: app.key) } label: {
+                                Image(systemName: "arrow.counterclockwise").frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.borderless)
+                            .opacity(pct == 100 ? 0 : 1)
+                            .disabled(pct == 100)
+                            .help("Reset to 100%")
+                        }
+                    }
+                }
+            }
+            NativeFooterNote("Each volume applies before the EQ. Above 100% is a boost. The limiter keeps it from clipping.")
+        }
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+}
+
+// MARK: - Settings Page
+
+struct NativeSettingsPage: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    @State private var prefs = UiPrefs.shared
+    @State private var customColor = Color.orange
+
+    private let keys: [(String, String)] = [
+        ("Search every action", "⌘K"),
+        ("Turn eqx on or off, from any app", "⌃⌥⌘E"),
+        ("Go to a page", "⌘1–5"),
+        ("Settings", "⌘,"),
+        ("Hold to hear the original", "Space"),
+        ("Undo", "⌘Z"),
+        ("Redo", "⇧⌘Z"),
+        ("Start or stop A/B compare", "⌘B"),
+        ("Save EQ or effect preset", "⌘S"),
+        ("Import EQ preset", "⌘I"),
+        ("Copy as ParametricEQ.txt", "⇧⌘C"),
+        ("Reset the selected EQ", "⌘⌫"),
+    ]
+
+    var body: some View {
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1"
+        VStack(alignment: .leading, spacing: 0) {
+            NativeCard {
+                NativeRow {
+                    Image(nsImage: NSApp.applicationIconImage ?? NSImage())
+                        .resizable().frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("eqx").font(.system(size: 13, weight: .semibold))
+                        Text("System-wide EQ, version \(version)").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(store.connected ? "Running" : "Not running").font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+
+            NativeSectionHeader("Appearance")
+            NativeCard {
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Interface")
+                        Text("Stored in ~/.config/eqx/ui.toml").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Picker("", selection: Binding(get: { prefs.uiStyle }, set: { prefs.setUiStyle($0) })) {
+                        Text("Console").tag(UiStyle.te)
+                        Text("Native macOS").tag(UiStyle.native)
+                        Text("Classic").tag(UiStyle.classic)
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+                NativeRowDivider()
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Accent")
+                        Text("Marks what is live. The terminal UI uses it too.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button { prefs.setAccent("system") } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: !prefs.isCustom ? "largecircle.fill.circle" : "circle")
+                                    .foregroundStyle(!prefs.isCustom ? NativeColors.accent() : .secondary)
+                                Text("Use macOS accent")
+                            }
+                        }
+                        .buttonStyle(.plain)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                prefs.setAccent(customColor.hexString)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: prefs.isCustom ? "largecircle.fill.circle" : "circle")
+                                        .foregroundStyle(prefs.isCustom ? NativeColors.accent() : .secondary)
+                                    Text("Custom")
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            ColorPicker("", selection: $customColor, supportsOpacity: false)
+                                .labelsHidden()
+                                .onChange(of: customColor) { _, c in prefs.setAccent(c.hexString) }
+                        }
+                    }
+                }
+            }
+
+            NativeSectionHeader("General")
+            NativeCard {
+                NativeRow {
+                    Text("Start at login")
+                    Spacer()
+                    Toggle("", isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) }))
+                        .labelsHidden().toggleStyle(.switch)
+                }
+                NativeRowDivider()
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Match sliders exactly")
+                        Text(store.settings.graphic_compensation
+                             ? "Graphic EQ: the curve meets each slider."
+                             : "Graphic EQ: neighbouring bands add up, so the curve can go past a slider.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(get: { store.settings.graphic_compensation }, set: { store.setGraphicCompensation($0) }))
+                        .labelsHidden().toggleStyle(.switch)
+                }
+                NativeRowDivider()
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Calls play unprocessed")
+                        Text("Zoom, FaceTime and other calls skip EQ and effects so voices stay natural.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(get: { store.callsBypass }, set: { store.setCallsBypass($0) }))
+                        .labelsHidden().toggleStyle(.switch)
+                }
+                NativeRowDivider()
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Audio engine")
+                        Text(store.connected ? "Running at \(Int(store.sampleRate.rounded())) Hz." : "Stopped.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(store.connected ? "Restart Engine" : "Start Engine") {
+                        store.perform(store.connected ? .restartDaemon : .startDaemon)
+                    }
+                }
+                NativeRowDivider()
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Setup assistant")
+                        Text("Permission, headphones and start at login, in three steps.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Show Again") { ui.sheet = .setup }
+                    Button("About eqx") { ui.sheet = .about }
+                }
+            }
+
+            NativeSectionHeader("Keyboard")
+            NativeCard {
+                ForEach(Array(keys.enumerated()), id: \.offset) { idx, row in
+                    if idx > 0 { NativeRowDivider() }
+                    NativeRow {
+                        Text(row.0)
+                        Spacer()
+                        Text(row.1).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 34)
+                }
+            }
+        }
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .onAppear {
+            if let c = Color(hexString: prefs.accent) { customColor = c }
+        }
+    }
+}
