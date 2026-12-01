@@ -1,6 +1,6 @@
 # eqx
 
-A free, open-source system-wide equalizer for macOS that doesn't install an audio driver. Headphone correction from AutoEq, kept separate from your sound presets.
+A system-wide equalizer for macOS.
 
 > [!WARNING]
 > eqx is unstable. It is a personal project under active development: expect bugs, audio dropouts, and breaking changes to the config files and the socket protocol between versions. There are no prebuilt releases yet; you build it from source.
