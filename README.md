@@ -4,7 +4,7 @@
 
 <h1 align="center">eqx</h1>
 
-<p align="center">A free, open-source system-wide equalizer and audio effects for macOS.</p>
+<p align="center">A free, open-source system-wide equalizer and audio effects for macOS,<br>with a menu bar app, an editor window, a terminal UI and a CLI.</p>
 
 > [!WARNING]
 > eqx is unstable. It is a personal project under active development: expect bugs, audio dropouts, and breaking changes to the config files and the socket protocol between versions. There are no prebuilt releases yet; you build it from source.
@@ -73,7 +73,9 @@ cd ..
 - Headphones & Outputs
 - App Volume
 
-**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard.
+**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard, with a live spectrum and meters. Press `?` for keys.
+
+![Terminal UI](assets/tui.png)
 
 **CLI:**
 
