@@ -14,9 +14,12 @@ final class EqxStore {
     var status: Status? = nil
     var connected = false
     var presets: [String] = []
+    var eqPresets: [String] = []
+    var fxPresets: [String] = []
     var apps: [AppInfo] = []
     var outputs: [OutputItem] = []
     var deviceProfiles: [String: String] = [:]
+    var deviceFxProfiles: [String: String] = [:]
     var corrections: [String: Correction] = [:]
     var library: [String: Correction] = [:]
     var savedCorrections: [Correction] { library.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } }
@@ -32,10 +35,15 @@ final class EqxStore {
     var message: String = ""
 
     /// The daemon protocol this app speaks; a different (or missing) number asks for a restart.
-    static let expectedProto: UInt32 = 2
-    /// The active EQ type and every type's bands, as the daemon reports them.
+    static let expectedProto: UInt32 = 3
+    /// The active EQ type and every type's bands and preamps, as the daemon reports them.
     var eqType: EqType = .graphic10
     var eqSlots = EqSlots()
+    var eqPreamps = EqPreamps()
+    var eqPreset: String? = nil
+    var fxPreset: String? = nil
+    var graphicCompensated = false
+    var graphicGains: [Double] = []
     private(set) var daemonProto: UInt32 = EqxStore.expectedProto
     private var lastGraphic: EqType = .graphic10
     private var pendingEq: EqSnapshot? = nil
@@ -43,6 +51,7 @@ final class EqxStore {
     /// True when the running daemon speaks another protocol than this app, i.e. one was updated.
     var versionSkew: Bool { connected && daemonProto != Self.expectedProto }
     var supportsEqTypes: Bool { daemonProto >= 2 }
+    var supportsPresetKinds: Bool { daemonProto >= 3 }
     var resetActiveEqLabel: String { "Reset \(eqType.label)" }
 
     /// Hold, compare and level matching live in the daemon; these mirror its pushed state.
@@ -59,6 +68,7 @@ final class EqxStore {
     var deviceBypass = false
     var deviceOff: Set<String> = []
     var fallbackPreset: String? = nil
+    var fallbackFxPreset: String? = nil
 
     var peakOutL: Double = -90.0
     var peakOutR: Double = -90.0
@@ -92,8 +102,20 @@ final class EqxStore {
     private var sendTimer: DispatchWorkItem?
     private var epoch = 0
     private var rev: UInt64 = 0
+    private struct EqAdopt {
+        var type: String?
+        var slots: EqSlots?
+        var preamps: EqPreamps?
+        var eqPreset: String?
+        var fxPreset: String?
+        var hasPresets = false
+        var graphicCompensated: Bool?
+        var graphicGains: [Double]?
+        var proto: UInt32?
+    }
+
     private var daemonSettings: EqSettings? = nil
-    private var stash: (rev: UInt64, settings: EqSettings, eq: (type: String?, slots: EqSlots?, proto: UInt32?))? = nil
+    private var stash: (rev: UInt64, settings: EqSettings, eq: EqAdopt)? = nil
     private let opQueue = DispatchQueue(label: "eqx.ops", qos: .userInitiated)
 
     private var appVolumes: [String: Double]? = nil
@@ -102,7 +124,7 @@ final class EqxStore {
     private var appStash: (rev: UInt64, volumes: [String: Double])? = nil
     private let appQueue = DispatchQueue(label: "eqx.apps", qos: .userInitiated)
 
-    var activePreset: String { activePresetName.isEmpty ? "Custom" : activePresetName }
+    var activePreset: String { eqPreset ?? (activePresetName.isEmpty ? "Custom" : activePresetName) }
 
     var currentOutput: OutputItem? { outputs.first(where: { $0.is_default }) }
 
@@ -220,7 +242,18 @@ final class EqxStore {
 
     private func applyStatus(_ st: Status) {
         status = st
-        if !busy && (st.rev ?? 0) >= rev { adoptEq(type: st.eq_type, slots: st.eq_slots, proto: st.proto) } else { daemonProto = st.proto ?? 0 }
+        let eq = EqAdopt(
+            type: st.eq_type,
+            slots: st.eq_slots,
+            preamps: st.eq_preamps,
+            eqPreset: st.eq_preset,
+            fxPreset: st.fx_preset,
+            hasPresets: true,
+            graphicCompensated: st.graphic_compensated,
+            graphicGains: st.graphic_gains,
+            proto: st.proto
+        )
+        if !busy && (st.rev ?? 0) >= rev { adoptEq(eq) } else { daemonProto = st.proto ?? 0 }
         applyHealth(engine: st.engine, callsBypass: st.calls_bypass, calls: st.calls, deviceBypass: st.device_bypass)
         if st.output_uid != lastOutputUid {
             lastOutputUid = st.output_uid
@@ -232,10 +265,12 @@ final class EqxStore {
     private func applyState(_ ev: StateEvent) {
         let full = awaitingFullState
         awaitingFullState = false
-        if let p = ev.presets { presets = p }
+        if let ep = ev.eq_presets { eqPresets = ep; presets = ep } else if let p = ev.presets { presets = p; eqPresets = p }
+        if let fp = ev.fx_presets { fxPresets = fp }
         if let c = ev.corrections { corrections = c }
         if let l = ev.library { library = l }
         if let d = ev.device_profiles { deviceProfiles = d }
+        if let d = ev.device_fx_profiles { deviceFxProfiles = d }
         if let v = ev.app_volumes { receiveAppVolumes(v, rev: ev.rev) }
         activePresetName = ev.active_preset
         holdBypass = holdPressed || ev.hold
@@ -245,7 +280,19 @@ final class EqxStore {
         applyHealth(engine: ev.engine, callsBypass: ev.calls_bypass, calls: ev.calls, deviceBypass: ev.device_bypass)
         if let d = ev.device_off { deviceOff = Set(d) }
         fallbackPreset = ev.fallback_preset
+        fallbackFxPreset = ev.fallback_fx_preset
 
+        let eq = EqAdopt(
+            type: ev.eq_type,
+            slots: ev.eq_slots,
+            preamps: ev.eq_preamps,
+            eqPreset: ev.eq_preset,
+            fxPreset: ev.fx_preset,
+            hasPresets: true,
+            graphicCompensated: ev.graphic_compensated,
+            graphicGains: ev.graphic_gains,
+            proto: ev.proto
+        )
         if full {
             epoch += 1
             sendTimer?.cancel()
@@ -255,25 +302,32 @@ final class EqxStore {
             stash = nil
             pendingEq = nil
             adopt(ev.settings, rev: ev.rev)
-            adoptEq(type: ev.eq_type, slots: ev.eq_slots, proto: ev.proto)
+            adoptEq(eq)
             if ev.hold && !holdPressed { enqueue(["cmd": "hold", "on": false]) }
         } else if busy {
             daemonProto = ev.proto ?? 0
-            if ev.rev > (stash?.rev ?? 0) { stash = (ev.rev, ev.settings, (ev.eq_type, ev.eq_slots, ev.proto)) }
+            if ev.rev > (stash?.rev ?? 0) { stash = (ev.rev, ev.settings, eq) }
         } else if ev.rev >= rev {
             adopt(ev.settings, rev: ev.rev)
-            adoptEq(type: ev.eq_type, slots: ev.eq_slots, proto: ev.proto)
+            adoptEq(eq)
         }
     }
 
-    private func adoptEq(type: String?, slots: EqSlots?, proto: UInt32?) {
-        daemonProto = proto ?? 0
+    private func adoptEq(_ eq: EqAdopt) {
+        daemonProto = eq.proto ?? 0
+        if let gc = eq.graphicCompensated, gc != graphicCompensated { graphicCompensated = gc }
+        if let gg = eq.graphicGains, gg != graphicGains { graphicGains = gg }
         guard supportsEqTypes else { return }
-        if let t = type.flatMap(EqType.init(rawValue:)), t != eqType {
+        if let t = eq.type.flatMap(EqType.init(rawValue:)), t != eqType {
             eqType = t
             if t.graphicCount != nil { lastGraphic = t }
         }
-        if let slots, slots != eqSlots { eqSlots = slots }
+        if let slots = eq.slots, slots != eqSlots { eqSlots = slots }
+        if let preamps = eq.preamps, preamps != eqPreamps { eqPreamps = preamps }
+        if supportsPresetKinds && eq.hasPresets {
+            if eq.eqPreset != eqPreset { eqPreset = eq.eqPreset }
+            if eq.fxPreset != fxPreset { fxPreset = eq.fxPreset }
+        }
     }
 
     private func applyHealth(engine e: EngineHealth?, callsBypass cb: Bool?, calls c: [CallApp]?, deviceBypass db: Bool?) {
@@ -311,7 +365,7 @@ final class EqxStore {
         guard !busy, let st = stash else { return }
         stash = nil
         if st.rev > rev { adopt(st.settings, rev: st.rev) }
-        if st.rev >= rev { adoptEq(type: st.eq.type, slots: st.eq.slots, proto: st.eq.proto) }
+        if st.rev >= rev { adoptEq(st.eq) }
     }
 
     /// Takes the daemon's settings after a stale or failed write instead of re-applying the edit.
@@ -438,6 +492,11 @@ final class EqxStore {
             pendingEq = nil
             patch["eq_type"] = eq.eqType.rawValue
             patch["eq_slots"] = Self.jsonValue(eq.eqSlots)
+            if supportsPresetKinds {
+                patch["eq_preamps"] = Self.jsonValue(eq.eqPreamps)
+                patch["eq_preset"] = eq.eqPreset ?? NSNull()
+                patch["fx_preset"] = eq.fxPreset ?? NSNull()
+            }
         }
         if patch.isEmpty { return nil }
         return ["cmd": "set", "settings": patch, "base_rev": NSNumber(value: rev)]
@@ -510,11 +569,13 @@ final class EqxStore {
 
     // MARK: Editing
 
-    /// The settings with the type and all slots; the active slot is the bands being edited.
+    /// The settings with the type, all slots and preamps, and active preset names.
     func snapshot() -> EqSnapshot {
         var slots = eqSlots
         slots[eqType] = settings.bands
-        return EqSnapshot(settings: settings, eqType: eqType, eqSlots: slots)
+        var preamps = eqPreamps
+        preamps[eqType] = PreampSlot(preamp_db: settings.preamp_db, auto_preamp: settings.auto_preamp)
+        return EqSnapshot(settings: settings, eqType: eqType, eqSlots: slots, eqPreamps: preamps, eqPreset: eqPreset, fxPreset: fxPreset)
     }
 
     func beginUndoGroup() {
@@ -541,12 +602,14 @@ final class EqxStore {
         restore(next)
     }
 
-    /// Restores a snapshot through one `set` carrying the type and every slot, so undoing a type
-    /// switch brings the previous type back with its bands. Daemons without EQ types ignore them.
+    /// Restores a snapshot through one `set` carrying the type, every slot/preamp, and preset names.
     private func restore(_ snap: EqSnapshot) {
         settings = keepingCorrection(snap.settings)
         eqType = snap.eqType
         eqSlots = snap.eqSlots
+        eqPreamps = snap.eqPreamps
+        eqPreset = snap.eqPreset
+        fxPreset = snap.fxPreset
         if supportsEqTypes { pendingEq = snap }
         scheduleSend(after: 0)
     }
@@ -655,6 +718,14 @@ final class EqxStore {
         reset(scope: "eq")
     }
 
+    func resetEffects() {
+        reset(scope: "effects")
+    }
+
+    func setGraphicCompensation(_ on: Bool) {
+        mutate { $0.graphic_compensation = on }
+    }
+
     private func sendEqChange(_ payload: [String: Any], to t: EqType) {
         enqueue(payload) { [weak self] r in
             guard let self else { return }
@@ -662,10 +733,12 @@ final class EqxStore {
             guard let r, r.ok else { return }
             self.beginUndoGroup()
             self.eqSlots[self.eqType] = self.settings.bands
+            self.eqPreamps[self.eqType] = PreampSlot(preamp_db: self.settings.preamp_db, auto_preamp: self.settings.auto_preamp)
             self.eqType = t
             if t.graphicCount != nil { self.lastGraphic = t }
             self.accept(r)
             self.eqSlots[t] = self.settings.bands
+            self.eqPreamps[t] = PreampSlot(preamp_db: self.settings.preamp_db, auto_preamp: self.settings.auto_preamp)
             self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
         }
     }
@@ -687,26 +760,65 @@ final class EqxStore {
         }
     }
 
-    func loadPreset(_ name: String, scope: String = "all") {
-        enqueue(["cmd": "load_preset", "name": name, "scope": scope]) { [weak self] r in
+    func loadPreset(_ name: String, kind: PresetKind = .eq) {
+        enqueue(["cmd": "load_preset", "name": name, "kind": kind.rawValue]) { [weak self] r in
             guard let self else { return }
             self.clientMessage(r, "Could not load \(name)")
             guard let r, r.ok else { return }
             self.beginUndoGroup()
             self.accept(r)
-            self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
+            if kind == .eq {
+                self.eqPreset = name
+                self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
+            } else {
+                self.fxPreset = name
+            }
         }
     }
 
-    func savePreset(_ name: String) {
-        enqueue(["cmd": "save_preset", "name": name]) { [weak self] r in self?.clientMessage(r, "Could not save preset") }
+    func savePreset(_ name: String, kind: PresetKind = .eq) {
+        enqueue(["cmd": "save_preset", "name": name, "kind": kind.rawValue]) { [weak self] r in
+            guard let self else { return }
+            self.clientMessage(r, "Could not save preset")
+            if let r, r.ok {
+                if kind == .eq { self.eqPreset = name } else { self.fxPreset = name }
+                if let ep = r.eq_presets { self.eqPresets = ep; self.presets = ep }
+                if let fp = r.fx_presets { self.fxPresets = fp }
+            }
+        }
     }
 
-    func deletePreset(_ name: String) {
-        enqueue(["cmd": "delete_preset", "name": name]) { [weak self] r in self?.clientMessage(r, "Could not delete preset") }
+    func deletePreset(_ name: String, kind: PresetKind = .eq) {
+        enqueue(["cmd": "delete_preset", "name": name, "kind": kind.rawValue]) { [weak self] r in
+            guard let self else { return }
+            self.clientMessage(r, "Could not delete preset")
+            if let r, r.ok {
+                if let ep = r.eq_presets { self.eqPresets = ep; self.presets = ep }
+                if let fp = r.fx_presets { self.fxPresets = fp }
+            }
+        }
     }
 
-    var userPresets: [String] { presets.filter { !BuiltinPresets.all.contains($0) } }
+    func importPreset(name: String, text: String, overwrite: Bool = false, completion: (@MainActor (Response?) -> Void)? = nil) {
+        enqueue(["cmd": "import_preset", "name": name, "text": text, "overwrite": overwrite]) { [weak self] r in
+            guard let self else { return }
+            if let r, !r.ok {
+                if completion == nil || r.code != "exists" {
+                    self.message = r.error ?? "Could not import preset"
+                }
+            } else if r == nil {
+                self.message = "eqx is not running"
+            } else if let r {
+                if let ep = r.eq_presets { self.eqPresets = ep; self.presets = ep }
+                else if let p = r.presets { self.presets = p; self.eqPresets = p }
+            }
+            completion?(r)
+        }
+    }
+
+    var userEqPresets: [String] { eqPresets.filter { !BuiltinPresets.eqBuiltins.contains($0) } }
+    var userFxPresets: [String] { fxPresets.filter { !BuiltinPresets.fxBuiltins.contains($0) } }
+    var userPresets: [String] { userEqPresets }
 
     // MARK: Outputs and corrections
 
@@ -721,13 +833,43 @@ final class EqxStore {
         }
     }
 
-    func setDeviceProfile(uid: String, preset: String?) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "set_device_profile", "uid": uid, "preset": preset as Any])
-            Task { @MainActor [weak self] in
-                if let dp = r?.device_profiles { self?.deviceProfiles = dp }
-                if let r, !r.ok { self?.message = r.error ?? "Could not save" }
+    func setDeviceProfile(uid: String, preset: String?, kind: PresetKind = .eq) {
+        enqueue(["cmd": "set_device_profile", "uid": uid, "preset": preset ?? NSNull(), "kind": kind.rawValue]) { [weak self] r in
+            guard let self else { return }
+            if let dp = r?.device_profiles { self.deviceProfiles = dp }
+            if let fp = r?.device_fx_profiles { self.deviceFxProfiles = fp }
+            if let r, !r.ok { self.message = r.error ?? "Could not save" }
+        }
+    }
+
+    func setDeviceOff(uid: String, off: Bool) {
+        enqueue(["cmd": "set_device_off", "uid": uid, "off": off]) { [weak self] r in
+            guard let self else { return }
+            if let d = r?.device_off { self.deviceOff = Set(d) }
+            if let r, !r.ok { self.message = r.error ?? "Could not change output state" }
+        }
+    }
+
+    func setFallbackPreset(_ preset: String?, kind: PresetKind = .eq) {
+        enqueue(["cmd": "set_fallback_preset", "preset": preset ?? NSNull(), "kind": kind.rawValue]) { [weak self] r in
+            guard let self else { return }
+            if let r, !r.ok {
+                self.message = r.error ?? "Could not set fallback preset"
+                return
             }
+            if let r {
+                self.fallbackPreset = r.fallback_preset
+                self.fallbackFxPreset = r.fallback_fx_preset
+            }
+        }
+    }
+
+    func setCallsBypass(_ on: Bool) {
+        enqueue(["cmd": "calls", "bypass": on]) { [weak self] r in
+            guard let self else { return }
+            if let cb = r?.calls_bypass { self.callsBypass = cb }
+            if let c = r?.calls { self.calls = c }
+            if let r, !r.ok { self.message = r.error ?? "Could not update call bypass" }
         }
     }
 
@@ -774,6 +916,19 @@ final class EqxStore {
         c.enabled = on
         settings.correction = c
         setCorrection(c)
+    }
+
+    func adjustCorrection(strength: Double? = nil, bassDb: Double? = nil, tiltDb: Double? = nil, keepBass: Bool? = nil) {
+        var payload: [String: Any] = ["cmd": "correction_adjust"]
+        if let strength { payload["strength"] = strength }
+        if let bassDb { payload["bass_db"] = bassDb }
+        if let tiltDb { payload["tilt_db"] = tiltDb }
+        if let keepBass { payload["keep_bass"] = keepBass }
+        enqueue(payload) { [weak self] r in self?.handleCorrectionResponse(r, failure: "Could not adjust correction") }
+    }
+
+    func resetCorrectionAdjustments() {
+        adjustCorrection(strength: 100.0, bassDb: 0.0, tiltDb: 0.0, keepBass: false)
     }
 
     func importCorrection(from url: URL) {
@@ -1027,7 +1182,9 @@ enum HeadphoneNames {
 }
 
 enum BuiltinPresets {
-    static let sounds = ["Flat", "Bass boost", "Treble boost", "Vocal", "Warm", "V-shape", "Electronic", "Acoustic", "Podcast - speech", "Loudness", "Basic - bass mids treble", "Laptop speakers"]
+    static let eqBuiltins = ["Flat", "Basic - bass mids treble", "Bass boost", "Treble boost", "Vocal", "Loudness", "Laptop speakers", "V-shape", "Warm", "Electronic", "Acoustic", "Podcast - speech"]
+    static let fxBuiltins = ["Laptop speakers", "Headphones - crossfeed", "Podcast - speech", "Night - quiet loud parts", "Bass enhancer", "Spatial - widen"]
+    static let sounds = eqBuiltins
     static let withEffects = ["Bass enhancer", "Bass boost with enhancer", "Night - quiet loud parts", "Headphones - crossfeed", "Spatial - widen"]
     static var all: [String] { sounds + withEffects }
 

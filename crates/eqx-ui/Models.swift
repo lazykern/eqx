@@ -276,6 +276,52 @@ struct Correction: Codable, Equatable, Sendable {
         return name == hit.name && hits.filter { $0.name == hit.name }.count == 1
     }
 
+    static let strengthRange: ClosedRange<Double> = 0...100
+    static let bassRange: ClosedRange<Double> = -6...12
+    static let tiltRange: ClosedRange<Double> = -6...6
+
+    var isAdjusted: Bool {
+        strength != 100.0 || bass_db != 0.0 || tilt_db != 0.0 || keep_bass
+    }
+
+    private static func hasGain(_ kind: FilterType) -> Bool {
+        switch kind {
+        case .Peak, .LowShelf, .HighShelf, .TiltShelf: return true
+        default: return false
+        }
+    }
+
+    /// The bands after Strength, Keep Bass, Bass and Tilt adjustments, matching eqx-dsp.
+    var effectiveBands: [BandParams] {
+        let scale = min(max(strength / 100.0, 0.0), 1.0)
+        var out = bands.map { b -> BandParams in
+            var e = b
+            let low = b.kind == .LowShelf || (b.freq < 250.0 && b.kind != .HighShelf && b.kind != .LowPass)
+            let k = (keep_bass && low) ? 0.0 : scale
+            if Self.hasGain(b.kind) {
+                e.gain_db *= k
+            } else if k == 0.0 {
+                e.enabled = false
+            }
+            return e
+        }
+        if bass_db != 0.0 {
+            out.append(BandParams(kind: .LowShelf, freq: 105.0, gain_db: bass_db, q: 0.7))
+        }
+        if tilt_db != 0.0 {
+            out.append(BandParams(kind: .TiltShelf, freq: 1000.0, gain_db: 2.0 * tilt_db, q: 0.7))
+        }
+        return out
+    }
+
+    /// Preamp compensated for Strength, Bass and Tilt, matching eqx-dsp.
+    var effectivePreampDb: Double {
+        let scale = min(max(strength / 100.0, 0.0), 1.0)
+        let lowEnd = max(bass_db, 0.0) + max(-tilt_db, 0.0)
+        let highEnd = max(tilt_db, 0.0)
+        return preamp_db * scale - max(lowEnd, highEnd)
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
@@ -298,17 +344,18 @@ struct EqSettings: Codable, Equatable, Sendable {
     var auto_preamp: Bool = false
     var balance: Double = 0.0
     var limiter_ceiling_db: Double = -0.3
+    var graphic_compensation: Bool = true
     var bypass: Bool = false
     var effects: [EffectSpec] = []
     var solo_band: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case bands, correction, preamp_db, auto_preamp, balance, limiter_ceiling_db, bypass, effects, solo_band
+        case bands, correction, preamp_db, auto_preamp, balance, limiter_ceiling_db, graphic_compensation, bypass, effects, solo_band
     }
 
     var activeCorrection: Correction? { correction.flatMap { $0.enabled ? $0 : nil } }
 
-    var processingBands: [BandParams] { (activeCorrection?.bands ?? []) + bands }
+    var processingBands: [BandParams] { (activeCorrection?.effectiveBands ?? []) + bands }
 
     init() {}
 
@@ -327,6 +374,7 @@ struct EqSettings: Codable, Equatable, Sendable {
         auto_preamp = (try? c.decode(Bool.self, forKey: .auto_preamp)) ?? false
         balance = (try? c.decode(Double.self, forKey: .balance)) ?? 0.0
         limiter_ceiling_db = (try? c.decode(Double.self, forKey: .limiter_ceiling_db)) ?? -0.3
+        graphic_compensation = (try? c.decode(Bool.self, forKey: .graphic_compensation)) ?? true
         bypass = (try? c.decode(Bool.self, forKey: .bypass)) ?? false
         effects = ((try? c.decode([LenientEffect].self, forKey: .effects)) ?? []).compactMap(\.value)
         solo_band = try? c.decodeIfPresent(Int.self, forKey: .solo_band)
@@ -421,6 +469,8 @@ struct Status: Codable, Sendable {
     var output_uid: String = ""
     var output_name: String = ""
     var active_preset: String = ""
+    var eq_preset: String? = nil
+    var fx_preset: String? = nil
     var sample_rate: Double = 48000.0
     var out_l_rms: Double = 0.0
     var out_r_rms: Double = 0.0
@@ -434,11 +484,14 @@ struct Status: Codable, Sendable {
     var calls_bypass: Bool? = nil
     var calls: [CallApp]? = nil
     var device_bypass: Bool? = nil
+    var graphic_compensated: Bool? = nil
+    var graphic_gains: [Double]? = nil
     /// Missing from daemons older than EQ types.
     var proto: UInt32? = nil
     var eq_type: String? = nil
     /// Only in status replies and the first subscription frame.
     var eq_slots: EqSlots? = nil
+    var eq_preamps: EqPreamps? = nil
 }
 
 struct StateEvent: Decodable, Sendable {
@@ -447,14 +500,19 @@ struct StateEvent: Decodable, Sendable {
     var settings: EqSettings
     var live: EqSettings?
     var active_preset: String
+    var eq_preset: String?
+    var fx_preset: String?
     var hold: Bool
     var compare: String?
     var match_loudness: Bool
     var stored_slots: [String]
     var presets: [String]?
+    var eq_presets: [String]?
+    var fx_presets: [String]?
     var corrections: [String: Correction]?
     var library: [String: Correction]?
     var device_profiles: [String: String]?
+    var device_fx_profiles: [String: String]?
     var app_volumes: [String: Double]?
     var engine: EngineHealth?
     var calls_bypass: Bool?
@@ -462,9 +520,13 @@ struct StateEvent: Decodable, Sendable {
     var device_bypass: Bool?
     var device_off: [String]?
     var fallback_preset: String?
+    var fallback_fx_preset: String?
+    var graphic_compensated: Bool?
+    var graphic_gains: [Double]?
     var proto: UInt32?
     var eq_type: String?
     var eq_slots: EqSlots?
+    var eq_preamps: EqPreamps?
 }
 
 /// The EQ types. Each keeps its own bands in a slot; only the active one plays.
@@ -559,11 +621,74 @@ struct EqSlots: Codable, Equatable, Sendable {
     }
 }
 
-/// An undo step: the settings with the EQ type and every type's bands.
+enum PresetKind: String, Codable, CaseIterable, Sendable {
+    case eq, fx
+}
+
+struct PreampSlot: Codable, Equatable, Sendable {
+    var preamp_db: Double = 0.0
+    var auto_preamp: Bool = false
+
+    init(preamp_db: Double = 0.0, auto_preamp: Bool = false) {
+        self.preamp_db = preamp_db
+        self.auto_preamp = auto_preamp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preamp_db = (try? c.decode(Double.self, forKey: .preamp_db)) ?? 0.0
+        auto_preamp = (try? c.decode(Bool.self, forKey: .auto_preamp)) ?? false
+    }
+}
+
+struct EqPreamps: Codable, Equatable, Sendable {
+    var simple = PreampSlot()
+    var graphic10 = PreampSlot()
+    var graphic15 = PreampSlot()
+    var graphic31 = PreampSlot()
+    var parametric = PreampSlot()
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        simple = try c.decodeIfPresent(PreampSlot.self, forKey: .simple) ?? PreampSlot()
+        graphic10 = try c.decodeIfPresent(PreampSlot.self, forKey: .graphic10) ?? PreampSlot()
+        graphic15 = try c.decodeIfPresent(PreampSlot.self, forKey: .graphic15) ?? PreampSlot()
+        graphic31 = try c.decodeIfPresent(PreampSlot.self, forKey: .graphic31) ?? PreampSlot()
+        parametric = try c.decodeIfPresent(PreampSlot.self, forKey: .parametric) ?? PreampSlot()
+    }
+
+    subscript(t: EqType) -> PreampSlot {
+        get {
+            switch t {
+            case .simple: return simple
+            case .graphic10: return graphic10
+            case .graphic15: return graphic15
+            case .graphic31: return graphic31
+            case .parametric: return parametric
+            }
+        }
+        set {
+            switch t {
+            case .simple: simple = newValue
+            case .graphic10: graphic10 = newValue
+            case .graphic15: graphic15 = newValue
+            case .graphic31: graphic31 = newValue
+            case .parametric: parametric = newValue
+            }
+        }
+    }
+}
+
+/// An undo step: the settings with the EQ type, every type's bands/preamps, and active preset names.
 struct EqSnapshot: Equatable, Sendable {
     var settings: EqSettings
     var eqType: EqType
     var eqSlots: EqSlots
+    var eqPreamps: EqPreamps
+    var eqPreset: String?
+    var fxPreset: String?
 }
 
 struct AppInfo: Codable, Identifiable, Equatable, Sendable {
@@ -599,10 +724,13 @@ struct Response: Codable, Sendable {
     var error: String?
     var settings: EqSettings?
     var presets: [String]?
+    var eq_presets: [String]?
+    var fx_presets: [String]?
     var status: Status?
     var apps: [AppInfo]?
     var outputs: [OutputItem]?
     var device_profiles: [String: String]?
+    var device_fx_profiles: [String: String]?
     var autoeq_hits: [AutoEqHit]?
     var corrections: [String: Correction]?
     var library: [String: Correction]?
@@ -611,6 +739,7 @@ struct Response: Codable, Sendable {
     var code: String?
     var device_off: [String]?
     var fallback_preset: String?
+    var fallback_fx_preset: String?
     var calls_bypass: Bool?
     var calls: [CallApp]?
     var warnings: [String]?
@@ -683,7 +812,7 @@ struct BiquadEval {
 
     static func effectivePreampDb(_ s: EqSettings, sampleRate: Double) -> Double {
         if s.bypass { return 0.0 }
-        if !s.auto_preamp { return s.preamp_db + (s.activeCorrection?.preamp_db ?? 0.0) }
+        if !s.auto_preamp { return s.preamp_db + (s.activeCorrection?.effectivePreampDb ?? 0.0) }
         let all = s.processingBands
         var maxBoost = 0.0
         for i in 0..<96 {
