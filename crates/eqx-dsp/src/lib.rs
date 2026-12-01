@@ -1,5 +1,6 @@
 pub mod biquad;
 pub mod chain;
+mod denormal;
 pub mod effects;
 pub mod room;
 pub mod spectrum;

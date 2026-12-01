@@ -132,10 +132,33 @@ impl Coeffs {
         Coeffs { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
     }
 
+    /// Moves one smoothing step toward `t`; snaps once within `eps`. Returns true when equal.
+    #[inline]
+    pub fn glide_to(&mut self, t: &Coeffs, a: f64, eps: f64) -> bool {
+        let close = (t.b0 - self.b0).abs() < eps
+            && (t.b1 - self.b1).abs() < eps
+            && (t.b2 - self.b2).abs() < eps
+            && (t.a1 - self.a1).abs() < eps
+            && (t.a2 - self.a2).abs() < eps;
+        if close {
+            *self = *t;
+            return true;
+        }
+        self.b0 += (t.b0 - self.b0) * a;
+        self.b1 += (t.b1 - self.b1) * a;
+        self.b2 += (t.b2 - self.b2) * a;
+        self.a1 += (t.a1 - self.a1) * a;
+        self.a2 += (t.a2 - self.a2) * a;
+        false
+    }
+
     pub fn magnitude_db(&self, freq: f64, sample_rate: f64) -> f64 {
-        let w = 2.0 * PI * freq / sample_rate;
-        let (s1, c1) = w.sin_cos();
-        let (s2, c2) = (2.0 * w).sin_cos();
+        self.magnitude_db_at(&ResponsePoint::new(freq, sample_rate))
+    }
+
+    #[inline]
+    pub fn magnitude_db_at(&self, p: &ResponsePoint) -> f64 {
+        let ResponsePoint { s1, c1, s2, c2 } = *p;
         let nr = self.b0 + self.b1 * c1 + self.b2 * c2;
         let ni = -(self.b1 * s1 + self.b2 * s2);
         let dr = 1.0 + self.a1 * c1 + self.a2 * c2;
@@ -143,6 +166,23 @@ impl Coeffs {
         let num = nr * nr + ni * ni;
         let den = dr * dr + di * di;
         10.0 * (num / den).log10()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResponsePoint {
+    s1: f64,
+    c1: f64,
+    s2: f64,
+    c2: f64,
+}
+
+impl ResponsePoint {
+    pub fn new(freq: f64, sample_rate: f64) -> Self {
+        let w = 2.0 * PI * freq / sample_rate;
+        let (s1, c1) = w.sin_cos();
+        let (s2, c2) = (2.0 * w).sin_cos();
+        Self { s1, c1, s2, c2 }
     }
 }
 

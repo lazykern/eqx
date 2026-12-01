@@ -134,7 +134,7 @@ cargo test --workspace
 - Dolby Atmos and other object audio reach the tap as stereo. Apple's Spatial Audio head tracking is not available.
 - Reverb is algorithmic, not convolution.
 - AudioUnits run after the built-in effects. Their windows are not shown; edit parameters in the TUI. Only in-process effect AUs work.
-- EQ, preamp and balance changes are smoothed, but bypass, A/B, adding or removing bands and toggling effects switch instantly and can click.
+- Bypass, A/B, EQ, preamp, balance and correction changes, adding or removing bands, toggling effects and effect levels fade over about 15 ms. Changing reverb size, decay, damping or predelay and AudioUnit parameters still switch instantly and can click.
 - Per-app volume handles up to 8 apps.
 - If an app holds the output open while playing silence, the watchdog may rebuild the engine (at most every 30 s, backing off to 10 min).
 

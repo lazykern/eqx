@@ -1,10 +1,15 @@
-use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs};
+use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs, ResponsePoint};
+use crate::denormal::FlushDenormals;
 use crate::effects::{BlockProcessor, EffectSpec, EffectState, MAX_AUS, MAX_EFFECTS};
 use crate::room::Fdn;
 
 pub const MAX_BANDS: usize = 64;
 pub const MAX_CORRECTION_BANDS: usize = 32;
-const MAX_TOTAL_BANDS: usize = MAX_BANDS + MAX_CORRECTION_BANDS;
+
+const CHUNK: usize = 256;
+const COEFF_EPS: f64 = 1e-9;
+const FADE_S: f64 = 0.015;
+const GRID: usize = 128;
 
 /// Per-output-device correction (AutoEq, imported file). Runs before the sound bands and is
 /// never replaced by loading a preset.
@@ -51,10 +56,21 @@ impl EqSettings {
         self.correction.as_ref().filter(|c| c.enabled)
     }
 
+    fn correction_bands(&self) -> &[BandParams] {
+        self.active_correction().map(|c| &c.bands[..c.bands.len().min(MAX_CORRECTION_BANDS)]).unwrap_or(&[])
+    }
+
+    fn sound_bands(&self) -> &[BandParams] {
+        &self.bands[..self.bands.len().min(MAX_BANDS)]
+    }
+
     /// Correction bands followed by sound bands, in processing order.
     pub fn processing_bands(&self) -> impl Iterator<Item = &BandParams> {
-        let corr = self.active_correction().map(|c| &c.bands[..c.bands.len().min(MAX_CORRECTION_BANDS)]).unwrap_or(&[]);
-        corr.iter().chain(self.bands[..self.bands.len().min(MAX_BANDS)].iter())
+        self.correction_bands().iter().chain(self.sound_bands().iter())
+    }
+
+    fn manual_preamp_db(&self) -> f64 {
+        self.preamp_db + self.active_correction().map_or(0.0, |c| c.preamp_db)
     }
 
     /// Returns the effective preamp gain in dB, computing automatic clipping
@@ -64,34 +80,191 @@ impl EqSettings {
             return 0.0;
         }
         if !self.auto_preamp {
-            return self.preamp_db + self.active_correction().map_or(0.0, |c| c.preamp_db);
+            return self.manual_preamp_db();
         }
-        let coeffs: Vec<Coeffs> = self.processing_bands().map(|b| Coeffs::design(b, sample_rate)).collect();
-        let mut max_boost = 0.0f64;
-        for i in 0..128 {
-            let t = i as f64 / 127.0;
-            let f = 20.0 * (20_000.0f64 / 20.0).powf(t);
-            let mag: f64 = coeffs.iter().map(|c| c.magnitude_db(f, sample_rate)).sum();
-            if mag.is_finite() && mag > max_boost {
-                max_boost = mag;
+        let grid = response_grid(sample_rate);
+        let mut acc = [0.0; GRID];
+        for b in self.processing_bands() {
+            add_response(&mut acc, &Coeffs::design(b, sample_rate), &grid);
+        }
+        headroom_db(&acc)
+    }
+}
+
+fn response_grid(sample_rate: f64) -> [ResponsePoint; GRID] {
+    std::array::from_fn(|i| {
+        let t = i as f64 / (GRID - 1) as f64;
+        ResponsePoint::new(20.0 * (20_000.0f64 / 20.0).powf(t), sample_rate)
+    })
+}
+
+fn add_response(acc: &mut [f64; GRID], c: &Coeffs, grid: &[ResponsePoint; GRID]) {
+    for (a, p) in acc.iter_mut().zip(grid) {
+        *a += c.magnitude_db_at(p);
+    }
+}
+
+fn headroom_db(acc: &[f64; GRID]) -> f64 {
+    let max_boost = acc.iter().copied().filter(|m| m.is_finite()).fold(0.0f64, f64::max);
+    (-max_boost).clamp(-24.0, 0.0)
+}
+
+#[inline]
+fn smoothstep(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn ramp(cur: f32, target: f32, step: f32) -> f32 {
+    if target > cur { (cur + step).min(target) } else { (cur - step).max(target) }
+}
+
+#[derive(Clone, Copy)]
+struct Band {
+    cur: Coeffs,
+    want: Coeffs,
+    mode: ChannelMode,
+    want_mode: ChannelMode,
+    live: bool,
+    l: BiquadState,
+    r: BiquadState,
+}
+
+/// Same poles as `c`, zeros cancelling them: unity response. Gliding between `c` and this
+/// moves only the numerator, which equals crossfading the filter output with its input.
+fn thru(c: &Coeffs) -> Coeffs {
+    Coeffs { b0: 1.0, b1: c.a1, b2: c.a2, a1: c.a1, a2: c.a2 }
+}
+
+/// A fixed-capacity list of biquads matched by position. New bands fade in from
+/// pass-through, removed bands fade out to pass-through before being dropped, and a
+/// channel-mode change fades out, switches routing, then fades back in.
+struct Bank(Vec<Band>);
+
+impl Bank {
+    fn new(cap: usize) -> Self {
+        Self(Vec::with_capacity(cap))
+    }
+
+    fn set(&mut self, i: usize, c: Coeffs, mode: ChannelMode, snap: bool) {
+        if let Some(b) = self.0.get_mut(i) {
+            b.want = c;
+            b.want_mode = mode;
+            b.live = true;
+            if snap {
+                if b.mode != mode {
+                    b.l.reset();
+                    b.r.reset();
+                }
+                b.cur = c;
+                b.mode = mode;
+            }
+        } else {
+            let cur = if snap { c } else { thru(&c) };
+            self.0.push(Band { cur, want: c, mode, want_mode: mode, live: true, l: BiquadState::default(), r: BiquadState::default() });
+        }
+    }
+
+    fn retire_from(&mut self, n: usize, snap: bool) {
+        if snap {
+            self.0.truncate(n);
+            return;
+        }
+        for b in self.0.iter_mut().skip(n) {
+            b.live = false;
+            b.want = thru(&b.want);
+            b.want_mode = b.mode;
+        }
+    }
+
+    fn glide(&mut self, a: f64) {
+        for b in self.0.iter_mut() {
+            let switching = b.mode != b.want_mode;
+            let target = if switching { thru(&b.cur) } else { b.want };
+            if b.cur.glide_to(&target, a, COEFF_EPS) && switching {
+                b.mode = b.want_mode;
+                b.l.reset();
+                b.r.reset();
             }
         }
-        (-max_boost).clamp(-24.0, 0.0)
+        while self.0.last().is_some_and(|b| !b.live && b.cur == b.want) {
+            self.0.pop();
+        }
+    }
+
+    fn snap(&mut self) {
+        while self.0.last().is_some_and(|b| !b.live) {
+            self.0.pop();
+        }
+        for b in self.0.iter_mut() {
+            b.cur = b.want;
+            b.mode = b.want_mode;
+            b.l.reset();
+            b.r.reset();
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, mut a: f32, mut b: f32) -> (f32, f32) {
+        for band in self.0.iter_mut() {
+            let c = &band.cur;
+            match band.mode {
+                ChannelMode::Stereo => {
+                    a = band.l.process(c, a);
+                    b = band.r.process(c, b);
+                }
+                ChannelMode::Left => {
+                    a = band.l.process(c, a);
+                }
+                ChannelMode::Right => {
+                    b = band.r.process(c, b);
+                }
+                ChannelMode::Mid => {
+                    let m = (a + b) * 0.5;
+                    let s = (a - b) * 0.5;
+                    let m2 = band.l.process(c, m);
+                    a = m2 + s;
+                    b = m2 - s;
+                }
+                ChannelMode::Side => {
+                    let m = (a + b) * 0.5;
+                    let s = (a - b) * 0.5;
+                    let s2 = band.r.process(c, s);
+                    a = m + s2;
+                    b = m - s2;
+                }
+            }
+        }
+        (a, b)
+    }
+}
+
+/// One entry of the effect list. `on` is the fade position; a kind change at this position
+/// fades the old effect out, swaps in `next`, then fades it in.
+struct FxSlot {
+    st: EffectState,
+    next: Option<EffectState>,
+    on: f32,
+    want_on: bool,
+    live: bool,
+}
+
+impl FxSlot {
+    fn target(&self) -> f32 {
+        if self.live && self.want_on && self.next.is_none() { 1.0 } else { 0.0 }
     }
 }
 
 pub struct Chain {
     sample_rate: f64,
-    coeffs: Vec<Coeffs>,
-    target_coeffs: Vec<Coeffs>,
-    channels: Vec<ChannelMode>,
-    left: Vec<BiquadState>,
-    right: Vec<BiquadState>,
-    effects: Vec<EffectState>,
+    grid: [ResponsePoint; GRID],
+    corr: Bank,
+    sound: Bank,
+    fx: Vec<FxSlot>,
     fdn: Fdn,
-    room_active: bool,
     aus: [Option<Box<dyn BlockProcessor>>; MAX_AUS],
-    au_enabled: [bool; MAX_AUS],
+    au_want: [bool; MAX_AUS],
+    au_on: [f32; MAX_AUS],
     preamp: f32,
     target_preamp: f32,
     gain_l: f32,
@@ -99,8 +272,11 @@ pub struct Chain {
     target_gain_l: f32,
     target_gain_r: f32,
     smooth_alpha: f32,
-    block_alpha: f32,
+    block_alpha: f64,
+    fade_step: f32,
     bypass: bool,
+    wet: f32,
+    tick: usize,
     processed_samples: u64,
     limiter: Limiter,
 }
@@ -109,19 +285,17 @@ impl Chain {
     pub fn new(sample_rate: f64) -> Self {
         let sr = sample_rate.max(1000.0);
         let smooth_alpha = (1.0 - (-1.0 / (0.005 * sr)).exp()) as f32;
-        let block_alpha = (1.0 - (-16.0 / (0.005 * sr)).exp()) as f32;
+        let block_alpha = 1.0 - (-16.0 / (0.005 * sr)).exp();
         let mut c = Self {
             sample_rate,
-            coeffs: Vec::with_capacity(MAX_TOTAL_BANDS),
-            target_coeffs: Vec::with_capacity(MAX_TOTAL_BANDS),
-            channels: Vec::with_capacity(MAX_TOTAL_BANDS),
-            left: Vec::with_capacity(MAX_TOTAL_BANDS),
-            right: Vec::with_capacity(MAX_TOTAL_BANDS),
-            effects: Vec::with_capacity(MAX_EFFECTS),
+            grid: response_grid(sample_rate),
+            corr: Bank::new(MAX_CORRECTION_BANDS),
+            sound: Bank::new(MAX_BANDS),
+            fx: Vec::with_capacity(MAX_EFFECTS),
             fdn: Fdn::new(),
-            room_active: false,
             aus: std::array::from_fn(|_| None),
-            au_enabled: [false; MAX_AUS],
+            au_want: [false; MAX_AUS],
+            au_on: [0.0; MAX_AUS],
             preamp: 1.0,
             target_preamp: 1.0,
             gain_l: 1.0,
@@ -130,7 +304,10 @@ impl Chain {
             target_gain_r: 1.0,
             smooth_alpha,
             block_alpha,
+            fade_step: (1.0 / (FADE_S * sr)) as f32,
             bypass: false,
+            wet: 1.0,
+            tick: 0,
             processed_samples: 0,
             limiter: Limiter::new(sample_rate, -0.3),
         };
@@ -139,7 +316,7 @@ impl Chain {
     }
 
     pub fn latency_samples(&self) -> usize {
-        if self.bypass { 0 } else { self.limiter.lookahead_frames() }
+        self.limiter.lookahead_frames()
     }
 
     pub fn take_limiter_gr_db(&mut self) -> f32 {
@@ -147,73 +324,111 @@ impl Chain {
     }
 
     pub fn apply(&mut self, s: &EqSettings) {
+        let fresh = self.processed_samples == 0;
+        let sr = self.sample_rate;
         self.bypass = s.bypass;
-        let corr_n = if s.bypass { 0 } else { s.active_correction().map_or(0, |c| c.bands.len().min(MAX_CORRECTION_BANDS)) };
-        let n = if s.bypass { 0 } else { corr_n + s.bands.len().min(MAX_BANDS) };
-        let same_len = n == self.coeffs.len() && self.processed_samples > 0;
-        self.target_coeffs.clear();
-        self.channels.clear();
-        let active_solo = s.solo_band.filter(|&i| i < s.bands.len().min(MAX_BANDS)).map(|i| i + corr_n);
-        for (idx, b) in s.processing_bands().take(n).enumerate() {
-            let c = if active_solo.is_some_and(|solo| solo != idx) {
-                Coeffs::IDENTITY
-            } else {
-                Coeffs::design(b, self.sample_rate)
-            };
-            self.target_coeffs.push(c);
-            self.channels.push(b.channel);
+
+        let solo = s.solo_band.filter(|&i| i < s.sound_bands().len());
+        let mut response = [0.0; GRID];
+        let corr = s.correction_bands();
+        for (i, b) in corr.iter().enumerate() {
+            let c = Coeffs::design(b, sr);
+            if s.auto_preamp {
+                add_response(&mut response, &c, &self.grid);
+            }
+            self.corr.set(i, if solo.is_some() { thru(&c) } else { c }, b.channel, fresh);
         }
-        if !same_len {
-            self.coeffs.clear();
-            self.coeffs.extend_from_slice(&self.target_coeffs);
+        self.corr.retire_from(corr.len(), fresh);
+        let sound = s.sound_bands();
+        for (i, b) in sound.iter().enumerate() {
+            let c = Coeffs::design(b, sr);
+            if s.auto_preamp {
+                add_response(&mut response, &c, &self.grid);
+            }
+            self.sound.set(i, if solo.is_some_and(|k| k != i) { thru(&c) } else { c }, b.channel, fresh);
         }
-        self.left.resize(n, BiquadState::default());
-        self.right.resize(n, BiquadState::default());
-        let m = if s.bypass { 0 } else { s.effects.len().min(MAX_EFFECTS) };
-        self.effects.truncate(m);
+        self.sound.retire_from(sound.len(), fresh);
+
+        let m = s.effects.len().min(MAX_EFFECTS);
+        let mut room = None;
         for (i, spec) in s.effects[..m].iter().enumerate() {
-            if i < self.effects.len() {
-                if !self.effects[i].update(spec, self.sample_rate) {
-                    self.effects[i] = EffectState::new(spec, self.sample_rate);
+            let want_on = spec.enabled();
+            if room.is_none()
+                && let EffectSpec::Room(p) = spec
+            {
+                room = Some(*p);
+            }
+            if i == self.fx.len() {
+                let on = if fresh && want_on { 1.0 } else { 0.0 };
+                self.fx.push(FxSlot { st: EffectState::new(spec, sr), next: None, on, want_on, live: true });
+                continue;
+            }
+            let slot = &mut self.fx[i];
+            let silent = slot.on == 0.0;
+            slot.live = true;
+            slot.want_on = want_on;
+            if let Some(next) = slot.next.as_mut() {
+                if !next.update(spec, sr) {
+                    *next = EffectState::new(spec, sr);
                 }
-            } else {
-                self.effects.push(EffectState::new(spec, self.sample_rate));
+            } else if !slot.st.update(spec, sr) {
+                if silent || fresh {
+                    slot.st = EffectState::new(spec, sr);
+                } else {
+                    slot.next = Some(EffectState::new(spec, sr));
+                }
+            } else if silent && want_on {
+                slot.st = EffectState::new(spec, sr);
+            }
+            if fresh {
+                if let Some(next) = slot.next.take() {
+                    slot.st = next;
+                }
+                slot.on = if want_on { 1.0 } else { 0.0 };
             }
         }
-        self.au_enabled = [false; MAX_AUS];
+        for slot in self.fx.iter_mut().skip(m) {
+            slot.live = false;
+            slot.next = None;
+        }
+        if fresh {
+            self.fx.truncate(m);
+        }
+        if let Some(p) = room {
+            self.fdn.set_params(&p, sr);
+            if fresh {
+                self.fdn.snap();
+            }
+        }
+
+        self.au_want = [false; MAX_AUS];
         let mut k = 0;
         for spec in s.effects[..m].iter() {
             if let EffectSpec::AudioUnit(a) = spec {
                 if k < MAX_AUS {
-                    self.au_enabled[k] = a.enabled;
+                    self.au_want[k] = a.enabled;
                 }
                 k += 1;
             }
         }
-        let room = self.effects.iter().find_map(|e| if let EffectState::Room(p) = e { Some(*p) } else { None });
-        match room {
-            Some(p) if p.enabled => {
-                self.fdn.set_params(&p, self.sample_rate);
-                self.room_active = true;
-            }
-            _ => {
-                if self.room_active {
-                    self.fdn.reset();
-                }
-                self.room_active = false;
-            }
-        }
-        let eff_preamp = s.effective_preamp_db(self.sample_rate);
-        self.target_preamp = if s.bypass { 1.0 } else { db_to_lin(eff_preamp) as f32 };
-        let (l, r) = balance_gains(if s.bypass { 0.0 } else { s.balance });
-        self.target_gain_l = l;
-        self.target_gain_r = r;
-        if self.processed_samples == 0 || s.bypass {
-            self.preamp = self.target_preamp;
-            self.gain_l = self.target_gain_l;
-            self.gain_r = self.target_gain_r;
+
+        let preamp_db = if s.auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
+        self.target_preamp = db_to_lin(preamp_db) as f32;
+        (self.target_gain_l, self.target_gain_r) = balance_gains(s.balance);
+        if fresh {
+            self.snap_levels();
         }
         self.limiter.set_ceiling_db(s.limiter_ceiling_db);
+    }
+
+    fn snap_levels(&mut self) {
+        self.preamp = self.target_preamp;
+        self.gain_l = self.target_gain_l;
+        self.gain_r = self.target_gain_r;
+        self.wet = if self.bypass { 0.0 } else { 1.0 };
+        for k in 0..MAX_AUS {
+            self.au_on[k] = if self.au_want[k] { 1.0 } else { 0.0 };
+        }
     }
 
     pub fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32]) {
@@ -243,91 +458,129 @@ impl Chain {
     }
 
     pub fn process_interleaved(&mut self, buf: &mut [f32]) {
-        if self.bypass {
-            self.processed_samples += (buf.len() / 2) as u64;
-            return;
+        let _ftz = FlushDenormals::new();
+        let len = buf.len() & !1;
+        for chunk in buf[..len].chunks_mut(CHUNK * 2) {
+            self.process_chunk(chunk);
         }
-        let frames = buf.as_chunks_mut::<2>().0;
+    }
+
+    fn process_chunk(&mut self, buf: &mut [f32]) {
+        let frames = buf.len() / 2;
+        let mut dry = [0f32; CHUNK * 2];
+        dry[..buf.len()].copy_from_slice(buf);
         let alpha = self.smooth_alpha;
-        let b_alpha = self.block_alpha as f64;
-        for (idx, frame) in frames.iter_mut().enumerate() {
-            if idx & 15 == 0 {
-                for (c, tc) in self.coeffs.iter_mut().zip(self.target_coeffs.iter()) {
-                    c.b0 += (tc.b0 - c.b0) * b_alpha;
-                    c.b1 += (tc.b1 - c.b1) * b_alpha;
-                    c.b2 += (tc.b2 - c.b2) * b_alpha;
-                    c.a1 += (tc.a1 - c.a1) * b_alpha;
-                    c.a2 += (tc.a2 - c.a2) * b_alpha;
-                }
+        let step = self.fade_step;
+        let mut room_used = false;
+        for frame in buf.as_chunks_mut::<2>().0 {
+            if self.tick & 15 == 0 {
+                self.corr.glide(self.block_alpha);
+                self.sound.glide(self.block_alpha);
             }
+            self.tick = self.tick.wrapping_add(1);
             self.preamp += (self.target_preamp - self.preamp) * alpha;
-            let mut a = frame[0] * self.preamp;
-            let mut b = frame[1] * self.preamp;
-            for (k, c) in self.coeffs.iter().enumerate() {
-                match self.channels[k] {
-                    ChannelMode::Stereo => {
-                        a = self.left[k].process(c, a);
-                        b = self.right[k].process(c, b);
+            let (a, b) = self.corr.process(frame[0] * self.preamp, frame[1] * self.preamp);
+            let (mut a, mut b) = self.sound.process(a, b);
+            let mut room_seen = false;
+            for slot in self.fx.iter_mut() {
+                let is_room = matches!(slot.st, EffectState::Room(_));
+                let drives_fdn = is_room && !room_seen;
+                room_seen |= is_room;
+                let target = slot.target();
+                if slot.on == 0.0 {
+                    if let Some(next) = slot.next.take() {
+                        slot.st = next;
+                        continue;
                     }
-                    ChannelMode::Left => {
-                        a = self.left[k].process(c, a);
+                    if target == 0.0 {
+                        continue;
                     }
-                    ChannelMode::Right => {
-                        b = self.right[k].process(c, b);
-                    }
-                    ChannelMode::Mid => {
-                        let m = (a + b) * 0.5;
-                        let s = (a - b) * 0.5;
-                        let m2 = self.left[k].process(c, m);
-                        a = m2 + s;
-                        b = m2 - s;
-                    }
-                    ChannelMode::Side => {
-                        let m = (a + b) * 0.5;
-                        let s = (a - b) * 0.5;
-                        let s2 = self.right[k].process(c, s);
-                        a = m + s2;
-                        b = m - s2;
+                    if drives_fdn {
+                        if !self.fdn.is_clean() {
+                            self.fdn.reset();
+                        }
+                        self.fdn.snap();
                     }
                 }
-            }
-            for e in self.effects.iter_mut() {
-                (a, b) = match e {
-                    EffectState::Room(_) if self.room_active => self.fdn.process(a, b),
-                    _ => e.process(a, b),
+                slot.on = ramp(slot.on, target, step);
+                let (wa, wb) = if drives_fdn {
+                    room_used = true;
+                    self.fdn.process(a, b)
+                } else {
+                    slot.st.render(a, b)
                 };
+                if slot.on >= 1.0 {
+                    (a, b) = (wa, wb);
+                } else {
+                    let g = smoothstep(slot.on);
+                    a += (wa - a) * g;
+                    b += (wb - b) * g;
+                }
             }
             frame[0] = a;
             frame[1] = b;
         }
+        while self.fx.last().is_some_and(|f| !f.live && f.on == 0.0) {
+            self.fx.pop();
+        }
+        if !room_used && !self.fdn.is_clean() {
+            self.fdn.clear_some(frames * 64);
+        }
         for k in 0..MAX_AUS {
-            if self.au_enabled[k]
-                && let Some(p) = self.aus[k].as_mut() {
+            let target = if self.au_want[k] { 1.0 } else { 0.0 };
+            let Some(p) = self.aus[k].as_mut() else {
+                self.au_on[k] = target;
+                continue;
+            };
+            if self.au_on[k] == target {
+                if target == 1.0 {
                     p.process(buf);
                 }
+                continue;
+            }
+            let mut pre = [0f32; CHUNK * 2];
+            pre[..buf.len()].copy_from_slice(buf);
+            p.process(buf);
+            for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(pre.as_chunks::<2>().0) {
+                self.au_on[k] = ramp(self.au_on[k], target, step);
+                let g = smoothstep(self.au_on[k]);
+                f[0] = d[0] + (f[0] - d[0]) * g;
+                f[1] = d[1] + (f[1] - d[1]) * g;
+            }
         }
-        for frame in buf.as_chunks_mut::<2>().0 {
+        let wet_target = if self.bypass { 0.0 } else { 1.0 };
+        for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(dry.as_chunks::<2>().0) {
             self.gain_l += (self.target_gain_l - self.gain_l) * alpha;
             self.gain_r += (self.target_gain_r - self.gain_r) * alpha;
-            let a = frame[0] * self.gain_l;
-            let b = frame[1] * self.gain_r;
-            let (oa, ob) = self.limiter.process_frame(a, b);
-            frame[0] = oa;
-            frame[1] = ob;
+            let (oa, ob, da, db) = self.limiter.process_frame_with_dry(f[0] * self.gain_l, f[1] * self.gain_r, d[0], d[1]);
+            self.wet = ramp(self.wet, wet_target, step);
+            (f[0], f[1]) = if self.wet >= 1.0 {
+                (oa, ob)
+            } else if self.wet <= 0.0 {
+                (da, db)
+            } else {
+                let g = smoothstep(self.wet);
+                (da + (oa - da) * g, db + (ob - db) * g)
+            };
         }
-        self.processed_samples += (buf.len() / 2) as u64;
+        self.processed_samples += frames as u64;
     }
 
     pub fn reset(&mut self) {
-        self.left.iter_mut().for_each(BiquadState::reset);
-        self.right.iter_mut().for_each(BiquadState::reset);
-        self.coeffs.copy_from_slice(&self.target_coeffs);
-        self.preamp = self.target_preamp;
-        self.gain_l = self.target_gain_l;
-        self.gain_r = self.target_gain_r;
+        self.corr.snap();
+        self.sound.snap();
+        for slot in self.fx.iter_mut() {
+            if let Some(next) = slot.next.take() {
+                slot.st = next;
+            }
+            slot.on = slot.target();
+        }
+        self.fx.retain(|f| f.live);
+        self.snap_levels();
         self.processed_samples = 0;
         self.limiter.reset();
         self.fdn.reset();
+        self.fdn.snap();
     }
 }
 
@@ -349,6 +602,8 @@ pub struct Limiter {
     release: f32,
     delay_l: Vec<f32>,
     delay_r: Vec<f32>,
+    dry_l: Vec<f32>,
+    dry_r: Vec<f32>,
     cursor: usize,
     lookahead: usize,
     hold_gain: f32,
@@ -369,6 +624,8 @@ impl Limiter {
             release: (-1.0 / (release_s * sr)).exp() as f32,
             delay_l: vec![0.0; lookahead],
             delay_r: vec![0.0; lookahead],
+            dry_l: vec![0.0; lookahead],
+            dry_r: vec![0.0; lookahead],
             cursor: 0,
             lookahead,
             hold_gain: 1.0,
@@ -387,6 +644,14 @@ impl Limiter {
 
     #[inline]
     pub fn process_frame(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let (a, b, _, _) = self.process_frame_with_dry(l, r, 0.0, 0.0);
+        (a, b)
+    }
+
+    #[inline]
+    pub fn process_frame_with_dry(&mut self, l: f32, r: f32, dry_l: f32, dry_r: f32) -> (f32, f32, f32, f32) {
+        let dl = std::mem::replace(&mut self.dry_l[self.cursor], if dry_l.is_finite() { dry_l } else { 0.0 });
+        let dr = std::mem::replace(&mut self.dry_r[self.cursor], if dry_r.is_finite() { dry_r } else { 0.0 });
         let in_l = if l.is_finite() { l } else { 0.0 };
         let in_r = if r.is_finite() { r } else { 0.0 };
         let in_peak = in_l.abs().max(in_r.abs());
@@ -419,7 +684,7 @@ impl Limiter {
         if self.gain < self.min_gain {
             self.min_gain = self.gain;
         }
-        (out_l * self.gain, out_r * self.gain)
+        (out_l * self.gain, out_r * self.gain, dl, dr)
     }
 
     pub fn take_block_gr_db(&mut self) -> f32 {
@@ -436,5 +701,7 @@ impl Limiter {
         self.cursor = 0;
         self.delay_l.fill(0.0);
         self.delay_r.fill(0.0);
+        self.dry_l.fill(0.0);
+        self.dry_r.fill(0.0);
     }
 }
