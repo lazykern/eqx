@@ -251,6 +251,7 @@ struct NativeRootView: View {
                                 .font(.system(size: 13, weight: sel ? .semibold : .regular))
                                 .padding(.horizontal, 12)
                                 .frame(height: 30)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .background(sel ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
                                 .clipShape(Capsule())
                         }
@@ -259,6 +260,7 @@ struct NativeRootView: View {
                 }
                 .padding(.horizontal, 3)
                 .frame(height: 36)
+                .fixedSize(horizontal: true, vertical: false)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
                 .disabled(offline)
@@ -274,13 +276,32 @@ struct NativeRootView: View {
                 .buttonStyle(.plain)
                 .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
 
-                Menu {
-                    let cur = store.currentPresetName(for: pkind)
-                    let yours = store.userPresetsList(for: pkind)
-                    let builtins = store.builtinPresetsList(for: pkind)
-                    if !yours.isEmpty {
-                        Section("Yours") {
-                            ForEach(yours, id: \.self) { p in
+                HStack(spacing: 4) {
+                    Text(pkind == .fx ? "Effects" : "EQ")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Menu {
+                        let cur = store.currentPresetName(for: pkind)
+                        let yours = store.userPresetsList(for: pkind)
+                        let builtins = store.builtinPresetsList(for: pkind)
+                        if !yours.isEmpty {
+                            Section("Yours") {
+                                ForEach(yours, id: \.self) { p in
+                                    Button {
+                                        store.loadPreset(p, kind: pkind)
+                                        ui.showHud("Loaded \(p)")
+                                    } label: {
+                                        HStack {
+                                            Text(p)
+                                            if cur == p { Image(systemName: "checkmark") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Section("Built In") {
+                            ForEach(builtins, id: \.self) { p in
                                 Button {
                                     store.loadPreset(p, kind: pkind)
                                     ui.showHud("Loaded \(p)")
@@ -292,42 +313,24 @@ struct NativeRootView: View {
                                 }
                             }
                         }
-                    }
-                    Section("Built In") {
-                        ForEach(builtins, id: \.self) { p in
-                            Button {
-                                store.loadPreset(p, kind: pkind)
-                                ui.showHud("Loaded \(p)")
-                            } label: {
-                                HStack {
-                                    Text(p)
-                                    if cur == p { Image(systemName: "checkmark") }
-                                }
-                            }
+                        Divider()
+                        Button(pkind == .fx ? "Manage Effect Presets…" : "Manage EQ Presets…") {
+                            ui.sheet = .manage(pkind)
                         }
-                    }
-                    Divider()
-                    Button(pkind == .fx ? "Manage Effect Presets…" : "Manage EQ Presets…") {
-                        ui.sheet = .manage(pkind)
-                    }
-                    if pkind == .eq {
-                        Button("Import EQ Preset…") { openImportPicker() }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(pkind == .fx ? "Effects" : "EQ").foregroundStyle(.secondary)
-                        Text(activeName).lineLimit(1).frame(maxWidth: 180)
                         if pkind == .eq {
-                            Text("(\(store.eqType.label))").foregroundStyle(.secondary)
+                            Button("Import EQ Preset…") { openImportPicker() }
                         }
-                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+                    } label: {
+                        Text(pkind == .eq ? "\(activeName) (\(store.eqType.label))" : activeName)
+                            .font(.system(size: 13))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    .font(.system(size: 13))
-                    .padding(.horizontal, 8)
-                    .frame(height: 30)
+                    .menuStyle(.borderlessButton)
+                    .frame(maxWidth: 165)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .padding(.horizontal, 8)
+                .frame(height: 30)
 
                 Button { store.stepPreset(delta: 1, kind: pkind) } label: {
                     Image(systemName: "chevron.right").font(.system(size: 12))
@@ -345,12 +348,15 @@ struct NativeRootView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .padding(.horizontal, 8)
                         .frame(height: 30)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
                 .help("Save preset (⌘S)")
             }
             .padding(.horizontal, 4)
             .frame(height: 36)
+            .fixedSize(horizontal: true, vertical: false)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
             .disabled(offline)

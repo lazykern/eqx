@@ -524,19 +524,25 @@ struct TeMarquee: View {
     var body: some View {
         Text(text)
             .font(font)
-            .foregroundStyle(color)
             .lineLimit(1)
-            .fixedSize()
-            .background(GeometryReader { g in
-                Color.clear.onAppear { textWidth = g.size.width }
-                    .onChange(of: g.size.width) { _, w in textWidth = w }
-            })
-            .offset(x: offsetX)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(0)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .background(GeometryReader { g in
                 Color.clear.onAppear { containerWidth = g.size.width }
                     .onChange(of: g.size.width) { _, w in containerWidth = w }
             })
+            .overlay(alignment: .leading) {
+                Text(text)
+                    .font(font)
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .background(GeometryReader { g in
+                        Color.clear.onAppear { textWidth = g.size.width }
+                            .onChange(of: g.size.width) { _, w in textWidth = w }
+                    })
+                    .offset(x: offsetX)
+            }
             .clipped()
             .mask {
                 if overflows {

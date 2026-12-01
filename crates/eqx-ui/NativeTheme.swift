@@ -117,9 +117,10 @@ struct NativeCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(NativeColors.cardBg(for: colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -144,7 +145,7 @@ struct NativeRow<Content: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .frame(minHeight: 40)
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
     }
 }
 

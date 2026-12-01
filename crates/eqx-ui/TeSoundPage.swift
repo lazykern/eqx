@@ -180,31 +180,38 @@ struct TeSoundPage: View {
         let slot = store.compareIsB ? "B" : "A"
         let other = store.compareIsB ? "A" : "B"
         return HStack(spacing: 10) {
-            Text("Comparing").font(TeFont.body).foregroundStyle(TeColor.text)
+            Text("Comparing").font(TeFont.body).foregroundStyle(TeColor.text).fixedSize(horizontal: true, vertical: false)
             TeButton(title: "A", isOn: !store.compareIsB, width: 34) { store.selectCompareSlot(b: false) }
             TeButton(title: "B", isOn: store.compareIsB, width: 34) { store.selectCompareSlot(b: true) }
             Text("You're hearing \(slot). \(store.compareIsB ? "Edits go to B." : "A is the sound from before you started comparing.")")
                 .font(TeFont.body)
                 .foregroundStyle(TeColor.mid)
                 .lineLimit(1)
-            Spacer(minLength: 8)
+                .truncationMode(.tail)
+                .frame(minWidth: 40, alignment: .leading)
+                .layoutPriority(-1)
+            Spacer(minLength: 4)
             TeButton(title: "Match loudness", isOn: store.levelMatch, hasLed: true, ledOn: store.levelMatch) {
                 store.setLevelMatch(!store.levelMatch)
             }
+            .fixedSize(horizontal: true, vertical: false)
             TeButton(title: "Copy \(slot) to \(other)") {
                 store.copyCurrentToOtherSlot()
                 ui.showToast("Copied \(slot) to \(other)")
             }
+            .fixedSize(horizontal: true, vertical: false)
             TeButton(title: "Keep A") {
                 store.selectCompareSlot(b: false)
                 store.setComparing(false)
                 ui.showToast("Kept A")
             }
+            .fixedSize(horizontal: true, vertical: false)
             TeButton(title: "Keep B") {
                 store.selectCompareSlot(b: true)
                 store.setComparing(false)
                 ui.showToast("Kept B")
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, inset)
         .frame(height: 44)

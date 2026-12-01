@@ -350,7 +350,7 @@ struct TeHeadphonesPage: View {
                     hasLed: true,
                     ledOn: !isOff,
                     small: true,
-                    width: 172,
+                    width: 168,
                     helpText: "When off, sound on this output is never processed"
                 ) {
                     store.setDeviceOff(uid: output.uid, off: !isOff)
@@ -371,10 +371,10 @@ struct TeHeadphonesPage: View {
                         }
                     }
                 }
-                .frame(width: 150, alignment: .leading)
+                .frame(width: 146, alignment: .leading)
 
                 if !narrow {
-                    presetBindingsPair(uid: output.uid, name: output.name, eqVal: eqBound, fxVal: fxBound, width: 150, disabled: isOff)
+                    presetBindingsPair(uid: output.uid, name: output.name, eqVal: eqBound, fxVal: fxBound, width: 132, disabled: isOff)
                 }
             }
 
@@ -420,7 +420,10 @@ struct TeHeadphonesPage: View {
 
     private func presetBindingDropdown(kind: PresetKind, current: String?, title: String, width: CGFloat, disabled: Bool, onSelect: @escaping (String) -> Void) -> some View {
         HStack(spacing: 8) {
-            Text(kind == .fx ? "Effects" : "EQ").font(TeFont.body).foregroundStyle(TeColor.dim)
+            Text(kind == .fx ? "Effects" : "EQ")
+                .font(TeFont.body)
+                .foregroundStyle(TeColor.dim)
+                .fixedSize(horizontal: true, vertical: false)
             TeDropdownButton(
                 title: title,
                 items: {

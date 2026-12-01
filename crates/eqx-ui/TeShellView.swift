@@ -195,6 +195,7 @@ struct TeRootView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 44)
+                    .fixedSize(horizontal: true, vertical: false)
                     .overlay(alignment: .bottom) {
                         Rectangle()
                             .fill(isSel ? TeColor.text : Color.clear)
@@ -203,6 +204,7 @@ struct TeRootView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
                 .help("\(p == .headphones ? "Headphones" : p.short) (⌘\(tabShortcutNumber(p)))")
             }
 
@@ -214,10 +216,11 @@ struct TeRootView: View {
                         TePictogram(kind: .phone, color: TeColor.mid)
                         TeMarquee(text: note, font: TeFont.body, color: TeColor.mid)
                     }
-                    .frame(maxWidth: narrow ? 140 : (wide ? 420 : 230))
+                    .frame(minWidth: 40, maxWidth: narrow ? 120 : (wide ? 380 : 190))
                 }
                 .buttonStyle(.plain)
-                .padding(.trailing, 12)
+                .layoutPriority(-1)
+                .padding(.trailing, 8)
                 .help(note)
             }
 
@@ -237,13 +240,16 @@ struct TeRootView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 26)
+                .fixedSize(horizontal: true, vertical: false)
                 .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
             .help("Search every action")
 
             topPowerControl
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.leading, 8)
         }
         .padding(.trailing, inset)
@@ -385,12 +391,14 @@ struct TeRootView: View {
                     }
                     .font(TeFont.body)
                     .foregroundStyle(TeColor.dim)
+                    .fixedSize(horizontal: true, vertical: false)
 
                     if !subLabel.isEmpty && !off {
                         Text("(\(subLabel))")
                             .font(TeFont.body)
                             .foregroundStyle(TeColor.mid)
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
 
                     Spacer(minLength: 4)
@@ -398,16 +406,19 @@ struct TeRootView: View {
                     miniStepBtn("Save…", disabled: off) {
                         ui.overlay = .save(kind)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .help("Save the current \(fxMode ? "effects" : "EQ") as a new \(fxMode ? "effect" : "EQ") preset (⌘S)")
 
                     miniStepBtn("‹", disabled: off || store.presetsList(for: kind).isEmpty) {
                         store.stepPreset(delta: -1, kind: kind)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .help("Previous \(fxMode ? "effect" : "EQ") preset")
 
                     miniStepBtn("›", disabled: off || store.presetsList(for: kind).isEmpty) {
                         store.stepPreset(delta: 1, kind: kind)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .help("Next \(fxMode ? "effect" : "EQ") preset")
                 }
 
@@ -428,8 +439,9 @@ struct TeRootView: View {
                     presetHostWin = win
                 })
             }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 14)
+            .frame(minWidth: narrow ? 210 : 250, maxWidth: .infinity)
+            .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
 
             // Output field (flex ~1.0)
@@ -441,6 +453,7 @@ struct TeRootView: View {
                         Text("Output")
                             .font(TeFont.body)
                             .foregroundStyle(TeColor.dim)
+                            .fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 4)
                         HStack(spacing: 6) {
                             TeLed(on: !off && !store.deviceBypass && (corr?.enabled ?? false))
@@ -454,12 +467,12 @@ struct TeRootView: View {
                     }
                     TeMarquee(text: store.currentOutputName, font: TeFont.body, color: TeColor.text)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(width: narrow ? 170 : (wide ? 280 : 220))
+            .frame(width: narrow ? 140 : (wide ? 260 : 185))
             .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
             .help("Change output or correction")
 
@@ -486,11 +499,11 @@ struct TeRootView: View {
                     .buttonStyle(.plain)
                     .disabled(off)
                 }
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     TeTrackSlider(
                         fraction: (store.settings.preamp_db + 24.0) / 30.0,
                         disabled: off,
-                        width: narrow ? 52 : 84,
+                        width: narrow ? 44 : 68,
                         onBeginUndo: { store.beginUndoGroup() },
                         onChangeFraction: { t in
                             let snapped = ((t * 30.0 - 24.0) * 2.0).rounded() / 2.0
@@ -506,8 +519,8 @@ struct TeRootView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(width: narrow ? 150 : 188)
+            .padding(.horizontal, 14)
+            .frame(width: narrow ? 136 : 168)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
 
@@ -516,12 +529,12 @@ struct TeRootView: View {
                 Text("Balance")
                     .font(TeFont.body)
                     .foregroundStyle(TeColor.dim)
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     TeTrackSlider(
                         fraction: (store.settings.balance + 1.0) * 0.5,
                         centered: true,
                         disabled: off,
-                        width: narrow ? 52 : 84,
+                        width: narrow ? 44 : 64,
                         onBeginUndo: { store.beginUndoGroup() },
                         onChangeFraction: { t in
                             let pct = ((t * 2.0 - 1.0) * 50.0).rounded() / 50.0
@@ -537,8 +550,8 @@ struct TeRootView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(width: narrow ? 128 : 160)
+            .padding(.horizontal, 14)
+            .frame(width: narrow ? 118 : 144)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
 
@@ -547,11 +560,12 @@ struct TeRootView: View {
                 Text(narrow ? "Ceiling" : "Limiter ceiling")
                     .font(TeFont.body)
                     .foregroundStyle(TeColor.dim)
-                HStack(spacing: 10) {
+                    .lineLimit(1)
+                HStack(spacing: 8) {
                     TeTrackSlider(
                         fraction: (store.settings.limiter_ceiling_db + 12.0) / 12.0,
                         disabled: off,
-                        width: narrow ? 52 : 84,
+                        width: narrow ? 44 : 66,
                         onBeginUndo: { store.beginUndoGroup() },
                         onChangeFraction: { t in
                             let v = ((t * 12.0 - 12.0) * 10.0).rounded() / 10.0
@@ -567,8 +581,8 @@ struct TeRootView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(width: narrow ? 148 : 182)
+            .padding(.horizontal, 14)
+            .frame(width: narrow ? 132 : 162)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
 
@@ -584,8 +598,8 @@ struct TeRootView: View {
                     store.clearClip()
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(width: narrow ? 96 : 150)
+            .padding(.horizontal, 14)
+            .frame(width: narrow ? 96 : 146)
             .frame(maxHeight: .infinity)
         }
         .padding(.horizontal, max(0, inset - 16))

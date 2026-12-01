@@ -845,9 +845,10 @@ private struct NativeGraphicSliders: View {
 
                     if showActual {
                         Text(showDelta ? "actual \(TeFormat.db(actualCurve, unit: false))" : "")
-                            .font(.system(size: 10, weight: delta > 3 ? .semibold : .regular).monospacedDigit())
+                            .font(.system(size: 9.5, weight: delta > 3 ? .semibold : .regular).monospacedDigit())
                             .foregroundStyle(delta > 3 ? NativeColors.amberText(for: colorScheme) : .secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.65)
                             .frame(height: 14)
                             .opacity(!dense || isHover ? 1 : 0)
                     }
