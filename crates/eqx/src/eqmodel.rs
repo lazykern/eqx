@@ -135,27 +135,83 @@ pub fn classify(bands: &[BandParams]) -> Option<EqType> {
     Some(standard_set_size(bands).and_then(EqType::graphic).unwrap_or(EqType::Parametric))
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(default)]
+pub struct PreampSlot {
+    pub preamp_db: f64,
+    pub auto_preamp: bool,
+}
+
+impl Default for PreampSlot {
+    fn default() -> Self {
+        Self { preamp_db: 0.0, auto_preamp: false }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct EqPreamps {
+    pub simple: PreampSlot,
+    pub graphic10: PreampSlot,
+    pub graphic15: PreampSlot,
+    pub graphic31: PreampSlot,
+    pub parametric: PreampSlot,
+}
+
+impl EqPreamps {
+    pub fn get(&self, t: EqType) -> PreampSlot {
+        match t {
+            EqType::Simple => self.simple,
+            EqType::Graphic10 => self.graphic10,
+            EqType::Graphic15 => self.graphic15,
+            EqType::Graphic31 => self.graphic31,
+            EqType::Parametric => self.parametric,
+        }
+    }
+
+    pub fn get_mut(&mut self, t: EqType) -> &mut PreampSlot {
+        match t {
+            EqType::Simple => &mut self.simple,
+            EqType::Graphic10 => &mut self.graphic10,
+            EqType::Graphic15 => &mut self.graphic15,
+            EqType::Graphic31 => &mut self.graphic31,
+            EqType::Parametric => &mut self.parametric,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct EqModel {
     #[serde(rename = "eq_type", default)]
     pub active: EqType,
     #[serde(rename = "eq_slots", default)]
     pub slots: EqSlots,
+    #[serde(rename = "eq_preamps", default)]
+    pub preamps: EqPreamps,
 }
 
 impl EqModel {
     /// A model whose active slot is `bands`, in the slot they classify as. Empty bands start
     /// in Parametric so nothing is added to the sound.
     pub fn from_bands(bands: &[BandParams]) -> Self {
+        Self::from_settings(bands, 0.0, false)
+    }
+
+    pub fn from_settings(bands: &[BandParams], preamp_db: f64, auto_preamp: bool) -> Self {
         let mut m = EqModel::default();
         let t = classify(bands).unwrap_or(EqType::Parametric);
         m.active = t;
         *m.slots.get_mut(t) = bands.to_vec();
+        *m.preamps.get_mut(t) = PreampSlot { preamp_db, auto_preamp };
         m
     }
 
     pub fn bands(&self) -> &Vec<BandParams> {
         self.slots.get(self.active)
+    }
+
+    pub fn preamp(&self) -> PreampSlot {
+        self.preamps.get(self.active)
     }
 
     /// Makes `bands` the active slot after they came from somewhere that knows no types (a
@@ -170,25 +226,31 @@ impl EqModel {
         *self.slots.get_mut(self.active) = bands.to_vec();
     }
 
+    pub fn adopt_settings(&mut self, bands: &[BandParams], preamp_db: f64, auto_preamp: bool) {
+        self.adopt(bands);
+        *self.preamps.get_mut(self.active) = PreampSlot { preamp_db, auto_preamp };
+    }
+
+    pub fn edit_preamp(&mut self, preamp_db: f64, auto_preamp: bool) {
+        *self.preamps.get_mut(self.active) = PreampSlot { preamp_db, auto_preamp };
+    }
+
     /// An edit to the playing bands. Bands that no longer fit Simple or Graphic move to
     /// Parametric, leaving the old slot with its last valid content.
     pub fn edit(&mut self, bands: Vec<BandParams>) {
         if self.active != EqType::Parametric && !bands.is_empty() && classify(&bands) != Some(self.active) {
+            self.preamps.parametric = self.preamp();
             self.active = EqType::Parametric;
         }
         *self.slots.get_mut(self.active) = bands;
     }
 
-    /// A preset's bands: they go to their own type's slot and that type plays, except that
-    /// Parametric keeps playing and takes them. No bands changes nothing; returns whether
-    /// anything changed.
-    pub fn load_preset(&mut self, bands: &[BandParams]) -> bool {
-        let Some(t) = classify(bands) else { return false };
-        if self.active != EqType::Parametric {
-            self.active = t;
-        }
-        *self.slots.get_mut(self.active) = bands.to_vec();
-        true
+    /// Loads an EQ preset into its own type's slot and switches to that type, overwriting only
+    /// that type's bands and preamp.
+    pub fn load_eq_preset(&mut self, eq_type: EqType, bands: Vec<BandParams>, preamp_db: f64, auto_preamp: bool) {
+        self.active = eq_type;
+        *self.slots.get_mut(eq_type) = bands;
+        *self.preamps.get_mut(eq_type) = PreampSlot { preamp_db, auto_preamp };
     }
 
     pub fn switch(&mut self, t: EqType) {
@@ -200,11 +262,13 @@ impl EqModel {
 
     pub fn copy_to_parametric(&mut self) {
         self.slots.parametric = self.bands().clone();
+        self.preamps.parametric = self.preamp();
         self.active = EqType::Parametric;
     }
 
     pub fn reset_active(&mut self) {
         *self.slots.get_mut(self.active) = default_bands(self.active);
+        *self.preamps.get_mut(self.active) = PreampSlot { preamp_db: 0.0, auto_preamp: true };
     }
 }
 
@@ -291,19 +355,41 @@ mod tests {
     }
 
     #[test]
-    fn presets_go_to_their_type_unless_parametric_is_playing() {
-        let mut m = EqModel::from_bands(&default_bands(EqType::Simple));
-        assert!(m.load_preset(&with_gain(default_bands(EqType::Graphic15), 2.0)));
+    fn eq_presets_always_switch_to_their_type_and_keep_other_slots() {
+        let mut m = EqModel::from_settings(&default_bands(EqType::Simple), -1.5, false);
+        m.load_eq_preset(EqType::Graphic15, with_gain(default_bands(EqType::Graphic15), 2.0), -2.5, false);
         assert_eq!(m.active, EqType::Graphic15);
-        assert!(!m.load_preset(&[]));
-        assert_eq!(m.active, EqType::Graphic15);
+        assert_eq!(m.preamp(), PreampSlot { preamp_db: -2.5, auto_preamp: false });
+        assert_eq!(m.preamps.simple, PreampSlot { preamp_db: -1.5, auto_preamp: false });
+
         m.switch(EqType::Parametric);
         let p = vec![peq(80.0)];
         m.edit(p.clone());
-        assert!(m.load_preset(&with_gain(default_bands(EqType::Graphic10), 5.0)));
-        assert_eq!(m.active, EqType::Parametric);
+        m.edit_preamp(-3.0, false);
+        m.load_eq_preset(EqType::Graphic10, with_gain(default_bands(EqType::Graphic10), 5.0), -5.0, true);
+        assert_eq!(m.active, EqType::Graphic10);
         assert_eq!(m.bands(), &with_gain(default_bands(EqType::Graphic10), 5.0));
-        assert_eq!(m.slots.graphic10, default_bands(EqType::Graphic10));
+        assert_eq!(m.preamp(), PreampSlot { preamp_db: -5.0, auto_preamp: true });
+        assert_eq!(m.slots.parametric, p);
+        assert_eq!(m.preamps.parametric, PreampSlot { preamp_db: -3.0, auto_preamp: false });
+    }
+
+    #[test]
+    fn per_type_preamp_round_trip_and_copy_and_reset() {
+        let mut m = EqModel::from_settings(&with_gain(default_bands(EqType::Graphic10), 2.0), -2.0, false);
+        m.switch(EqType::Simple);
+        m.edit_preamp(-1.0, true);
+        m.switch(EqType::Graphic10);
+        assert_eq!(m.preamp(), PreampSlot { preamp_db: -2.0, auto_preamp: false });
+        m.copy_to_parametric();
+        assert_eq!(m.active, EqType::Parametric);
+        assert_eq!(m.slots.parametric, m.slots.graphic10);
+        assert_eq!(m.preamp(), PreampSlot { preamp_db: -2.0, auto_preamp: false });
+        m.reset_active();
+        assert!(m.bands().is_empty());
+        assert_eq!(m.preamp(), PreampSlot { preamp_db: 0.0, auto_preamp: true });
+        m.switch(EqType::Simple);
+        assert_eq!(m.preamp(), PreampSlot { preamp_db: -1.0, auto_preamp: true });
     }
 
     #[test]

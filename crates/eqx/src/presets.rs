@@ -4,25 +4,93 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 
 use eqx_dsp::{BandParams, BandRole, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, WidenerParams};
 
-use crate::proto::config_dir;
+use crate::eqmodel::{EqType, classify};
+use crate::proto::{PresetKind, config_dir};
 use eqx_dsp::graphic::{GRAPHIC_10_FREQS, GRAPHIC_10_Q};
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct EqPreset {
+    pub eq_type: EqType,
+    pub bands: Vec<BandParams>,
+    #[serde(default)]
+    pub preamp_db: f64,
+    #[serde(default)]
+    pub auto_preamp: bool,
+}
+
+impl EqPreset {
+    pub fn sanitized(mut self) -> Self {
+        let s = sanitize(EqSettings { bands: self.bands, preamp_db: self.preamp_db, auto_preamp: self.auto_preamp, ..Default::default() });
+        self.bands = s.bands;
+        self.preamp_db = s.preamp_db;
+        self
+    }
+
+    pub fn to_settings(&self) -> EqSettings {
+        EqSettings { bands: self.bands.clone(), preamp_db: self.preamp_db, auto_preamp: self.auto_preamp, ..Default::default() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct FxPreset {
+    #[serde(default, deserialize_with = "eqx_dsp::effects::deserialize_effects")]
+    pub effects: Vec<EffectSpec>,
+}
+
+impl FxPreset {
+    pub fn sanitized(mut self) -> Self {
+        self.effects.truncate(eqx_dsp::MAX_EFFECTS);
+        self.effects = self.effects.into_iter().map(|e| e.sanitized()).collect();
+        self
+    }
+}
+
+#[derive(Deserialize)]
+struct RawEqPreset {
+    eq_type: Option<EqType>,
+    #[serde(default)]
+    bands: Vec<BandParams>,
+    #[serde(default)]
+    preamp_db: f64,
+    #[serde(default)]
+    auto_preamp: bool,
+}
 
 fn presets_dir() -> PathBuf {
     config_dir().join("presets")
+}
+
+fn eq_presets_dir() -> PathBuf {
+    presets_dir().join("eq")
+}
+
+fn fx_presets_dir() -> PathBuf {
+    presets_dir().join("fx")
+}
+
+fn legacy_backup_dir() -> PathBuf {
+    presets_dir().join("legacy-backup")
+}
+
+fn dir_for(kind: PresetKind) -> PathBuf {
+    match kind {
+        PresetKind::Eq => eq_presets_dir(),
+        PresetKind::Fx => fx_presets_dir(),
+    }
 }
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ')
 }
 
-pub fn list() -> Vec<String> {
-    let mut v: Vec<String> = builtin().into_iter().map(|(n, _)| n.to_string()).collect();
-    let user: Vec<String> = fs::read_dir(presets_dir())
+fn list_in(dir: &Path, builtins: Vec<String>) -> Vec<String> {
+    let mut v = builtins;
+    let user: Vec<String> = fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| {
                 let p = e.ok()?.path();
@@ -39,59 +107,199 @@ pub fn list() -> Vec<String> {
     v
 }
 
-pub fn load(name: &str) -> Result<EqSettings, String> {
+pub fn list_eq() -> Vec<String> {
+    list_in(&eq_presets_dir(), builtin_eq().into_iter().map(|(n, _)| n.to_string()).collect())
+}
+
+pub fn list_fx() -> Vec<String> {
+    list_in(&fx_presets_dir(), builtin_fx().into_iter().map(|(n, _)| n.to_string()).collect())
+}
+
+pub fn list(kind: PresetKind) -> Vec<String> {
+    match kind {
+        PresetKind::Eq => list_eq(),
+        PresetKind::Fx => list_fx(),
+    }
+}
+
+pub fn load_eq_preset(name: &str) -> Result<EqPreset, String> {
     if !valid_name(name) {
         return Err("invalid preset name".into());
     }
-    let text = match fs::read_to_string(presets_dir().join(format!("{name}.json"))) {
+    let text = match fs::read_to_string(eq_presets_dir().join(format!("{name}.json"))) {
         Ok(t) => t,
         Err(e) => {
-            return builtin().into_iter().find(|(n, _)| *n == name).map(|(_, s)| s).ok_or_else(|| format!("preset {name}: {e}"));
+            return builtin_eq().into_iter().find(|(n, _)| *n == name).map(|(_, p)| p).ok_or_else(|| format!("EQ preset {name}: {e}"));
         }
     };
-    serde_json::from_str(&text).map_err(|e| format!("preset {name}: {e}"))
+    let raw: RawEqPreset = serde_json::from_str(&text).map_err(|e| format!("EQ preset {name}: {e}"))?;
+    let eq_type = raw.eq_type.unwrap_or_else(|| classify(&raw.bands).unwrap_or(EqType::Parametric));
+    Ok(EqPreset { eq_type, bands: raw.bands, preamp_db: raw.preamp_db, auto_preamp: raw.auto_preamp }.sanitized())
 }
 
-pub fn save(name: &str, s: &EqSettings) -> Result<(), String> {
+pub fn load_fx_preset(name: &str) -> Result<FxPreset, String> {
+    if !valid_name(name) {
+        return Err("invalid preset name".into());
+    }
+    let text = match fs::read_to_string(fx_presets_dir().join(format!("{name}.json"))) {
+        Ok(t) => t,
+        Err(e) => {
+            return builtin_fx().into_iter().find(|(n, _)| *n == name).map(|(_, p)| p).ok_or_else(|| format!("effect preset {name}: {e}"));
+        }
+    };
+    serde_json::from_str::<FxPreset>(&text).map(FxPreset::sanitized).map_err(|e| format!("effect preset {name}: {e}"))
+}
+
+pub fn save_eq_preset(name: &str, p: &EqPreset) -> Result<(), String> {
     if !valid_name(name) {
         return Err("invalid preset name (letters, digits, space, - _ only)".into());
     }
-    let mut clean = s.clone();
-    clean.solo_band = None;
-    clean.correction = None;
-    save_json(&presets_dir().join(format!("{name}.json")), &clean)
+    let clean = p.clone().sanitized();
+    save_json(&eq_presets_dir().join(format!("{name}.json")), &clean)
 }
 
-/// True for a saved or built-in preset of this name, ignoring case like the file system does.
-pub fn exists(name: &str) -> bool {
-    presets_dir().join(format!("{name}.json")).exists() || list().iter().any(|n| n.eq_ignore_ascii_case(name))
-}
-
-/// Parses an Equalizer APO config or ParametricEQ.txt and saves it as a sound preset.
-pub fn import_apo(name: &str, text: &str, overwrite: bool) -> Result<(EqSettings, Vec<String>), String> {
+pub fn save_fx_preset(name: &str, p: &FxPreset) -> Result<(), String> {
     if !valid_name(name) {
         return Err("invalid preset name (letters, digits, space, - _ only)".into());
     }
-    if !overwrite && exists(name) {
+    let clean = p.clone().sanitized();
+    save_json(&fx_presets_dir().join(format!("{name}.json")), &clean)
+}
+
+/// True for a saved or built-in preset of this kind and name, ignoring case like the file system does.
+pub fn exists(kind: PresetKind, name: &str) -> bool {
+    dir_for(kind).join(format!("{name}.json")).exists() || list(kind).iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+pub fn exists_eq(name: &str) -> bool {
+    exists(PresetKind::Eq, name)
+}
+
+/// Parses an Equalizer APO config or ParametricEQ.txt and saves it as an EQ preset.
+pub fn import_apo(name: &str, text: &str, overwrite: bool) -> Result<(EqPreset, Vec<String>), String> {
+    if !valid_name(name) {
+        return Err("invalid preset name (letters, digits, space, - _ only)".into());
+    }
+    if !overwrite && exists_eq(name) {
         return Err(format!("preset {name:?} already exists"));
     }
     let (s, warnings) = crate::apo::parse(text)?.into_settings(&EqSettings::default());
-    save(name, &s)?;
-    Ok((s, warnings))
+    let eq_type = classify(&s.bands).unwrap_or(EqType::Parametric);
+    let preset = EqPreset { eq_type, bands: s.bands, preamp_db: s.preamp_db, auto_preamp: s.auto_preamp }.sanitized();
+    save_eq_preset(name, &preset)?;
+    Ok((preset, warnings))
 }
 
-pub fn delete(name: &str) -> Result<(), String> {
+pub fn delete(kind: PresetKind, name: &str) -> Result<(), String> {
     if !valid_name(name) {
         return Err("invalid preset name".into());
     }
-    let path = presets_dir().join(format!("{name}.json"));
+    let path = dir_for(kind).join(format!("{name}.json"));
+    let is_builtin = match kind {
+        PresetKind::Eq => builtin_eq().iter().any(|(n, _)| *n == name),
+        PresetKind::Fx => builtin_fx().iter().any(|(n, _)| *n == name),
+    };
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())
-    } else if builtin().iter().any(|(n, _)| *n == name) {
+    } else if is_builtin {
         Err(format!("cannot delete built-in preset {name:?}"))
     } else {
         Err(format!("preset {name:?} not found"))
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub migrated: usize,
+    pub eq_created: usize,
+    pub fx_created: usize,
+}
+
+fn backup_target(dir: &Path, stem: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.json"));
+    if !first.exists() {
+        return first;
+    }
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut candidate = dir.join(format!("{stem}.{ts}.json"));
+    let mut n = 1;
+    while candidate.exists() {
+        candidate = dir.join(format!("{stem}.{ts}.{n}.json"));
+        n += 1;
+    }
+    candidate
+}
+
+/// Migrates legacy single-file presets (`presets/<name>.json`) into `presets/eq/` and
+/// `presets/fx/`, keeping a backup of every migrated file under `presets/legacy-backup/`.
+/// Never deletes an old file until the new preset file(s) have been written cleanly.
+pub fn migrate_legacy_presets() -> MigrationReport {
+    let mut report = MigrationReport::default();
+    let dir = presets_dir();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return report;
+    };
+    let mut legacy_files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    legacy_files.sort();
+    for path in legacy_files {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let s: EqSettings = match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("cannot migrate legacy preset {}: {e}; leaving untouched", path.display());
+                continue;
+            }
+        };
+        let wants_eq = !s.bands.is_empty();
+        let wants_fx = !s.effects.is_empty() || s.bands.is_empty();
+        let mut eq_created = false;
+        let mut fx_created = false;
+        if wants_eq {
+            let eq_path = eq_presets_dir().join(format!("{stem}.json"));
+            if !eq_path.exists() {
+                let eq_type = classify(&s.bands).unwrap_or(EqType::Parametric);
+                let ep = EqPreset { eq_type, bands: s.bands.clone(), preamp_db: s.preamp_db, auto_preamp: s.auto_preamp }.sanitized();
+                if let Err(e) = save_json(&eq_path, &ep) {
+                    eprintln!("cannot write migrated EQ preset {}: {e}", eq_path.display());
+                    continue;
+                }
+                eq_created = true;
+            }
+        }
+        if wants_fx {
+            let fx_path = fx_presets_dir().join(format!("{stem}.json"));
+            if !fx_path.exists() {
+                let fp = FxPreset { effects: s.effects.clone() }.sanitized();
+                if let Err(e) = save_json(&fx_path, &fp) {
+                    eprintln!("cannot write migrated effect preset {}: {e}", fx_path.display());
+                    continue;
+                }
+                fx_created = true;
+            }
+        }
+        let backup_dir = legacy_backup_dir();
+        if let Err(e) = fs::create_dir_all(&backup_dir) {
+            eprintln!("cannot create backup dir {}: {e}", backup_dir.display());
+            continue;
+        }
+        let backup = backup_target(&backup_dir, stem);
+        if let Err(e) = fs::rename(&path, &backup) {
+            eprintln!("cannot back up legacy preset {} to {}: {e}", path.display(), backup.display());
+            continue;
+        }
+        report.migrated += 1;
+        if eq_created {
+            report.eq_created += 1;
+        }
+        if fx_created {
+            report.fx_created += 1;
+        }
+    }
+    report
 }
 
 pub fn load_device_profiles() -> BTreeMap<String, String> {
@@ -100,6 +308,14 @@ pub fn load_device_profiles() -> BTreeMap<String, String> {
 
 pub fn save_device_profiles(m: &BTreeMap<String, String>) {
     persist(&config_dir().join("device_profiles.json"), m);
+}
+
+pub fn load_device_fx_profiles() -> BTreeMap<String, String> {
+    load_json(&config_dir().join("device_fx_profiles.json")).unwrap_or_default()
+}
+
+pub fn save_device_fx_profiles(m: &BTreeMap<String, String>) {
+    persist(&config_dir().join("device_fx_profiles.json"), m);
 }
 
 pub fn load_corrections() -> BTreeMap<String, eqx_dsp::Correction> {
@@ -138,6 +354,12 @@ pub fn save_eq(m: &crate::eqmodel::EqModel) {
 pub fn save_current_preset(name: &str) {
     if let Err(e) = write_atomic(&config_dir().join("current_preset"), name.as_bytes()) {
         eprintln!("cannot save current_preset: {e}");
+    }
+}
+
+pub fn save_current_fx_preset(name: &str) {
+    if let Err(e) = write_atomic(&config_dir().join("current_fx_preset"), name.as_bytes()) {
+        eprintln!("cannot save current_fx_preset: {e}");
     }
 }
 
@@ -224,21 +446,24 @@ fn role(role: BandRole, b: BandParams) -> BandParams {
     BandParams { role, ..b }
 }
 
-pub fn builtin() -> Vec<(&'static str, EqSettings)> {
-    let graphic = |gains: [f64; 10], preamp: f64| {
-        let mut s = graphic_10_flat();
-        for (b, g) in s.bands.iter_mut().zip(gains) {
+pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
+    let graphic = |gains: [f64; 10], preamp_db: f64| -> EqPreset {
+        let mut bands = crate::eqmodel::default_bands(EqType::Graphic10);
+        for (b, g) in bands.iter_mut().zip(gains) {
             b.gain_db = g;
         }
-        s.preamp_db = preamp;
-        s.graphic_compensation = false;
-        s
+        EqPreset { eq_type: EqType::Graphic10, bands, preamp_db, auto_preamp: false }
     };
     vec![
-        ("Flat", graphic_10_flat()),
+        ("Flat", EqPreset { eq_type: EqType::Graphic10, bands: crate::eqmodel::default_bands(EqType::Graphic10), preamp_db: 0.0, auto_preamp: false }),
         (
             "Basic - bass mids treble",
-            EqSettings { bands: vec![role(BandRole::Bass, band(FilterType::LowShelf, 100.0, 0.0, 0.71)), role(BandRole::Mid, band(FilterType::Peak, 1000.0, 0.0, 0.71)), role(BandRole::Treble, band(FilterType::HighShelf, 8000.0, 0.0, 0.71))], ..Default::default() },
+            EqPreset {
+                eq_type: EqType::Simple,
+                bands: vec![role(BandRole::Bass, band(FilterType::LowShelf, 100.0, 0.0, 0.71)), role(BandRole::Mid, band(FilterType::Peak, 1000.0, 0.0, 0.71)), role(BandRole::Treble, band(FilterType::HighShelf, 8000.0, 0.0, 0.71))],
+                preamp_db: 0.0,
+                auto_preamp: false,
+            },
         ),
         ("Bass boost", graphic([6.0, 5.5, 4.5, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], -6.0)),
         ("Treble boost", graphic([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 3.5, 5.0, 5.5], -5.0)),
@@ -246,15 +471,12 @@ pub fn builtin() -> Vec<(&'static str, EqSettings)> {
         ("Loudness", graphic([6.0, 5.0, 3.0, 0.0, -1.0, -1.0, 0.0, 2.0, 4.0, 5.0], -6.0)),
         (
             "Laptop speakers",
-            EqSettings {
+            EqPreset {
+                eq_type: EqType::Parametric,
                 bands: vec![band(FilterType::HighPass, 110.0, 0.0, 0.71), band(FilterType::Peak, 3500.0, 2.0, 1.0)],
-                effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 110.0, amount: 0.6, ..Default::default() }), EffectSpec::Compressor(Default::default())],
-                ..Default::default()
+                preamp_db: 0.0,
+                auto_preamp: false,
             },
-        ),
-        (
-            "Headphones - crossfeed",
-            EqSettings { effects: vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })], ..Default::default() },
         ),
         ("V-shape", graphic([5.0, 4.0, 2.0, -1.0, -3.0, -2.0, 0.0, 3.0, 4.5, 5.0], -6.0)),
         ("Warm", graphic([3.0, 3.0, 2.0, 1.0, 0.0, -0.5, -1.5, -2.5, -3.5, -4.0], -3.5)),
@@ -262,30 +484,53 @@ pub fn builtin() -> Vec<(&'static str, EqSettings)> {
         ("Acoustic", graphic([3.0, 2.5, 1.5, 1.0, 1.5, 1.5, 2.5, 3.0, 3.0, 2.0], -3.5)),
         (
             "Podcast - speech",
-            EqSettings {
+            EqPreset {
+                eq_type: EqType::Parametric,
                 bands: vec![band(FilterType::HighPass, 80.0, 0.0, 0.71), band(FilterType::Peak, 200.0, -2.0, 1.0), band(FilterType::Peak, 3000.0, 3.0, 1.0), band(FilterType::HighShelf, 9000.0, -2.0, 0.71)],
+                preamp_db: 0.0,
+                auto_preamp: false,
+            },
+        ),
+    ]
+}
+
+pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
+    vec![
+        (
+            "Laptop speakers",
+            FxPreset {
+                effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 110.0, amount: 0.6, ..Default::default() }), EffectSpec::Compressor(Default::default())],
+            },
+        ),
+        (
+            "Headphones - crossfeed",
+            FxPreset {
+                effects: vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })],
+            },
+        ),
+        (
+            "Podcast - speech",
+            FxPreset {
                 effects: vec![EffectSpec::Compressor(CompressorParams { threshold_db: -24.0, ratio: 3.0, makeup_db: 3.0, ..Default::default() })],
-                ..Default::default()
             },
         ),
         (
             "Night - quiet loud parts",
-            EqSettings { effects: vec![EffectSpec::Compressor(CompressorParams { threshold_db: -30.0, ratio: 4.0, makeup_db: 6.0, ..Default::default() })], ..Default::default() },
+            FxPreset {
+                effects: vec![EffectSpec::Compressor(CompressorParams { threshold_db: -30.0, ratio: 4.0, makeup_db: 6.0, ..Default::default() })],
+            },
         ),
         (
             "Bass enhancer",
-            EqSettings { preamp_db: -1.0, effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 80.0, amount: 0.6, ..Default::default() })], ..graphic_10_flat() },
-        ),
-        (
-            "Bass boost with enhancer",
-            EqSettings {
-                effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 90.0, amount: 0.5, ..Default::default() })],
-                ..graphic([4.0, 3.5, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], -4.5)
+            FxPreset {
+                effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 80.0, amount: 0.6, ..Default::default() })],
             },
         ),
         (
             "Spatial - widen",
-            EqSettings { effects: vec![EffectSpec::Widener(WidenerParams { width: 1.4, ..Default::default() })], ..graphic_10_flat() },
+            FxPreset {
+                effects: vec![EffectSpec::Widener(WidenerParams { width: 1.4, ..Default::default() })],
+            },
         ),
     ]
 }
@@ -352,10 +597,26 @@ mod tests {
         assert_eq!((s.preamp_db, s.balance, s.limiter_ceiling_db), (24.0, -1.0, 6.0));
     }
 
+    struct ConfigGuard(PathBuf);
+    impl ConfigGuard {
+        fn new(tag: &str) -> Self {
+            let d = temp_dir(tag);
+            crate::proto::TEST_CONFIG_DIR.with(|c| *c.borrow_mut() = Some(d.clone()));
+            Self(d)
+        }
+    }
+    impl Drop for ConfigGuard {
+        fn drop(&mut self) {
+            crate::proto::TEST_CONFIG_DIR.with(|c| *c.borrow_mut() = None);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn basic_preset_bands_are_the_tone_bands() {
-        let (_, s) = builtin().into_iter().find(|(n, _)| *n == "Basic - bass mids treble").unwrap();
-        let roles: Vec<_> = s.bands.iter().map(|b| (b.role, b.kind, b.freq, b.gain_db, b.q)).collect();
+        let (_, p) = builtin_eq().into_iter().find(|(n, _)| *n == "Basic - bass mids treble").unwrap();
+        assert_eq!(p.eq_type, EqType::Simple);
+        let roles: Vec<_> = p.bands.iter().map(|b| (b.role, b.kind, b.freq, b.gain_db, b.q)).collect();
         assert_eq!(
             roles,
             vec![
@@ -368,22 +629,43 @@ mod tests {
 
     #[test]
     fn builtin_presets_are_valid_unique_and_loadable() {
-        let b = builtin();
-        let mut names: Vec<&str> = b.iter().map(|(n, _)| *n).collect();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), b.len());
-        for (name, s) in &b {
+        let _g = ConfigGuard::new("builtins");
+        let eq = builtin_eq();
+        let mut eq_names: Vec<&str> = eq.iter().map(|(n, _)| *n).collect();
+        eq_names.sort();
+        eq_names.dedup();
+        assert_eq!(eq_names.len(), eq.len());
+        for (name, p) in &eq {
             assert!(valid_name(name), "{name}");
-            assert_eq!(&sanitize(s.clone()).bands, &s.bands, "{name} has out-of-range values");
+            assert_eq!(p.clone().sanitized().bands, p.bands, "{name} has out-of-range values");
             let mut chain = eqx_dsp::Chain::new(48_000.0);
-            chain.apply(s);
+            chain.apply(&p.to_settings());
             let mut buf: Vec<f32> = (0..4800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
             chain.process_interleaved(&mut buf);
             assert!(buf.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{name}");
-            assert!(list().contains(&name.to_string()));
+            assert!(list_eq().contains(&name.to_string()));
         }
-        assert!(load("Bass boost").unwrap().preamp_db < 0.0);
+        assert!(load_eq_preset("Bass boost").unwrap().preamp_db < 0.0);
+
+        let fx = builtin_fx();
+        let mut fx_names: Vec<&str> = fx.iter().map(|(n, _)| *n).collect();
+        fx_names.sort();
+        fx_names.dedup();
+        assert_eq!(fx_names.len(), fx.len());
+        for (name, p) in &fx {
+            assert!(valid_name(name), "{name}");
+            assert!(!p.effects.is_empty(), "{name}");
+            let mut chain = eqx_dsp::Chain::new(48_000.0);
+            chain.apply(&EqSettings { effects: p.effects.clone(), ..Default::default() });
+            let mut buf: Vec<f32> = (0..4800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
+            chain.process_interleaved(&mut buf);
+            assert!(buf.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{name}");
+            assert!(list_fx().contains(&name.to_string()));
+        }
+        assert!(list_fx().contains(&"Headphones - crossfeed".to_string()));
+        assert!(!list_eq().contains(&"Headphones - crossfeed".to_string()));
+        assert!(list_eq().contains(&"Laptop speakers".to_string()) && list_fx().contains(&"Laptop speakers".to_string()));
+        assert!(list_eq().contains(&"Podcast - speech".to_string()) && list_fx().contains(&"Podcast - speech".to_string()));
     }
 
     #[test]
@@ -392,7 +674,8 @@ mod tests {
         assert!(!valid_name(""));
         assert!(!valid_name("a/b"));
         assert!(valid_name("Bass boost_2"));
-        assert!(load("../../etc/passwd").is_err());
+        assert!(load_eq_preset("../../etc/passwd").is_err());
+        assert!(load_fx_preset("../../etc/passwd").is_err());
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -500,13 +783,67 @@ mod tests {
 
     #[test]
     fn graphic_compensation_defaults() {
+        assert!(EqSettings::default().graphic_compensation, "graphic compensation defaults on");
         assert!(graphic_10_flat().graphic_compensation, "new graphic sounds get accurate sliders");
-        let tuned: Vec<&str> = builtin().into_iter().filter(|(_, s)| s.graphic_compensation && s.bands.iter().any(|b| b.gain_db != 0.0)).map(|(n, _)| n).collect();
-        assert!(tuned.is_empty(), "built-in curves keep the sound they were tuned with: {tuned:?}");
-        let old: EqSettings = serde_json::from_str(OLD_PRESET).unwrap();
-        assert!(!old.graphic_compensation, "saved files from before keep their sound");
         let back: EqSettings = serde_json::from_str(&serde_json::to_string(&graphic_10_flat()).unwrap()).unwrap();
         assert!(back.graphic_compensation);
+        let off = EqSettings { graphic_compensation: false, ..graphic_10_flat() };
+        let back_off: EqSettings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+        assert!(!back_off.graphic_compensation);
+    }
+
+    #[test]
+    fn migrate_legacy_presets_splits_by_shape_and_backs_up() {
+        let g = ConfigGuard::new("migrate");
+        let dir = g.0.join("presets");
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Graphic 15 preset
+        let g15 = EqSettings { bands: crate::eqmodel::default_bands(EqType::Graphic15), preamp_db: -2.0, auto_preamp: true, ..Default::default() };
+        save_json(&dir.join("My G15.json"), &g15).unwrap();
+
+        // 2. Tone-only (Simple) preset
+        let simple = EqSettings { bands: crate::eqmodel::default_bands(EqType::Simple), preamp_db: -1.0, ..Default::default() };
+        save_json(&dir.join("Warm Simple.json"), &simple).unwrap();
+
+        // 3. Parametric + effects (including removed effects like OLD_PRESET) -> both EQ and FX
+        fs::write(dir.join("Combo.json"), OLD_PRESET).unwrap();
+
+        // 4. Effects-only (no bands) -> FX only
+        let fx_only = EqSettings { effects: vec![EffectSpec::Widener(WidenerParams { width: 1.3, ..Default::default() })], ..Default::default() };
+        save_json(&dir.join("Wide Only.json"), &fx_only).unwrap();
+
+        // 5. Invalid JSON -> left untouched
+        fs::write(dir.join("Broken.json"), "{not json").unwrap();
+
+        let rep = migrate_legacy_presets();
+        assert_eq!(rep, MigrationReport { migrated: 4, eq_created: 3, fx_created: 2 });
+
+        assert_eq!(load_eq_preset("My G15").unwrap().eq_type, EqType::Graphic15);
+        assert_eq!(load_eq_preset("My G15").unwrap().preamp_db, -2.0);
+        assert!(load_eq_preset("My G15").unwrap().auto_preamp);
+        assert!(load_fx_preset("My G15").is_err());
+
+        assert_eq!(load_eq_preset("Warm Simple").unwrap().eq_type, EqType::Simple);
+        assert!(load_fx_preset("Warm Simple").is_err());
+
+        let combo_eq = load_eq_preset("Combo").unwrap();
+        assert_eq!(combo_eq.eq_type, EqType::Parametric);
+        assert_eq!(combo_eq.preamp_db, -3.0);
+        assert_eq!(load_fx_preset("Combo").unwrap().effects, vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })]);
+
+        assert!(load_eq_preset("Wide Only").is_err());
+        assert_eq!(load_fx_preset("Wide Only").unwrap().effects.len(), 1);
+
+        // Old migrated files moved to legacy-backup, invalid file untouched.
+        for name in ["My G15.json", "Warm Simple.json", "Combo.json", "Wide Only.json"] {
+            assert!(!dir.join(name).exists(), "{name} should be moved to backup");
+            assert!(dir.join("legacy-backup").join(name).exists(), "{name} should be backed up");
+        }
+        assert!(dir.join("Broken.json").exists());
+
+        // Idempotent on second run.
+        assert_eq!(migrate_legacy_presets(), MigrationReport::default());
     }
 
     #[test]
@@ -535,16 +872,23 @@ mod tests {
     #[ignore = "reads the real ~/.config/eqx without modifying it"]
     fn real_config_files_parse() {
         let dir = config_dir();
-        let mut files = vec![dir.join("current.json")];
-        if let Ok(rd) = fs::read_dir(dir.join("presets")) {
-            files.extend(rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")));
+        let current = dir.join("current.json");
+        if current.exists() {
+            let text = fs::read_to_string(&current).unwrap();
+            let s: EqSettings = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", current.display()));
+            println!("{}: ok, {} bands, preamp {} dB", current.display(), s.bands.len(), s.preamp_db);
         }
-        for p in files.iter().filter(|p| p.exists()) {
-            let text = fs::read_to_string(p).unwrap();
-            let s: EqSettings = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-            let raw: serde_json::Value = serde_json::from_str(&text).unwrap();
-            let raw_effects = raw.get("effects").and_then(|v| v.as_array()).map_or(0, |a| a.len());
-            println!("{}: ok, {} bands, preamp {} dB, {}/{} effects kept", p.display(), s.bands.len(), s.preamp_db, s.effects.len(), raw_effects);
+        for sub in ["eq", "fx"] {
+            if let Ok(rd) = fs::read_dir(dir.join("presets").join(sub)) {
+                for p in rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")) {
+                    let text = fs::read_to_string(&p).unwrap();
+                    if sub == "eq" {
+                        let _: RawEqPreset = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+                    } else {
+                        let _: FxPreset = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+                    }
+                }
+            }
         }
     }
 }

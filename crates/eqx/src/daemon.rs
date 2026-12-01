@@ -17,7 +17,7 @@ use crate::autoeq;
 use crate::eqmodel::{EqModel, EqType};
 use crate::presets;
 use crate::proto::{
-    AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, LoadScope, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir,
+    AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir,
     socket_path,
 };
 
@@ -245,11 +245,13 @@ pub struct DaemonPrefs {
     pub off_outputs: BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_fx_preset: Option<String>,
 }
 
 impl Default for DaemonPrefs {
     fn default() -> Self {
-        Self { calls_bypass: true, off_outputs: BTreeSet::new(), fallback_preset: None }
+        Self { calls_bypass: true, off_outputs: BTreeSet::new(), fallback_preset: None, fallback_fx_preset: None }
     }
 }
 
@@ -375,14 +377,16 @@ fn supervise_menubar_ui(bin: &std::path::Path) {
 struct DaemonState {
     settings: EqSettings,
     persisted: EqSettings,
-    /// Every EQ type's bands; `persisted.bands` is always the active slot.
+    /// Every EQ type's bands and preamps; `persisted` mirrors the active slot.
     eq: EqModel,
-    active_preset: String,
+    eq_preset: Option<String>,
+    fx_preset: Option<String>,
     engine: Option<Engine>,
     output_name: String,
     settings_uid: Option<String>,
     volumes: BTreeMap<String, f64>,
     device_profiles: BTreeMap<String, String>,
+    device_fx_profiles: BTreeMap<String, String>,
     corrections: BTreeMap<String, Correction>,
     library: BTreeMap<String, Correction>,
     active_layout: Layout,
@@ -414,6 +418,14 @@ enum Section {
     AppVolumes,
 }
 
+#[derive(Serialize, Clone)]
+struct CompareSnap {
+    settings: EqSettings,
+    eq_preset: Option<String>,
+    fx_preset: Option<String>,
+    eq: EqModel,
+}
+
 struct SyncState {
     rev: u64,
     key_revs: BTreeMap<String, u64>,
@@ -421,7 +433,7 @@ struct SyncState {
     hold: bool,
     compare: Option<Slot>,
     match_loudness: bool,
-    slots: [Option<(EqSettings, String, EqModel)>; 2],
+    slots: [Option<CompareSnap>; 2],
 }
 
 impl Default for SyncState {
@@ -450,7 +462,8 @@ fn bump(state: &mut DaemonState, section: Section) -> u64 {
 struct Before {
     persisted: serde_json::Value,
     live: serde_json::Value,
-    preset: String,
+    eq_preset: Option<String>,
+    fx_preset: Option<String>,
     modes: serde_json::Value,
     eq: EqModel,
 }
@@ -463,7 +476,8 @@ fn before(state: &DaemonState) -> Before {
     Before {
         persisted: serde_json::to_value(&state.persisted).unwrap_or_default(),
         live: serde_json::to_value(&state.settings).unwrap_or_default(),
-        preset: state.active_preset.clone(),
+        eq_preset: state.eq_preset.clone(),
+        fx_preset: state.fx_preset.clone(),
         modes: modes_value(&state.sync),
         eq: state.eq.clone(),
     }
@@ -480,7 +494,7 @@ fn changed_keys(a: &serde_json::Value, b: &serde_json::Value) -> Vec<String> {
 fn commit(state: &mut DaemonState, b: Before) {
     let changed = changed_keys(&b.persisted, &serde_json::to_value(&state.persisted).unwrap_or_default());
     let live_changed = serde_json::to_value(&state.settings).unwrap_or_default() != b.live;
-    if changed.is_empty() && !live_changed && b.preset == state.active_preset && b.modes == modes_value(&state.sync) && b.eq == state.eq {
+    if changed.is_empty() && !live_changed && b.eq_preset == state.eq_preset && b.fx_preset == state.fx_preset && b.modes == modes_value(&state.sync) && b.eq == state.eq {
         return;
     }
     let rev = bump(state, Section::Settings);
@@ -540,9 +554,9 @@ fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
     }
     if let Some(sel) = state.sync.compare
         && state.sync.match_loudness
-        && let Some((other, _, _)) = &state.sync.slots[sel.other().index()]
+        && let Some(other) = &state.sync.slots[sel.other().index()]
     {
-        let other = EqSettings { correction: s.correction.clone(), ..other.clone() };
+        let other = EqSettings { correction: s.correction.clone(), ..other.settings.clone() };
         level_match(&mut s, &other, sample_rate(state));
     }
     s
@@ -572,6 +586,14 @@ fn set_hold(state: &mut DaemonState, on: bool) -> Response {
     finish_mode_change(state, b)
 }
 
+fn set_preset_names(state: &mut DaemonState, eq_preset: Option<String>, fx_preset: Option<String>) {
+    state.eq_preset = eq_preset.filter(|s| !s.is_empty());
+    state.fx_preset = fx_preset.filter(|s| !s.is_empty());
+    state.status.eq_preset = state.eq_preset.clone();
+    state.status.fx_preset = state.fx_preset.clone();
+    state.status.active_preset = state.eq_preset.clone().unwrap_or_default();
+}
+
 /// A/B compare. The selected slot is always the persisted settings, so edits go to (and are heard
 /// on) the selected slot; the other slot is a stored snapshot. Switching stores the persisted
 /// settings into the slot being left and loads the other one, keeping the device correction.
@@ -582,7 +604,7 @@ fn compare(state: &mut DaemonState, slot: Option<Slot>, match_loudness: Option<b
     if let Some(m) = match_loudness {
         state.sync.match_loudness = m;
     }
-    let snapshot = (state.persisted.clone(), state.active_preset.clone(), state.eq.clone());
+    let snapshot = CompareSnap { settings: state.persisted.clone(), eq_preset: state.eq_preset.clone(), fx_preset: state.fx_preset.clone(), eq: state.eq.clone() };
     let mut load = None;
     match (state.sync.compare, slot) {
         (_, None) => {
@@ -604,11 +626,10 @@ fn compare(state: &mut DaemonState, slot: Option<Slot>, match_loudness: Option<b
             load = state.sync.slots[x.index()].take();
         }
     }
-    if let Some((stored, name, eq)) = load {
-        state.persisted = presets::sanitize(EqSettings { correction: state.persisted.correction.clone(), ..stored });
-        set_eq(state, eq);
-        state.active_preset = name;
-        state.status.active_preset = state.active_preset.clone();
+    if let Some(snap) = load {
+        state.persisted = presets::sanitize(EqSettings { correction: state.persisted.correction.clone(), ..snap.settings });
+        set_eq(state, snap.eq);
+        set_preset_names(state, snap.eq_preset, snap.fx_preset);
         state.current_dirty = true;
     }
     finish_mode_change(state, b)
@@ -619,12 +640,16 @@ fn compare_store(state: &mut DaemonState, slot: Slot) -> Response {
         return Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() };
     }
     let b = before(state);
-    state.sync.slots[slot.index()] = Some((state.persisted.clone(), state.active_preset.clone(), state.eq.clone()));
+    state.sync.slots[slot.index()] = Some(CompareSnap { settings: state.persisted.clone(), eq_preset: state.eq_preset.clone(), fx_preset: state.fx_preset.clone(), eq: state.eq.clone() });
     finish_mode_change(state, b)
 }
 
-fn same_sound(a: &EqSettings, b: &EqSettings) -> bool {
-    serde_json::to_value((&a.bands, &a.effects)).ok() == serde_json::to_value((&b.bands, &b.effects)).ok()
+fn same_eq(a: &EqSettings, b: &EqSettings) -> bool {
+    serde_json::to_value((&a.bands, a.preamp_db, a.auto_preamp)).ok() == serde_json::to_value((&b.bands, b.preamp_db, b.auto_preamp)).ok()
+}
+
+fn same_fx(a: &EqSettings, b: &EqSettings) -> bool {
+    serde_json::to_value(&a.effects).ok() == serde_json::to_value(&b.effects).ok()
 }
 
 /// Resetting the EQ resets the active type's slot only, and the type stays.
@@ -635,13 +660,15 @@ fn reset(state: &mut DaemonState, scope: ResetScope) -> Response {
         eq.reset_active();
     }
     let bands = eq.bands().clone();
+    let pre = eq.preamp();
     let s = match scope {
-        ResetScope::Eq => EqSettings { bands, preamp_db: 0.0, auto_preamp: true, solo_band: None, ..p.clone() },
+        ResetScope::Eq => EqSettings { bands, preamp_db: pre.preamp_db, auto_preamp: pre.auto_preamp, solo_band: None, ..p.clone() },
         ResetScope::Effects => EqSettings { effects: Vec::new(), ..p.clone() },
-        ResetScope::All => EqSettings { bands, correction: p.correction.clone(), auto_preamp: true, ..presets::graphic_10_flat() },
+        ResetScope::All => EqSettings { bands, preamp_db: pre.preamp_db, auto_preamp: pre.auto_preamp, correction: p.correction.clone(), ..presets::graphic_10_flat() },
     };
-    let name = same_sound(&s, &p).then(|| state.active_preset.clone());
-    apply_settings_eq(state, s, name, true, Some(eq))
+    let eq_preset = if scope == ResetScope::Effects { state.eq_preset.clone() } else { None };
+    let fx_preset = if scope == ResetScope::Eq { state.fx_preset.clone() } else { None };
+    apply_settings_eq(state, s, eq_preset, fx_preset, true, Some(eq))
 }
 
 fn set_eq(state: &mut DaemonState, eq: EqModel) {
@@ -653,48 +680,38 @@ fn sanitize_eq(mut eq: EqModel) -> EqModel {
     for t in EqType::ALL {
         let slot = eq.slots.get_mut(t);
         *slot = presets::sanitize(EqSettings { bands: std::mem::take(slot), ..Default::default() }).bands;
+        let p = eq.preamps.get_mut(t);
+        p.preamp_db = if p.preamp_db.is_finite() { p.preamp_db.clamp(-30.0, 24.0) } else { 0.0 };
     }
     eq
 }
 
-/// The model a saved settings file comes back with: the saved slots, with the saved bands as
-/// the active slot (they win if the files disagree). Settings from before EQ types have only
-/// bands, which go to the slot they classify as.
+/// The model a saved settings file comes back with: the saved slots, with the saved bands and
+/// preamp as the active slot (they win if the files disagree). Settings from before EQ types
+/// have only bands, which go to the slot they classify as.
 fn restore_eq(settings: &EqSettings) -> EqModel {
-    let mut eq = presets::load_eq().map(sanitize_eq).unwrap_or_else(|| EqModel::from_bands(&settings.bands));
-    eq.adopt(&settings.bands);
+    let mut eq = presets::load_eq().map(sanitize_eq).unwrap_or_else(|| EqModel::from_settings(&settings.bands, settings.preamp_db, settings.auto_preamp));
+    eq.adopt_settings(&settings.bands, settings.preamp_db, settings.auto_preamp);
     eq
 }
 
-/// Loads `loaded` (a preset) over `current` for `scope`. Its bands go through the EQ model; a
-/// preset without bands keeps the current bands and type.
-fn load_into(current: &EqSettings, eq: &EqModel, loaded: EqSettings, scope: LoadScope) -> (EqSettings, EqModel) {
-    let mut eq = eq.clone();
-    let takes_bands = scope != LoadScope::FxOnly && eq.load_preset(&loaded.bands);
-    let mut s = merge_preset(current, loaded, scope);
-    if !takes_bands {
-        s.bands = current.bands.clone();
-        s.graphic_compensation = current.graphic_compensation;
-        s.solo_band = current.solo_band;
-    }
-    s.bands = eq.bands().clone();
-    (s, eq)
-}
-
-/// Applies a change of the EQ model alone: the bands become its active slot.
+/// Applies a change of the EQ model alone: the bands and preamp become its active slot.
 fn change_eq(state: &mut DaemonState, f: impl FnOnce(&mut EqModel)) -> Response {
     let mut eq = state.eq.clone();
+    let prev_type = eq.active;
     f(&mut eq);
     let p = &state.persisted;
     let solo_band = if eq.bands() == &p.bands { p.solo_band } else { None };
-    let s = EqSettings { bands: eq.bands().clone(), solo_band, ..p.clone() };
-    let name = same_sound(&s, p).then(|| state.active_preset.clone());
-    apply_settings_eq(state, s, name, true, Some(eq))
+    let pre = eq.preamp();
+    let s = EqSettings { bands: eq.bands().clone(), preamp_db: pre.preamp_db, auto_preamp: pre.auto_preamp, solo_band, ..p.clone() };
+    let eq_preset = (eq.active == prev_type && same_eq(&s, p)).then(|| state.eq_preset.clone()).flatten();
+    let fx_preset = state.fx_preset.clone();
+    apply_settings_eq(state, s, eq_preset, fx_preset, true, Some(eq))
 }
 
 fn full_status(state: &DaemonState) -> Status {
     let (graphic_compensated, graphic_gains) = graphic_info(state);
-    Status { graphic_compensated, graphic_gains, eq_slots: Some(state.eq.slots.clone()), ..state.status.clone() }
+    Status { graphic_compensated, graphic_gains, eq_slots: Some(state.eq.slots.clone()), eq_preamps: Some(state.eq.preamps.clone()), ..state.status.clone() }
 }
 
 fn stale_keys(state: &DaemonState, patch: &serde_json::Value, base_rev: u64) -> bool {
@@ -708,12 +725,16 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
     let sync = &state.sync;
     let live = serde_json::to_value(&state.settings).ok() != serde_json::to_value(&state.persisted).ok();
     let (graphic_compensated, graphic_gains) = graphic_info(state);
+    let eq_list = newer(sync.sections.presets).then(presets::list_eq);
+    let fx_list = newer(sync.sections.presets).then(presets::list_fx);
     StateEvent {
         event: "state".into(),
         rev: sync.rev,
         settings: state.persisted.clone(),
         live: live.then(|| state.settings.clone()),
-        active_preset: state.active_preset.clone(),
+        active_preset: state.eq_preset.clone().unwrap_or_default(),
+        eq_preset: state.eq_preset.clone(),
+        fx_preset: state.fx_preset.clone(),
         hold: sync.hold,
         compare: sync.compare,
         match_loudness: sync.match_loudness,
@@ -724,15 +745,20 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         device_bypass: state.status.device_bypass,
         device_off: state.prefs.off_outputs.iter().cloned().collect(),
         fallback_preset: state.prefs.fallback_preset.clone(),
+        fallback_fx_preset: state.prefs.fallback_fx_preset.clone(),
         graphic_compensated,
         graphic_gains,
         proto: PROTO_VERSION,
         eq_type: state.eq.active,
         eq_slots: state.eq.slots.clone(),
-        presets: newer(sync.sections.presets).then(presets::list),
+        eq_preamps: state.eq.preamps.clone(),
+        presets: eq_list.clone(),
+        eq_presets: eq_list,
+        fx_presets: fx_list,
         corrections: newer(sync.sections.corrections).then(|| state.corrections.clone()),
         library: newer(sync.sections.corrections).then(|| state.library.clone()),
         device_profiles: newer(sync.sections.device_profiles).then(|| state.device_profiles.clone()),
+        device_fx_profiles: newer(sync.sections.device_profiles).then(|| state.device_fx_profiles.clone()),
         app_volumes: newer(sync.sections.app_volumes).then(|| state.volumes.clone()),
     }
 }
@@ -785,17 +811,13 @@ fn resolve_output_name(uid: &str) -> String {
     list_output_devices().into_iter().find(|d| d.uid == uid).map(|d| d.name).unwrap_or_else(|| uid.to_string())
 }
 
-fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>) -> Response {
-    apply_settings_with(state, s, preset_name, true)
-}
-
-fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool) -> Response {
-    apply_settings_eq(state, s, preset_name, persist, None)
+fn apply_settings(state: &mut DaemonState, s: EqSettings, eq_preset: Option<String>, fx_preset: Option<String>) -> Response {
+    apply_settings_eq(state, s, eq_preset, fx_preset, true, None)
 }
 
 /// Applies settings, persisting them with `eq` as the EQ model (if given, its active slot
-/// replaces the bands). Without a model, changed bands are an edit of the active slot.
-fn apply_settings_eq(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool, eq: Option<EqModel>) -> Response {
+/// replaces the bands and preamp). Without a model, changed bands/preamp update the active slot.
+fn apply_settings_eq(state: &mut DaemonState, s: EqSettings, eq_preset: Option<String>, fx_preset: Option<String>, persist: bool, eq: Option<EqModel>) -> Response {
     let mut s = presets::sanitize(s);
     let eq = persist.then(|| match eq {
         Some(eq) => sanitize_eq(eq),
@@ -804,11 +826,17 @@ fn apply_settings_eq(state: &mut DaemonState, s: EqSettings, preset_name: Option
             if eq.bands() != &s.bands {
                 eq.edit(s.bands.clone());
             }
+            eq.edit_preamp(s.preamp_db, s.auto_preamp);
             eq
         }
     });
-    if let Some(eq) = eq.as_ref().filter(|eq| eq.bands() != &s.bands) {
-        s = presets::sanitize(EqSettings { bands: eq.bands().clone(), ..s });
+    if let Some(eq) = eq.as_ref() {
+        if eq.bands() != &s.bands {
+            s = presets::sanitize(EqSettings { bands: eq.bands().clone(), ..s });
+        }
+        let pre = eq.preamp();
+        s.preamp_db = pre.preamp_db;
+        s.auto_preamp = pre.auto_preamp;
     }
     let live = if persist { live_for(state, &s) } else { EqSettings { bypass: s.bypass || device_bypass(state), ..s.clone() } };
     if let Some(e) = state.engine.as_mut()
@@ -823,8 +851,7 @@ fn apply_settings_eq(state: &mut DaemonState, s: EqSettings, preset_name: Option
         state.current_dirty = true;
     }
     state.settings = live;
-    state.active_preset = preset_name.unwrap_or_else(|| "Custom".into());
-    state.status.active_preset = state.active_preset.clone();
+    set_preset_names(state, eq_preset, fx_preset);
     commit(state, b);
     Response { ok: true, settings: Some(s), ..Default::default() }
 }
@@ -834,7 +861,8 @@ fn flush_current(state: &mut DaemonState) {
         state.current_dirty = false;
         presets::save_current(&state.persisted);
         presets::save_eq(&state.eq);
-        presets::save_current_preset(&state.active_preset);
+        presets::save_current_preset(state.eq_preset.as_deref().unwrap_or(""));
+        presets::save_current_fx_preset(state.fx_preset.as_deref().unwrap_or(""));
     }
 }
 
@@ -851,17 +879,41 @@ fn current_output_uid(state: &DaemonState) -> Option<String> {
     state.engine.as_ref().map(|e| e.output_uid.clone()).or_else(|| default_output_uid().ok())
 }
 
-/// The bound preset of the output, else the fallback preset, else the current settings; the
-/// output's correction always comes along.
-fn settings_for_output(base: &EqSettings, eq: &EqModel, uid: &str, device_profiles: &BTreeMap<String, String>, fallback: Option<&str>, corrections: &BTreeMap<String, Correction>) -> (EqSettings, Option<String>, EqModel) {
-    let correction = corrections.get(uid).cloned();
-    if let Some(preset) = device_profiles.get(uid).map(String::as_str).or(fallback)
-        && let Ok(loaded) = presets::load(preset)
+/// The bound EQ and effect presets of the output, else the fallbacks, else the current settings;
+/// the output's correction always comes along.
+#[allow(clippy::too_many_arguments)]
+fn settings_for_output(
+    base: &EqSettings,
+    eq: &EqModel,
+    uid: &str,
+    device_profiles: &BTreeMap<String, String>,
+    device_fx_profiles: &BTreeMap<String, String>,
+    fallback_eq: Option<&str>,
+    fallback_fx: Option<&str>,
+    corrections: &BTreeMap<String, Correction>,
+) -> (EqSettings, Option<String>, Option<String>, EqModel) {
+    let mut s = EqSettings { correction: corrections.get(uid).cloned(), ..base.clone() };
+    let mut eq = eq.clone();
+    let mut eq_preset = None;
+    let mut fx_preset = None;
+    if let Some(name) = device_profiles.get(uid).map(String::as_str).or(fallback_eq)
+        && let Ok(loaded) = presets::load_eq_preset(name)
     {
-        let (s, eq) = load_into(base, eq, loaded, LoadScope::All);
-        return (EqSettings { correction, ..s }, Some(preset.to_string()), eq);
+        eq.load_eq_preset(loaded.eq_type, loaded.bands, loaded.preamp_db, loaded.auto_preamp);
+        let pre = eq.preamp();
+        s.bands = eq.bands().clone();
+        s.preamp_db = pre.preamp_db;
+        s.auto_preamp = pre.auto_preamp;
+        s.solo_band = None;
+        eq_preset = Some(name.to_string());
     }
-    (EqSettings { correction, ..base.clone() }, None, eq.clone())
+    if let Some(name) = device_fx_profiles.get(uid).map(String::as_str).or(fallback_fx)
+        && let Ok(loaded) = presets::load_fx_preset(name)
+    {
+        s.effects = loaded.effects;
+        fx_preset = Some(name.to_string());
+    }
+    (s, eq_preset, fx_preset, eq)
 }
 
 /// Loads the output's layers once per output change. Rebuilding on the same output (a wake,
@@ -872,9 +924,19 @@ fn switch_output_layers(state: &mut DaemonState, uid: &str) {
     }
     let was_off = device_bypass(state);
     state.settings_uid = Some(uid.to_string());
-    let (s, preset, eq) = settings_for_output(&state.persisted, &state.eq, uid, &state.device_profiles, state.prefs.fallback_preset.as_deref(), &state.corrections);
-    let name = preset.unwrap_or_else(|| state.active_preset.clone());
-    let _ = apply_settings_eq(state, s, Some(name), true, Some(eq));
+    let (s, eq_p, fx_p, eq) = settings_for_output(
+        &state.persisted,
+        &state.eq,
+        uid,
+        &state.device_profiles,
+        &state.device_fx_profiles,
+        state.prefs.fallback_preset.as_deref(),
+        state.prefs.fallback_fx_preset.as_deref(),
+        &state.corrections,
+    );
+    let eq_name = eq_p.or_else(|| state.eq_preset.clone());
+    let fx_name = fx_p.or_else(|| state.fx_preset.clone());
+    let _ = apply_settings_eq(state, s, eq_name, fx_name, true, Some(eq));
     note_device_bypass(state, was_off);
 }
 
@@ -890,8 +952,10 @@ fn device_options(state: &DaemonState) -> Response {
     Response {
         ok: true,
         device_profiles: Some(state.device_profiles.clone()),
+        device_fx_profiles: Some(state.device_fx_profiles.clone()),
         device_off: Some(state.prefs.off_outputs.iter().cloned().collect()),
         fallback_preset: state.prefs.fallback_preset.clone(),
+        fallback_fx_preset: state.prefs.fallback_fx_preset.clone(),
         ..Default::default()
     }
 }
@@ -932,15 +996,28 @@ fn set_device_off(state: &mut DaemonState, uid: String, off: bool) -> Response {
     }
 }
 
-fn set_fallback_preset(state: &mut DaemonState, preset: Option<String>) -> Response {
+fn set_fallback_preset(state: &mut DaemonState, preset: Option<String>, kind: PresetKind) -> Response {
     let preset = preset.filter(|p| !p.is_empty());
-    if let Some(p) = &preset
-        && let Err(e) = presets::load(p)
-    {
-        return Response::err(e);
+    if let Some(p) = &preset {
+        let check = match kind {
+            PresetKind::Eq => presets::load_eq_preset(p).map(|_| ()),
+            PresetKind::Fx => presets::load_fx_preset(p).map(|_| ()),
+        };
+        if let Err(e) = check {
+            return Response::err(e);
+        }
     }
-    if state.prefs.fallback_preset != preset {
-        if let Err(e) = store_prefs(state, DaemonPrefs { fallback_preset: preset, ..state.prefs.clone() }) {
+    let cur = match kind {
+        PresetKind::Eq => &state.prefs.fallback_preset,
+        PresetKind::Fx => &state.prefs.fallback_fx_preset,
+    };
+    if *cur != preset {
+        let mut prefs = state.prefs.clone();
+        match kind {
+            PresetKind::Eq => prefs.fallback_preset = preset,
+            PresetKind::Fx => prefs.fallback_fx_preset = preset,
+        }
+        if let Err(e) = store_prefs(state, prefs) {
             return Response::err(e);
         }
         bump(state, Section::DeviceProfiles);
@@ -1000,8 +1077,9 @@ fn store_correction(state: &mut DaemonState, uid: String, correction: Option<Cor
     presets::save_corrections(&state.corrections);
     bump(state, Section::Corrections);
     let s = EqSettings { correction, ..state.persisted.clone() };
-    let name = state.active_preset.clone();
-    let mut r = apply_settings(state, s, Some(name));
+    let eq_p = state.eq_preset.clone();
+    let fx_p = state.fx_preset.clone();
+    let mut r = apply_settings(state, s, eq_p, fx_p);
     r.corrections = Some(state.corrections.clone());
     r.library = Some(state.library.clone());
     r
@@ -1041,8 +1119,13 @@ fn run_loop() -> i32 {
         }
     });
 
+    let migration = presets::migrate_legacy_presets();
+    if migration.migrated > 0 {
+        println!("migrated {} legacy presets ({} EQ, {} FX)", migration.migrated, migration.eq_created, migration.fx_created);
+    }
     let volumes: BTreeMap<String, f64> = presets::load_apps();
     let device_profiles = presets::load_device_profiles();
+    let device_fx_profiles = presets::load_device_fx_profiles();
     let corrections = presets::load_corrections();
     let mut library = presets::load_library();
     for c in corrections.values() {
@@ -1052,33 +1135,58 @@ fn run_loop() -> i32 {
     let prefs = load_prefs(&prefs_file);
     let mut settings = presets::sanitize(presets::load_current());
     let mut eq = restore_eq(&settings);
-    let mut active_preset = std::fs::read_to_string(config_dir().join("current_preset")).map(|t| t.trim().to_string()).unwrap_or_default();
+    let mut eq_preset = std::fs::read_to_string(config_dir().join("current_preset")).ok().map(|t| t.trim().to_string()).filter(|s| !s.is_empty());
+    let mut fx_preset = std::fs::read_to_string(config_dir().join("current_fx_preset")).ok().map(|t| t.trim().to_string()).filter(|s| !s.is_empty());
     let settings_uid = default_output_uid().ok();
     if let Some(uid) = &settings_uid {
-        let (s, preset, e) = settings_for_output(&settings, &eq, uid, &device_profiles, prefs.fallback_preset.as_deref(), &corrections);
+        let (s, eq_p, fx_p, e) = settings_for_output(
+            &settings,
+            &eq,
+            uid,
+            &device_profiles,
+            &device_fx_profiles,
+            prefs.fallback_preset.as_deref(),
+            prefs.fallback_fx_preset.as_deref(),
+            &corrections,
+        );
         eq = sanitize_eq(e);
         settings = presets::sanitize(EqSettings { bands: eq.bands().clone(), ..s });
-        if let Some(p) = preset {
-            active_preset = p;
+        if eq_p.is_some() {
+            eq_preset = eq_p;
+        }
+        if fx_p.is_some() {
+            fx_preset = fx_p;
         }
     }
     let rev_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let mut state = DaemonState {
         settings: settings.clone(),
         persisted: settings.clone(),
-        active_preset,
+        eq_preset: eq_preset.clone(),
+        fx_preset: fx_preset.clone(),
         eq: eq.clone(),
         engine: None,
         output_name: String::new(),
         settings_uid,
         volumes,
         device_profiles,
+        device_fx_profiles,
         corrections,
         library,
         active_layout: Vec::new(),
         active_bypass: Vec::new(),
         calls: CallTracker::default(),
-        status: Status { rev: rev_seed, calls_bypass: prefs.calls_bypass, engine: EngineHealth { state: EngineState::Starting, message: None }, proto: PROTO_VERSION, eq_type: eq.active, ..Default::default() },
+        status: Status {
+            rev: rev_seed,
+            active_preset: eq_preset.clone().unwrap_or_default(),
+            eq_preset,
+            fx_preset,
+            calls_bypass: prefs.calls_bypass,
+            engine: EngineHealth { state: EngineState::Starting, message: None },
+            proto: PROTO_VERSION,
+            eq_type: eq.active,
+            ..Default::default()
+        },
         prefs,
         prefs_path: Some(prefs_file),
         engine_error: None,
@@ -1263,7 +1371,9 @@ fn run_loop() -> i32 {
                 state.status.limiter_gr_db = gr_db as f64;
                 state.status.output_uid = e.output_uid.clone();
                 state.status.output_name = state.output_name.clone();
-                state.status.active_preset = state.active_preset.clone();
+                state.status.active_preset = state.eq_preset.clone().unwrap_or_default();
+                state.status.eq_preset = state.eq_preset.clone();
+                state.status.fx_preset = state.fx_preset.clone();
                 state.status.sample_rate = e.sample_rate;
                 state.status.callbacks = snap.callbacks;
                 state.status.unsupported = snap.unsupported;
@@ -1284,7 +1394,9 @@ fn run_loop() -> i32 {
             } else {
                 state.status.output_uid.clear();
                 state.status.output_name.clear();
-                state.status.active_preset = state.active_preset.clone();
+                state.status.active_preset = state.eq_preset.clone().unwrap_or_default();
+                state.status.eq_preset = state.eq_preset.clone();
+                state.status.fx_preset = state.fx_preset.clone();
                 state.status.sample_rate = 0.0;
                 state.status.in_rms = 0.0;
                 state.status.out_rms = 0.0;
@@ -1486,19 +1598,6 @@ fn wake_build(state: &mut DaemonState) -> Option<Build> {
     Some(start_engine(Some(uid), state.settings.clone(), layouts(state, &list_audio_processes())))
 }
 
-fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> EqSettings {
-    match scope {
-        LoadScope::All => EqSettings {
-            balance: current.balance,
-            limiter_ceiling_db: current.limiter_ceiling_db,
-            correction: current.correction.clone(),
-            ..loaded
-        },
-        LoadScope::EqOnly => EqSettings { bands: loaded.bands, preamp_db: loaded.preamp_db, auto_preamp: loaded.auto_preamp, graphic_compensation: loaded.graphic_compensation, solo_band: None, ..current.clone() },
-        LoadScope::FxOnly => EqSettings { effects: loaded.effects, ..current.clone() },
-    }
-}
-
 fn merge_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
     let serde_json::Value::Object(patch) = patch else {
         *target = patch;
@@ -1535,9 +1634,15 @@ fn patch_settings(current: &EqSettings, patch: serde_json::Value) -> Result<EqSe
     Ok(s)
 }
 
-/// The model a `set` carrying `eq_type` and/or `eq_slots` restores (an undo step or A/B
-/// snapshot): `eq_slots` merges over the current slots, `eq_type` picks the active one as is.
-fn restore_snapshot(current: &EqModel, eq_type: Option<serde_json::Value>, eq_slots: Option<serde_json::Value>) -> Result<EqModel, String> {
+/// The model a `set` carrying `eq_type`, `eq_slots` and/or `eq_preamps` restores (an undo step
+/// or A/B snapshot): `eq_slots`/`eq_preamps` merge over the current ones, `eq_type` picks the
+/// active one as is.
+fn restore_snapshot(
+    current: &EqModel,
+    eq_type: Option<serde_json::Value>,
+    eq_slots: Option<serde_json::Value>,
+    eq_preamps: Option<serde_json::Value>,
+) -> Result<EqModel, String> {
     let mut eq = current.clone();
     if let Some(v) = eq_slots {
         if !v.is_object() {
@@ -1546,6 +1651,14 @@ fn restore_snapshot(current: &EqModel, eq_type: Option<serde_json::Value>, eq_sl
         let mut slots = serde_json::to_value(&eq.slots).map_err(|e| e.to_string())?;
         merge_patch(&mut slots, v);
         eq.slots = serde_json::from_value(slots).map_err(|e| format!("bad eq_slots: {e}"))?;
+    }
+    if let Some(v) = eq_preamps {
+        if !v.is_object() {
+            return Err("eq_preamps must be a JSON object".into());
+        }
+        let mut preamps = serde_json::to_value(&eq.preamps).map_err(|e| e.to_string())?;
+        merge_patch(&mut preamps, v);
+        eq.preamps = serde_json::from_value(preamps).map_err(|e| format!("bad eq_preamps: {e}"))?;
     }
     if let Some(v) = eq_type {
         eq.active = serde_json::from_value(v).map_err(|e| format!("bad eq_type: {e}"))?;
@@ -1559,6 +1672,14 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
     r
 }
 
+fn parse_opt_preset_name(v: serde_json::Value) -> Result<Option<String>, String> {
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) => Ok((!s.is_empty()).then_some(s)),
+        _ => Err("preset name must be a string or null".into()),
+    }
+}
+
 fn handle_request(req: Request, state: &mut DaemonState) -> Response {
     match req {
         Request::Get => Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() },
@@ -1569,25 +1690,33 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
                 return Response { code: Some("stale".into()), ..Response::err(format!("stale: the settings changed since rev {base} (now rev {})", state.sync.rev)) };
             }
             let mut patch = patch;
-            let (eq_type, eq_slots) = match patch.as_object_mut() {
-                Some(o) => (o.remove("eq_type"), o.remove("eq_slots")),
-                None => (None, None),
+            let (eq_type, eq_slots, eq_preamps, req_eq_preset, req_fx_preset) = match patch.as_object_mut() {
+                Some(o) => (o.remove("eq_type"), o.remove("eq_slots"), o.remove("eq_preamps"), o.remove("eq_preset"), o.remove("fx_preset")),
+                None => (None, None, None, None, None),
             };
             let has_bands = patch.get("bands").is_some();
+            let has_preamp = patch.get("preamp_db").is_some() || patch.get("auto_preamp").is_some();
             let base = if transient { &state.settings } else { &state.persisted };
             let mut s = match patch_settings(base, patch) {
                 Ok(s) => s,
                 Err(e) => return Response::err(e),
             };
-            let eq = if transient || (eq_type.is_none() && eq_slots.is_none()) {
+            let eq = if transient || (eq_type.is_none() && eq_slots.is_none() && eq_preamps.is_none()) {
                 None
             } else {
-                match restore_snapshot(&state.eq, eq_type, eq_slots) {
+                match restore_snapshot(&state.eq, eq_type, eq_slots, eq_preamps) {
                     Ok(mut eq) => {
                         if has_bands {
                             *eq.slots.get_mut(eq.active) = s.bands.clone();
                         } else if eq.bands() != &s.bands {
                             s.solo_band = None;
+                        }
+                        if has_preamp {
+                            eq.edit_preamp(s.preamp_db, s.auto_preamp);
+                        } else {
+                            let pre = eq.preamp();
+                            s.preamp_db = pre.preamp_db;
+                            s.auto_preamp = pre.auto_preamp;
                         }
                         s.bands = eq.bands().clone();
                         Some(eq)
@@ -1595,8 +1724,23 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
                     Err(e) => return Response::err(e),
                 }
             };
-            let name = same_sound(&s, &state.settings).then(|| state.active_preset.clone());
-            apply_settings_eq(state, s, name, !transient, eq)
+            let next_eq_preset = match req_eq_preset {
+                Some(v) => match parse_opt_preset_name(v) {
+                    Ok(p) => p,
+                    Err(e) => return Response::err(e),
+                },
+                None if transient => state.eq_preset.clone(),
+                None => (eq.as_ref().is_none_or(|e| e.active == state.eq.active) && same_eq(&s, &state.persisted)).then(|| state.eq_preset.clone()).flatten(),
+            };
+            let next_fx_preset = match req_fx_preset {
+                Some(v) => match parse_opt_preset_name(v) {
+                    Ok(p) => p,
+                    Err(e) => return Response::err(e),
+                },
+                None if transient => state.fx_preset.clone(),
+                None => same_fx(&s, &state.persisted).then(|| state.fx_preset.clone()).flatten(),
+            };
+            apply_settings_eq(state, s, next_eq_preset, next_fx_preset, !transient, eq)
         }
         Request::SetEqType { eq_type } => change_eq(state, |eq| eq.switch(eq_type)),
         Request::CopyToParametric => change_eq(state, EqModel::copy_to_parametric),
@@ -1663,25 +1807,70 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             presets::save_apps(&state.volumes);
             Response::ok()
         }
-        Request::ListPresets => Response { ok: true, presets: Some(presets::list()), ..Default::default() },
-        Request::LoadPreset { name, scope } => match presets::load(&name) {
-            Ok(loaded) => {
-                let (merged, eq) = load_into(&state.persisted, &state.eq, loaded, scope);
-                apply_settings_eq(state, merged, Some(name), true, Some(eq))
-            }
-            Err(e) => Response::err(e),
+        Request::ListPresets => {
+            let eq = presets::list_eq();
+            let fx = presets::list_fx();
+            Response { ok: true, presets: Some(eq.clone()), eq_presets: Some(eq), fx_presets: Some(fx), ..Default::default() }
+        }
+        Request::LoadPreset { name, kind } => match kind {
+            PresetKind::Eq => match presets::load_eq_preset(&name) {
+                Ok(p) => {
+                    let mut eq = state.eq.clone();
+                    eq.load_eq_preset(p.eq_type, p.bands, p.preamp_db, p.auto_preamp);
+                    let pre = eq.preamp();
+                    let s = EqSettings {
+                        bands: eq.bands().clone(),
+                        preamp_db: pre.preamp_db,
+                        auto_preamp: pre.auto_preamp,
+                        solo_band: None,
+                        ..state.persisted.clone()
+                    };
+                    apply_settings_eq(state, s, Some(name), state.fx_preset.clone(), true, Some(eq))
+                }
+                Err(e) => Response::err(e),
+            },
+            PresetKind::Fx => match presets::load_fx_preset(&name) {
+                Ok(p) => {
+                    let s = EqSettings { effects: p.effects, ..state.persisted.clone() };
+                    apply_settings_eq(state, s, state.eq_preset.clone(), Some(name), true, None)
+                }
+                Err(e) => Response::err(e),
+            },
         },
-        Request::SavePreset { name } => match presets::save(&name, &state.persisted) {
-            Ok(()) => {
-                state.active_preset = name;
-                state.status.active_preset = state.active_preset.clone();
-                presets::save_current_preset(&state.active_preset);
-                bump(state, Section::Presets);
-                Response::ok()
+        Request::SavePreset { name, kind } => {
+            let r = match kind {
+                PresetKind::Eq => presets::save_eq_preset(
+                    &name,
+                    &presets::EqPreset {
+                        eq_type: state.eq.active,
+                        bands: state.persisted.bands.clone(),
+                        preamp_db: state.persisted.preamp_db,
+                        auto_preamp: state.persisted.auto_preamp,
+                    },
+                ),
+                PresetKind::Fx => presets::save_fx_preset(&name, &presets::FxPreset { effects: state.persisted.effects.clone() }),
+            };
+            match r {
+                Ok(()) => {
+                    let b = before(state);
+                    match kind {
+                        PresetKind::Eq => {
+                            set_preset_names(state, Some(name), state.fx_preset.clone());
+                            presets::save_current_preset(state.eq_preset.as_deref().unwrap_or(""));
+                        }
+                        PresetKind::Fx => {
+                            set_preset_names(state, state.eq_preset.clone(), Some(name));
+                            presets::save_current_fx_preset(state.fx_preset.as_deref().unwrap_or(""));
+                        }
+                    }
+                    commit(state, b);
+                    bump(state, Section::Presets);
+                    Response::ok()
+                }
+                Err(e) => Response::err(e),
             }
-            Err(e) => Response::err(e),
-        },
-        Request::DeletePreset { name } => match presets::delete(&name) {
+        }
+        Request::DeletePreset { name, kind } => match presets::delete(kind, &name) {
             Ok(()) => {
                 bump(state, Section::Presets);
                 Response::ok()
@@ -1690,22 +1879,33 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         },
         Request::ListDeviceProfiles => device_options(state),
         Request::SetDeviceOff { uid, off } => set_device_off(state, uid, off),
-        Request::SetFallbackPreset { preset } => set_fallback_preset(state, preset),
-        Request::SetDeviceProfile { uid, preset } => {
-            let prev = state.device_profiles.clone();
+        Request::SetFallbackPreset { preset, kind } => set_fallback_preset(state, preset, kind),
+        Request::SetDeviceProfile { uid, preset, kind } => {
+            let (prev_eq, prev_fx) = (state.device_profiles.clone(), state.device_fx_profiles.clone());
+            let target = match kind {
+                PresetKind::Eq => &mut state.device_profiles,
+                PresetKind::Fx => &mut state.device_fx_profiles,
+            };
             match preset {
                 Some(p) if !p.is_empty() => {
-                    if let Err(e) = presets::load(&p) {
+                    let check = match kind {
+                        PresetKind::Eq => presets::load_eq_preset(&p).map(|_| ()),
+                        PresetKind::Fx => presets::load_fx_preset(&p).map(|_| ()),
+                    };
+                    if let Err(e) = check {
                         return Response::err(e);
                     }
-                    state.device_profiles.insert(uid, p);
+                    target.insert(uid, p);
                 }
                 _ => {
-                    state.device_profiles.remove(&uid);
+                    target.remove(&uid);
                 }
             }
-            presets::save_device_profiles(&state.device_profiles);
-            if prev != state.device_profiles {
+            match kind {
+                PresetKind::Eq => presets::save_device_profiles(&state.device_profiles),
+                PresetKind::Fx => presets::save_device_fx_profiles(&state.device_fx_profiles),
+            }
+            if prev_eq != state.device_profiles || prev_fx != state.device_fx_profiles {
                 bump(state, Section::DeviceProfiles);
             }
             device_options(state)
@@ -1724,9 +1924,10 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         Request::ImportPreset { name, text, overwrite } => match presets::import_apo(&name, &text, overwrite) {
             Ok((_, warnings)) => {
                 bump(state, Section::Presets);
-                Response { ok: true, warnings, presets: Some(presets::list()), ..Default::default() }
+                let eq = presets::list_eq();
+                Response { ok: true, warnings, presets: Some(eq.clone()), eq_presets: Some(eq), ..Default::default() }
             }
-            Err(e) if !overwrite && presets::exists(&name) => Response { code: Some("exists".into()), ..Response::err(e) },
+            Err(e) if !overwrite && presets::exists_eq(&name) => Response { code: Some("exists".into()), ..Response::err(e) },
             Err(e) => Response::err(e),
         },
         Request::ForgetCorrection { name } => {
@@ -1866,61 +2067,64 @@ mod tests {
     }
 
     #[test]
-    fn loading_a_preset_never_touches_the_correction() {
-        let current = EqSettings { correction: Some(corr("HD 650")), balance: 0.2, ..Default::default() };
-        let loaded = presets::load("Bass boost").unwrap();
-        for scope in [LoadScope::All, LoadScope::EqOnly, LoadScope::FxOnly] {
-            let m = merge_preset(&current, loaded.clone(), scope);
-            assert_eq!(m.correction, current.correction, "{scope:?}");
-            assert_eq!(m.balance, 0.2);
-        }
-        assert_eq!(merge_preset(&current, loaded.clone(), LoadScope::All).bands, loaded.bands);
-    }
-
-    #[test]
-    fn graphic_compensation_travels_with_the_bands() {
-        let current = presets::graphic_10_flat();
-        let loaded = presets::load("Bass boost").unwrap();
-        assert!(!merge_preset(&current, loaded.clone(), LoadScope::All).graphic_compensation);
-        assert!(!merge_preset(&current, loaded.clone(), LoadScope::EqOnly).graphic_compensation);
-        assert!(merge_preset(&current, loaded, LoadScope::FxOnly).graphic_compensation);
+    fn loading_a_preset_never_touches_the_correction_or_compensation() {
+        let _sb = Sandbox::new("preset-corr");
+        let mut state = state_with(EqSettings { correction: Some(corr("HD 650")), balance: 0.2, graphic_compensation: true, ..Default::default() });
+        let bass = presets::load_eq_preset("Bass boost").unwrap();
+        assert!(handle(Request::LoadPreset { name: "Bass boost".into(), kind: PresetKind::Eq }, &mut state).ok);
+        assert_eq!(state.persisted.correction.as_ref().unwrap().name, "HD 650");
+        assert_eq!(state.persisted.balance, 0.2);
+        assert!(state.persisted.graphic_compensation, "graphic compensation is a setting, never overwritten by presets");
+        assert_eq!(state.persisted.bands, bass.bands);
+        assert!(handle(Request::LoadPreset { name: "Headphones - crossfeed".into(), kind: PresetKind::Fx }, &mut state).ok);
+        assert_eq!(state.persisted.correction.as_ref().unwrap().name, "HD 650");
+        assert_eq!(state.persisted.balance, 0.2);
+        assert_eq!(state.persisted.bands, bass.bands);
+        assert_eq!(state.persisted.effects.len(), 1);
     }
 
     #[test]
     fn output_switch_picks_that_devices_correction_and_keeps_sound() {
-        let base = EqSettings { bands: presets::load("Vocal").unwrap().bands, correction: Some(corr("old")), ..Default::default() };
+        let _sb = Sandbox::new("out-corr");
+        let base = EqSettings { bands: presets::load_eq_preset("Vocal").unwrap().bands, correction: Some(corr("old")), ..Default::default() };
         let mut corrections = BTreeMap::new();
         corrections.insert("hp".to_string(), corr("HD 650"));
         let none = BTreeMap::new();
-        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &none, None, &corrections);
+        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &none, &none, None, None, &corrections);
         assert_eq!(s.correction.unwrap().name, "HD 650");
         assert_eq!(s.bands, base.bands);
-        assert!(preset.is_none());
-        let (s, _, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "speakers", &none, None, &corrections);
+        assert!(eq_p.is_none() && fx_p.is_none());
+        let (s, _, _, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "speakers", &none, &none, None, None, &corrections);
         assert!(s.correction.is_none());
-        let mut profiles = BTreeMap::new();
-        profiles.insert("hp".to_string(), "Bass boost".to_string());
-        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, None, &corrections);
-        assert_eq!(preset.as_deref(), Some("Bass boost"));
+        let profiles = BTreeMap::from([("hp".to_string(), "Bass boost".to_string())]);
+        let fx_profiles = BTreeMap::from([("hp".to_string(), "Headphones - crossfeed".to_string())]);
+        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, &fx_profiles, None, None, &corrections);
+        assert_eq!(eq_p.as_deref(), Some("Bass boost"));
+        assert_eq!(fx_p.as_deref(), Some("Headphones - crossfeed"));
+        assert_eq!(s.effects.len(), 1);
         assert_eq!(s.correction.unwrap().name, "HD 650");
     }
 
     #[test]
     fn fallback_preset_covers_only_outputs_without_a_binding() {
         let _sb = Sandbox::new("fallback");
-        let base = EqSettings { bands: presets::load("Vocal").unwrap().bands, balance: 0.2, ..Default::default() };
+        let base = EqSettings { bands: presets::load_eq_preset("Vocal").unwrap().bands, balance: 0.2, ..Default::default() };
         let corrections = BTreeMap::from([("hp".to_string(), corr("HD 650"))]);
         let profiles = BTreeMap::from([("hp".to_string(), "Bass boost".to_string())]);
-        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, Some("Flat"), &corrections);
-        assert_eq!(preset.as_deref(), Some("Bass boost"), "a binding wins over the fallback");
+        let fx_profiles = BTreeMap::from([("hp".to_string(), "Headphones - crossfeed".to_string())]);
+        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, &fx_profiles, Some("Flat"), Some("Night - quiet loud parts"), &corrections);
+        assert_eq!(eq_p.as_deref(), Some("Bass boost"), "a binding wins over the fallback");
+        assert_eq!(fx_p.as_deref(), Some("Headphones - crossfeed"));
         assert_eq!(s.correction.unwrap().name, "HD 650");
-        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, Some("Flat"), &corrections);
-        assert_eq!(preset.as_deref(), Some("Flat"));
-        assert_eq!(s.bands, presets::load("Flat").unwrap().bands);
+        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, &fx_profiles, Some("Flat"), Some("Night - quiet loud parts"), &corrections);
+        assert_eq!(eq_p.as_deref(), Some("Flat"));
+        assert_eq!(fx_p.as_deref(), Some("Night - quiet loud parts"));
+        assert_eq!(s.bands, presets::load_eq_preset("Flat").unwrap().bands);
+        assert_eq!(s.effects.len(), 1);
         assert_eq!(s.balance, 0.2, "balance stays with the listener");
         assert!(s.correction.is_none());
-        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, Some("no such preset"), &corrections);
-        assert!(preset.is_none(), "a missing fallback keeps the current sound");
+        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, &fx_profiles, Some("no such preset"), Some("no such fx"), &corrections);
+        assert!(eq_p.is_none() && fx_p.is_none(), "a missing fallback keeps the current sound");
         assert_eq!(s.bands, base.bands);
     }
 
@@ -1932,7 +2136,7 @@ mod tests {
     }
 
     fn current() -> EqSettings {
-        EqSettings { bands: presets::load("Vocal").unwrap().bands, correction: Some(corr("HD 650")), preamp_db: -2.0, balance: 0.3, limiter_ceiling_db: -1.0, solo_band: Some(1), ..Default::default() }
+        EqSettings { bands: presets::load_eq_preset("Vocal").unwrap().bands, correction: Some(corr("HD 650")), preamp_db: -2.0, balance: 0.3, limiter_ceiling_db: -1.0, solo_band: Some(1), ..Default::default() }
     }
 
     #[test]
@@ -1952,7 +2156,7 @@ mod tests {
     #[test]
     fn full_object_set_behaves_like_a_replace() {
         let cur = current();
-        let mut sent = EqSettings { bands: presets::load("Bass boost").unwrap().bands, preamp_db: 1.5, bypass: true, correction: Some(corr("other")), ..Default::default() };
+        let mut sent = EqSettings { bands: presets::load_eq_preset("Bass boost").unwrap().bands, preamp_db: 1.5, bypass: true, correction: Some(corr("other")), ..Default::default() };
         let line = serde_json::to_string(&Request::set(&sent)).unwrap();
         assert!(!line.contains("transient"));
         let (patch, _) = wire_set(&line);
@@ -1978,17 +2182,20 @@ mod tests {
     }
 
     fn state_with(settings: EqSettings) -> DaemonState {
+        let eq = EqModel::from_settings(&settings.bands, settings.preamp_db, settings.auto_preamp);
         DaemonState {
-            eq: EqModel::from_bands(&settings.bands),
-            status: Status { calls_bypass: true, proto: PROTO_VERSION, eq_type: EqModel::from_bands(&settings.bands).active, ..Default::default() },
+            status: Status { calls_bypass: true, proto: PROTO_VERSION, eq_type: eq.active, ..Default::default() },
+            eq,
             settings: settings.clone(),
             persisted: settings,
-            active_preset: "Custom".into(),
+            eq_preset: None,
+            fx_preset: None,
             engine: None,
             output_name: String::new(),
             settings_uid: Some("hp-uid".into()),
             volumes: BTreeMap::new(),
             device_profiles: BTreeMap::new(),
+            device_fx_profiles: BTreeMap::new(),
             corrections: BTreeMap::new(),
             library: BTreeMap::new(),
             active_layout: Vec::new(),
@@ -2010,6 +2217,7 @@ mod tests {
 
     #[test]
     fn transient_sets_play_but_never_reach_the_persisted_copy() {
+        let _sb = Sandbox::new("transient");
         let mut state = state_with(current());
         set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-4}}"#);
         assert!(state.current_dirty);
@@ -2022,7 +2230,7 @@ mod tests {
         let got = handle(Request::Get, &mut state).settings.unwrap();
         assert!(!got.bypass, "get returns the persisted settings so other clients never adopt a transient state");
 
-        let r = handle(Request::LoadPreset { name: "Bass boost".into(), scope: LoadScope::FxOnly }, &mut state);
+        let r = handle(Request::LoadPreset { name: "Bass boost".into(), kind: PresetKind::Eq }, &mut state);
         assert!(r.ok);
         assert!(!state.persisted.bypass, "other edits build on the persisted settings, not the transient ones");
         assert!(!state.settings.bypass);
@@ -2124,7 +2332,7 @@ mod tests {
         let mut state = state_with(current());
         let base = state.sync.rev;
         let s = EqSettings { correction: Some(corr("HD 800")), ..state.persisted.clone() };
-        assert!(apply_settings(&mut state, s, None).ok);
+        assert!(apply_settings(&mut state, s, None, None).ok);
         assert!(state.sync.rev > base);
         let full = serde_json::json!({"cmd":"set","settings":json(&current()),"base_rev":base});
         assert!(call(&mut state, full).ok, "set never changes the correction, so it cannot conflict with one");
@@ -2414,9 +2622,9 @@ mod tests {
         assert_eq!(old, DaemonPrefs { calls_bypass: false, ..Default::default() });
         let unknown: DaemonPrefs = serde_json::from_str(r#"{"calls_bypass":true,"from_the_future":1}"#).unwrap();
         assert!(unknown.off_outputs.is_empty());
-        let p = DaemonPrefs { calls_bypass: true, off_outputs: BTreeSet::from(["hdmi".to_string()]), fallback_preset: Some("Flat".into()) };
+        let p = DaemonPrefs { calls_bypass: true, off_outputs: BTreeSet::from(["hdmi".to_string()]), fallback_preset: Some("Flat".into()), fallback_fx_preset: Some("Night - quiet loud parts".into()) };
         let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(v, serde_json::json!({"calls_bypass": true, "off_outputs": ["hdmi"], "fallback_preset": "Flat"}));
+        assert_eq!(v, serde_json::json!({"calls_bypass": true, "off_outputs": ["hdmi"], "fallback_preset": "Flat", "fallback_fx_preset": "Night - quiet loud parts"}));
         assert_eq!(serde_json::from_value::<DaemonPrefs>(v).unwrap(), p);
     }
 
@@ -2502,11 +2710,16 @@ mod tests {
         assert_eq!(r.fallback_preset.as_deref(), Some("Flat"));
         assert!(state.sync.sections.device_profiles > rev);
         assert_eq!(state_event(&state, None).fallback_preset.as_deref(), Some("Flat"));
-        assert_eq!(state.active_preset, "Custom", "setting a fallback does not load it");
+        assert!(state.eq_preset.is_none(), "setting a fallback does not load it");
+
+        let r = call(&mut state, serde_json::json!({"cmd":"set_fallback_preset","preset":"Headphones - crossfeed","kind":"fx"}));
+        assert_eq!(r.fallback_fx_preset.as_deref(), Some("Headphones - crossfeed"));
 
         switch_output_layers(&mut state, "tv");
-        assert_eq!(state.active_preset, "Flat");
-        assert_eq!(state.persisted.bands, presets::load("Flat").unwrap().bands);
+        assert_eq!(state.eq_preset.as_deref(), Some("Flat"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Headphones - crossfeed"));
+        assert_eq!(state.persisted.bands, presets::load_eq_preset("Flat").unwrap().bands);
+        assert_eq!(state.persisted.effects.len(), 1);
         set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-3}}"#);
         switch_output_layers(&mut state, "tv");
         assert_eq!(state.persisted.preamp_db, -3.0, "rebuilding on the same output keeps edits");
@@ -2514,7 +2727,7 @@ mod tests {
         let r = call(&mut state, serde_json::json!({"cmd":"set_fallback_preset","preset":null}));
         assert!(r.ok && r.fallback_preset.is_none() && state.prefs.fallback_preset.is_none());
         let r = call(&mut state, serde_json::json!({"cmd":"list_device_profiles"}));
-        assert!(r.device_profiles.is_some() && r.device_off.is_some() && r.fallback_preset.is_none());
+        assert!(r.device_profiles.is_some() && r.device_fx_profiles.is_some() && r.device_off.is_some() && r.fallback_preset.is_none());
     }
 
     struct Sandbox(std::path::PathBuf);
@@ -2614,8 +2827,8 @@ mod tests {
         assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
         assert!(r.presets.unwrap().contains(&"Room".to_string()));
         assert!(state.sync.sections.presets > rev, "the presets list is pushed to subscribers");
-        assert!(sb.0.join("presets/Room.json").exists());
-        let saved = presets::load("Room").unwrap();
+        assert!(sb.0.join("presets/eq/Room.json").exists());
+        let saved = presets::load_eq_preset("Room").unwrap();
         assert_eq!((saved.preamp_db, saved.bands.len()), (-2.0, 1));
         assert!(state.persisted.bands.is_empty(), "importing does not load the preset");
 
@@ -2624,14 +2837,14 @@ mod tests {
             assert!(!r.ok, "{name}");
             assert_eq!(r.code.as_deref(), Some("exists"), "{name}");
         }
-        assert_eq!(presets::load("Room").unwrap().preamp_db, -2.0);
+        assert_eq!(presets::load_eq_preset("Room").unwrap().preamp_db, -2.0);
         let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"Room","text":"Preamp: -5 dB\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1","overwrite":true}));
         assert!(r.ok, "{:?}", r.error);
-        assert_eq!(presets::load("Room").unwrap().preamp_db, -5.0);
+        assert_eq!(presets::load_eq_preset("Room").unwrap().preamp_db, -5.0);
 
         let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"Junk","text":"hello"}));
         assert!(!r.ok && r.code.is_none());
-        assert!(!sb.0.join("presets/Junk.json").exists());
+        assert!(!sb.0.join("presets/eq/Junk.json").exists());
         let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"a/b","text":text}));
         assert!(!r.ok);
     }
@@ -2718,33 +2931,119 @@ mod tests {
     }
 
     #[test]
-    fn presets_load_into_their_type_but_parametric_keeps_them() {
-        let mut state = state_with(EqSettings { bands: default_bands(EqType::Simple), ..Default::default() });
-        let bass = presets::load("Bass boost").unwrap().bands;
-        assert!(handle(Request::LoadPreset { name: "Bass boost".into(), scope: LoadScope::All }, &mut state).ok);
-        assert_eq!((state.eq.active, &state.persisted.bands), (EqType::Graphic10, &bass));
+    fn eq_presets_always_switch_to_their_type_and_never_touch_effects() {
+        let _sb = Sandbox::new("eq-presets");
+        let mut state = state_with(EqSettings {
+            bands: default_bands(EqType::Simple),
+            effects: vec![eqx_dsp::EffectSpec::default_for("Compressor").unwrap()],
+            graphic_compensation: true,
+            ..Default::default()
+        });
+        state.fx_preset = Some("Night - quiet loud parts".into());
+        let bass = presets::load_eq_preset("Bass boost").unwrap();
+        assert!(handle(Request::LoadPreset { name: "Bass boost".into(), kind: PresetKind::Eq }, &mut state).ok);
+        assert_eq!((state.eq.active, &state.persisted.bands), (EqType::Graphic10, &bass.bands));
+        assert_eq!(state.persisted.preamp_db, bass.preamp_db);
         assert_eq!(state.eq.slots.simple, default_bands(EqType::Simple));
+        assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+        assert_eq!(state.persisted.effects.len(), 1);
+        assert!(state.persisted.graphic_compensation);
 
         switch(&mut state, "parametric");
         eq_set(&mut state, &[peq(90.0)]);
-        assert!(handle(Request::LoadPreset { name: "Vocal".into(), scope: LoadScope::EqOnly }, &mut state).ok);
-        assert_eq!(state.eq.active, EqType::Parametric);
-        assert_eq!(state.persisted.bands, presets::load("Vocal").unwrap().bands);
-        assert_eq!(state.eq.slots.graphic10, bass);
-        assert_eq!(state.active_preset, "Vocal");
+        assert!(handle(Request::LoadPreset { name: "Vocal".into(), kind: PresetKind::Eq }, &mut state).ok);
+        assert_eq!(state.eq.active, EqType::Graphic10, "loading a Graphic preset from Parametric switches to Graphic");
+        assert_eq!(state.persisted.bands, presets::load_eq_preset("Vocal").unwrap().bands);
+        assert_eq!(state.eq.slots.parametric, vec![peq(90.0)]);
+        assert_eq!(state.eq_preset.as_deref(), Some("Vocal"));
     }
 
     #[test]
-    fn an_effects_only_preset_keeps_the_type_and_bands() {
-        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic31, 1.5), graphic_compensation: true, ..Default::default() });
-        let before = state.eq.clone();
-        for scope in [LoadScope::All, LoadScope::EqOnly] {
-            assert!(handle(Request::LoadPreset { name: "Headphones - crossfeed".into(), scope }, &mut state).ok);
-            assert_eq!(state.eq, before);
-            assert_eq!(state.persisted.bands, gains(EqType::Graphic31, 1.5));
-            assert!(state.persisted.graphic_compensation);
-        }
+    fn fx_presets_replace_effects_and_never_touch_eq() {
+        let _sb = Sandbox::new("fx-presets");
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic31, 1.5), preamp_db: -3.0, graphic_compensation: true, ..Default::default() });
+        state.eq_preset = Some("CustomEQ".into());
+        let before_eq = state.eq.clone();
+        assert!(handle(Request::LoadPreset { name: "Headphones - crossfeed".into(), kind: PresetKind::Fx }, &mut state).ok);
+        assert_eq!(state.eq, before_eq);
+        assert_eq!(state.persisted.bands, gains(EqType::Graphic31, 1.5));
+        assert_eq!(state.persisted.preamp_db, -3.0);
+        assert!(state.persisted.graphic_compensation);
         assert_eq!(state.persisted.effects.len(), 1);
+        assert_eq!(state.eq_preset.as_deref(), Some("CustomEQ"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Headphones - crossfeed"));
+    }
+
+    #[test]
+    fn save_list_delete_and_undo_two_preset_kinds() {
+        let _sb = Sandbox::new("save-undo");
+        let mut state = state_with(EqSettings {
+            bands: gains(EqType::Simple, 2.0),
+            preamp_db: -1.5,
+            effects: vec![eqx_dsp::EffectSpec::default_for("Widener").unwrap()],
+            ..Default::default()
+        });
+        assert!(handle(Request::SavePreset { name: "My Tone".into(), kind: PresetKind::Eq }, &mut state).ok);
+        assert!(handle(Request::SavePreset { name: "My Wide".into(), kind: PresetKind::Fx }, &mut state).ok);
+        let listed = handle(Request::ListPresets, &mut state);
+        assert!(listed.eq_presets.as_ref().unwrap().contains(&"My Tone".to_string()));
+        assert!(!listed.eq_presets.as_ref().unwrap().contains(&"My Wide".to_string()));
+        assert!(listed.fx_presets.as_ref().unwrap().contains(&"My Wide".to_string()));
+        assert!(!listed.fx_presets.as_ref().unwrap().contains(&"My Tone".to_string()));
+
+        // Capture full undo snapshot before loading an EQ preset and an FX preset
+        let snap_settings = state.persisted.clone();
+        let snap_eq = state.eq.clone();
+        let snap_eq_preset = state.eq_preset.clone();
+        let snap_fx_preset = state.fx_preset.clone();
+
+        assert!(handle(Request::LoadPreset { name: "Bass boost".into(), kind: PresetKind::Eq }, &mut state).ok);
+        assert_eq!(state.eq.active, EqType::Graphic10);
+        assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
+        assert_eq!(state.fx_preset.as_deref(), Some("My Wide"));
+
+        // One-step undo restores type, slots, preamps, effects, eq_preset, fx_preset
+        let undo = serde_json::json!({
+            "cmd": "set",
+            "settings": {
+                "bands": snap_settings.bands,
+                "preamp_db": snap_settings.preamp_db,
+                "auto_preamp": snap_settings.auto_preamp,
+                "effects": snap_settings.effects,
+                "eq_type": snap_eq.active,
+                "eq_slots": snap_eq.slots,
+                "eq_preamps": snap_eq.preamps,
+                "eq_preset": snap_eq_preset,
+                "fx_preset": snap_fx_preset,
+            }
+        });
+        assert!(call(&mut state, undo).ok);
+        assert_eq!(state.eq, snap_eq);
+        assert_eq!(state.persisted.bands, snap_settings.bands);
+        assert_eq!(state.persisted.preamp_db, -1.5);
+        assert_eq!(state.persisted.effects, snap_settings.effects);
+        assert_eq!(state.eq_preset.as_deref(), Some("My Tone"));
+        assert_eq!(state.fx_preset.as_deref(), Some("My Wide"));
+
+        assert!(handle(Request::DeletePreset { name: "My Tone".into(), kind: PresetKind::Eq }, &mut state).ok);
+        assert!(handle(Request::DeletePreset { name: "My Wide".into(), kind: PresetKind::Fx }, &mut state).ok);
+        let listed = handle(Request::ListPresets, &mut state);
+        assert!(!listed.eq_presets.unwrap().contains(&"My Tone".to_string()));
+        assert!(!listed.fx_presets.unwrap().contains(&"My Wide".to_string()));
+    }
+
+    #[test]
+    fn per_type_preamp_persists_across_switches_and_copy() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 2.0), preamp_db: -2.5, auto_preamp: false, ..Default::default() });
+        switch(&mut state, "simple");
+        assert!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":-1.0,"auto_preamp":true}})).ok);
+        switch(&mut state, "graphic10");
+        assert_eq!((state.persisted.preamp_db, state.persisted.auto_preamp), (-2.5, false));
+        assert!(call(&mut state, serde_json::json!({"cmd":"copy_to_parametric"})).ok);
+        assert_eq!((state.eq.active, state.persisted.preamp_db, state.persisted.auto_preamp), (EqType::Parametric, -2.5, false));
+        switch(&mut state, "simple");
+        assert_eq!((state.persisted.preamp_db, state.persisted.auto_preamp), (-1.0, true));
     }
 
     #[test]
@@ -2797,8 +3096,10 @@ mod tests {
     }
 
     #[test]
-    fn compare_slots_carry_the_type_and_slots() {
-        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 2.0), ..Default::default() });
+    fn compare_slots_carry_the_type_slots_preamps_effects_and_presets() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 2.0), preamp_db: -2.0, ..Default::default() });
+        state.eq_preset = Some("Bass boost".into());
+        state.fx_preset = Some("Night".into());
         call(&mut state, serde_json::json!({"cmd":"compare","slot":"a"}));
         switch(&mut state, "simple");
         eq_set(&mut state, &gains(EqType::Simple, 4.0));
@@ -2806,10 +3107,14 @@ mod tests {
         call(&mut state, serde_json::json!({"cmd":"compare","slot":"b"}));
         assert_eq!(state.eq.active, EqType::Graphic10);
         assert_eq!(state.persisted.bands, gains(EqType::Graphic10, 2.0));
+        assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Night"));
         assert_eq!(state.eq.slots.simple, default_bands(EqType::Simple));
         call(&mut state, serde_json::json!({"cmd":"compare","slot":"a"}));
         assert_eq!(state.eq, a);
         assert_eq!(state.persisted.bands, gains(EqType::Simple, 4.0));
+        assert!(state.eq_preset.is_none());
+        assert_eq!(state.fx_preset.as_deref(), Some("Night"));
         assert_eq!(state.status.eq_type, EqType::Simple);
     }
 

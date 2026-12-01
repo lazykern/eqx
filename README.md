@@ -24,7 +24,8 @@
 
 ## What it does
 
-- EQ for everything your Mac plays: simple presets with Bass, Mids and Treble, a 10-band graphic EQ (new graphic sounds solve the filter gains so the response meets each slider; `--graphic-compensation` switches it, built-in presets and older files keep it off), or a parametric EQ with up to 64 bands and 9 filter types
+- EQ for everything your Mac plays: Simple (Bass, Mids and Treble), Graphic (10, 15 or 31 bands with gain compensation on by default so the response meets each slider; `--graphic-compensation` switches it), or Parametric (up to 64 bands and 9 filter types), with per-type preamp
+- Two separate preset kinds: EQ presets (EQ type, bands, preamp) and Effect presets (effects chain), never mixed; both can be bound per output or set as fallbacks
 - Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt` or Equalizer APO config, kept separate from your sound presets, with strength, bass shelf, tilt and keep-bass adjustments
 - Import and export [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) `config.txt` files (the format AutoEq, Peace and MacEQ share) as presets or corrections; unsupported lines are reported, not dropped silently
 - Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, exciter and tube saturation (both 4x oversampled), speaker boost
@@ -71,7 +72,7 @@ cd ..
 
 **Editor window** (Open eqx… in the menu):
 
-- Sound: three EQ types, each keeping its own bands so switching is instant and lossless; only the selected one plays. Simple (presets plus Bass, Mids and Treble sliders), Graphic (10, 15 or 31 faders) and Parametric (any bands, fully editable). Editing a Simple or Graphic sound beyond what it can show moves it to Parametric; a preset loads into its own type, except that Parametric keeps playing and takes it
+- Sound: three EQ types, each keeping its own bands and preamp so switching is instant and lossless; only the selected one plays. Simple (Bass, Mids and Treble sliders), Graphic (10, 15 or 31 faders) and Parametric (any bands, fully editable). Editing a Simple or Graphic sound beyond what it can show moves it to Parametric; an EQ preset loads into its own type without touching effects
 - Effects
 - Headphones & Outputs
 - App Volume
@@ -87,13 +88,13 @@ cd ..
 eqx on | off | toggle | status | watch
 eqx hold        on | off
 eqx compare     a | b | off | store a|b
-eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name>
+eqx preset      list [--kind eq|fx] | load <name> [--kind eq|fx] | save <name> [--kind eq|fx] | rm <name> [--kind eq|fx]
                 | export [name] [--format parametric|apo] | import <file> [--name <preset>] [-f]
 eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--graphic-compensation on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]... [--transient]
                 | patch '<json>' | reset [--scope eq|effects|all] | response <hz>...
                 | type [simple|graphic10|graphic15|graphic31|parametric] [--copy-to-parametric]
 eqx fx          list | on <effect> | off <effect>
-eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | off|on [--output <name>] | fallback <preset>|none | profiles
+eqx output      list | use <name> | bind <preset> [--kind eq|fx] [--output <name>] | unbind [--kind eq|fx] [--output <name>] | off|on [--output <name>] | fallback <preset>|none [--kind eq|fx] | profiles
 eqx correction  list | show [--output <name>] | use <saved> | off | forget <saved>
                 | adjust [--strength %] [--bass DB] [--tilt DB] [--keep-bass on|off] [--reset]
                 | search <model> | apply <model> [n] | save <model> [n] [--as <preset>]
@@ -145,7 +146,7 @@ The daemon captures system audio with Core Audio process taps and a private aggr
 | `crates/eqx-ui` | SwiftUI menu bar app and editor window |
 | `bundle.sh` | Builds and signs `eqx.app` |
 
-State lives in `~/.config/eqx`: `current.json`, `current_preset`, `presets/`, `corrections.json`, `correction_library.json`, `device_profiles.json`, `apps.json`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback preset), `ui.toml` (theme and accent), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
+State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset`, `current_fx_preset`, `presets/eq/`, `presets/fx/` (legacy presets are backed up in `presets/legacy-backup/`), `corrections.json`, `correction_library.json`, `device_profiles.json`, `device_fx_profiles.json`, `apps.json`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback presets), `ui.toml` (theme and accent), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
 
 ## Development
 

@@ -5,7 +5,7 @@ use eqx_dsp::{BandParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, 
 use ratatui::layout::Rect;
 
 use crate::presets;
-use crate::proto::{AutoEqHit, EqSlots, EqType, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::proto::{AutoEqHit, EqSlots, EqType, OutputItem, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::keymap::{self, Action, Bind, Cmd, Ctx, Key, Lookup, key_of, lookup, show_seq};
 use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, Edit, EditKind, EqViewMode, Modal, Snap, TYPES, Tab, x_to_freq};
 use crate::tui::theme::save_theme;
@@ -540,7 +540,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         Action::Preset => {
             if arg.is_empty() {
                 refresh_presets(app, client);
-                app.modal = Some(Modal::QuickPreset { filter: String::new(), sel: 0, scope: default_scope(app) });
+                app.modal = Some(Modal::QuickPreset { filter: String::new(), sel: 0, kind: default_kind() });
             } else {
                 let list = preset_list(app);
                 let low = arg.to_ascii_lowercase();
@@ -551,7 +551,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                     .or_else(|| list.iter().find(|p| p.to_ascii_lowercase().contains(&low)))
                     .cloned()
                     .unwrap_or_else(|| arg.to_string());
-                load_preset(app, client, chosen, default_scope(app));
+                load_preset(app, client, chosen, default_kind());
             }
         }
         Action::Save => {
@@ -567,7 +567,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             if len > 0 {
                 app.preset_sel = if action == Action::NextPreset { (app.preset_sel + 1) % len } else { (app.preset_sel + len - 1) % len };
                 let name = app.preset_names[app.preset_sel].clone();
-                load_preset(app, client, name, default_scope(app));
+                load_preset(app, client, name, default_kind());
             }
         }
         Action::Output => {
@@ -799,7 +799,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         Action::Apply => match app.tab {
             Tab::Presets => {
                 if let Some(name) = app.preset_names.get(app.preset_sel).cloned() {
-                    load_preset(app, client, name, default_scope(app));
+                    load_preset(app, client, name, default_kind());
                 }
             }
             Tab::Outputs => {
@@ -811,7 +811,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         },
         Action::LoadEq | Action::LoadFx => {
             if let Some(name) = app.preset_names.get(app.preset_sel).cloned() {
-                load_preset(app, client, name, if action == Action::LoadEq { LoadScope::EqOnly } else { LoadScope::FxOnly });
+                load_preset(app, client, name, if action == Action::LoadEq { PresetKind::Eq } else { PresetKind::Fx });
             }
         }
         Action::LockFx => {
@@ -902,7 +902,7 @@ fn fallback(app: &mut App, client: &mut impl Api, arg: &str) {
         let low = arg.to_ascii_lowercase();
         Some(app.preset_names.iter().find(|p| p.to_ascii_lowercase() == low).or_else(|| app.preset_names.iter().find(|p| p.to_ascii_lowercase().starts_with(&low))).cloned().unwrap_or_else(|| arg.to_string()))
     };
-    if let Some(r) = report(app, client.call(&Request::SetFallbackPreset { preset: preset.clone() })) {
+    if let Some(r) = report(app, client.call(&Request::SetFallbackPreset { preset: preset.clone(), kind: PresetKind::Eq })) {
         adopt_device_options(app, r);
         app.message = match preset {
             Some(p) => format!("outputs without a bound preset load {p}"),
@@ -1039,7 +1039,7 @@ fn delete(app: &mut App, client: &mut impl Api) {
         }
         Tab::Presets => {
             if let Some(name) = app.preset_names.get(app.preset_sel).cloned()
-                && report(app, client.call(&Request::DeletePreset { name: name.clone() })).is_some()
+                && report(app, client.call(&Request::DeletePreset { name: name.clone(), kind: PresetKind::Eq })).is_some()
             {
                 app.message = format!("deleted preset {name}");
                 refresh_tab_data(app, client);
@@ -1089,12 +1089,12 @@ fn paste(app: &mut App, client: &mut impl Api) {
     }
 }
 
-fn default_scope(app: &App) -> LoadScope {
-    if app.lock_fx { LoadScope::EqOnly } else { LoadScope::All }
+fn default_kind() -> PresetKind {
+    PresetKind::Eq
 }
 
 fn preset_list(app: &App) -> Vec<String> {
-    if app.preset_names.is_empty() { presets::list() } else { app.preset_names.clone() }
+    if app.preset_names.is_empty() { presets::list_eq() } else { app.preset_names.clone() }
 }
 
 fn refresh_presets(app: &mut App, client: &mut impl Api) {
@@ -1102,27 +1102,26 @@ fn refresh_presets(app: &mut App, client: &mut impl Api) {
         return;
     }
     if let Ok(r) = client.call(&Request::ListPresets)
-        && let Some(list) = r.presets
+        && let Some(list) = r.eq_presets.or(r.presets)
     {
         app.preset_names = list;
         app.preset_sel = app.preset_sel.min(app.preset_names.len().saturating_sub(1));
     }
 }
 
-fn load_preset(app: &mut App, client: &mut impl Api, name: String, scope: LoadScope) {
-    if let Some(r) = report(app, client.call(&Request::LoadPreset { name: name.clone(), scope })) {
+fn load_preset(app: &mut App, client: &mut impl Api, name: String, kind: PresetKind) {
+    if let Some(r) = report(app, client.call(&Request::LoadPreset { name: name.clone(), kind })) {
         app.undo.push(app.snap());
         adopt_resp(app, &r);
-        app.message = match scope {
-            LoadScope::All => format!("loaded {name}"),
-            LoadScope::EqOnly => format!("loaded {name} (EQ only)"),
-            LoadScope::FxOnly => format!("loaded {name} (FX only)"),
+        app.message = match kind {
+            PresetKind::Eq => format!("loaded {name} (EQ)"),
+            PresetKind::Fx => format!("loaded {name} (FX)"),
         };
     }
 }
 
 fn save_preset(app: &mut App, client: &mut impl Api, name: &str) {
-    if report(app, client.call(&Request::SavePreset { name: name.to_string() })).is_some() {
+    if report(app, client.call(&Request::SavePreset { name: name.to_string(), kind: PresetKind::Eq })).is_some() {
         app.message = format!("saved preset {name}");
         refresh_presets(app, client);
     }
@@ -1311,13 +1310,12 @@ pub fn picker(app: &App) -> Option<Picker> {
     };
     let (title, prompt, filter, items, sel) = match app.modal.as_ref()? {
         Modal::AddEffect { sel, filter } => (" Add effect ".to_string(), "Filter", filter, named(EffectSpec::KINDS.iter().map(|s| s.to_string()).collect(), filter), *sel),
-        Modal::QuickPreset { filter, sel, scope } => {
-            let s = match scope {
-                LoadScope::All => "EQ + FX",
-                LoadScope::EqOnly => "EQ only",
-                LoadScope::FxOnly => "FX only",
+        Modal::QuickPreset { filter, sel, kind } => {
+            let s = match kind {
+                PresetKind::Eq => "EQ",
+                PresetKind::Fx => "FX",
             };
-            (format!(" Load preset · {s} · Tab changes "), "Filter", filter, named(preset_list(app), filter), *sel)
+            (format!(" Load {s} preset · Tab switches "), "Filter", filter, named(preset_list(app), filter), *sel)
         }
         Modal::QuickOutput { items, sel, filter } => (
             " Output ".to_string(),
@@ -1404,13 +1402,12 @@ fn complete(app: &mut App, client: &mut impl Api, modal: Modal) {
             app.cmd_sel = None;
             app.modal = Some(Modal::Command(buf));
         }
-        Modal::QuickPreset { filter, sel, scope } => {
-            let scope = match scope {
-                LoadScope::All => LoadScope::EqOnly,
-                LoadScope::EqOnly => LoadScope::FxOnly,
-                LoadScope::FxOnly => LoadScope::All,
+        Modal::QuickPreset { filter, sel, kind } => {
+            let kind = match kind {
+                PresetKind::Eq => PresetKind::Fx,
+                PresetKind::Fx => PresetKind::Eq,
             };
-            app.modal = Some(Modal::QuickPreset { filter, sel, scope });
+            app.modal = Some(Modal::QuickPreset { filter, sel, kind });
         }
         Modal::Edit(edit) if app.tab == Tab::Eq && BAND_FIELDS.contains(&edit.kind) => {
             if !edit.buf.trim().is_empty() {
@@ -1498,7 +1495,7 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
                         push(client, app);
                     }
                 }
-                Modal::QuickPreset { scope, .. } => load_preset(app, client, value, scope),
+                Modal::QuickPreset { kind, .. } => load_preset(app, client, value, kind),
                 Modal::QuickOutput { items, .. } => {
                     if let Some(o) = items.iter().find(|o| o.uid == value) {
                         use_output(app, client, o);
@@ -1506,7 +1503,7 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
                 }
                 Modal::BindDevice { uid, name, .. } => {
                     let preset = (!value.is_empty()).then_some(value);
-                    if let Some(r) = report(app, client.call(&Request::SetDeviceProfile { uid, preset: preset.clone() })) {
+                    if let Some(r) = report(app, client.call(&Request::SetDeviceProfile { uid, preset: preset.clone(), kind: PresetKind::Eq })) {
                         app.device_profiles = r.device_profiles.unwrap_or_default();
                         app.message = match preset {
                             Some(p) => format!("{name} loads {p}"),

@@ -26,6 +26,7 @@ pub fn parse_parametric(text: &str) -> Result<(f64, Vec<BandParams>), String> {
     Ok((cfg.preamp_db, cfg.bands))
 }
 
+#[cfg(test)]
 pub fn to_settings(preamp: f64, bands: Vec<BandParams>, base: &EqSettings) -> EqSettings {
     EqSettings { bands, preamp_db: preamp, auto_preamp: false, ..base.clone() }
 }

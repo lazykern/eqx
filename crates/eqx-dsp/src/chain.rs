@@ -128,6 +128,10 @@ impl Correction {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EqSettings {
@@ -146,13 +150,13 @@ pub struct EqSettings {
     pub solo_band: Option<usize>,
     /// Solve a standard graphic band set for filter gains that make the response pass through
     /// each slider value. Stored gains stay the slider targets; `for_engine` resolves them.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub graphic_compensation: bool,
 }
 
 impl Default for EqSettings {
     fn default() -> Self {
-        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, effects: Vec::new(), solo_band: None, graphic_compensation: false }
+        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, effects: Vec::new(), solo_band: None, graphic_compensation: true }
     }
 }
 

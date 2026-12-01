@@ -1037,10 +1037,13 @@ fn graphic_10(gains: [f64; 10]) -> EqSettings {
 }
 
 #[test]
-fn graphic_compensation_is_off_for_old_files_and_round_trips() {
-    let old: EqSettings = serde_json::from_str(r#"{"bands":[],"preamp_db":0.0,"balance":0.0,"limiter_ceiling_db":-0.3,"bypass":false,"effects":[]}"#).unwrap();
-    assert!(!old.graphic_compensation);
-    assert!(!EqSettings::default().graphic_compensation);
+fn graphic_compensation_defaults_on_and_round_trips() {
+    let omitted: EqSettings = serde_json::from_str(r#"{"bands":[],"preamp_db":0.0,"balance":0.0,"limiter_ceiling_db":-0.3,"bypass":false,"effects":[]}"#).unwrap();
+    assert!(omitted.graphic_compensation);
+    assert!(EqSettings::default().graphic_compensation);
+    let off = EqSettings { graphic_compensation: false, ..graphic_10([0.0; 10]) };
+    let back_off: EqSettings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+    assert!(!back_off.graphic_compensation);
     let on = graphic_10([0.0; 10]);
     let back: EqSettings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
     assert!(back.graphic_compensation);

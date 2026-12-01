@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 
 use eqx_dsp::Correction;
 
-use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, EqSlots, EqType, LoadScope, OutputItem, Request, Response, Slot, Status};
+use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, EqSlots, EqType, OutputItem, PresetKind, Request, Response, Slot, Status};
 use crate::tui::keymap::Key;
 use crate::tui::theme::{Theme, ThemeKind};
 
@@ -123,7 +123,7 @@ pub enum Modal {
     Command(String),
     Edit(Edit),
     AddEffect { sel: usize, filter: String },
-    QuickPreset { filter: String, sel: usize, scope: LoadScope },
+    QuickPreset { filter: String, sel: usize, kind: PresetKind },
     QuickOutput { items: Vec<OutputItem>, sel: usize, filter: String },
     BindDevice { uid: String, name: String, sel: usize, filter: String },
     Library { sel: usize, filter: String },

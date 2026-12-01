@@ -5,7 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, FilterType, BASS_RANGE, STRENGTH_RANGE, TILT_RANGE};
 use serde_json::{Map, Value, json};
 
-use crate::proto::{AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status, socket_path};
+use crate::proto::{AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, OutputItem, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status, socket_path};
 use crate::{apo, autoeq, presets};
 
 #[derive(Parser, Debug)]
@@ -101,39 +101,61 @@ pub enum Cmd {
     Apptest,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresetKindArg {
+    Eq,
+    Fx,
+}
+
+impl From<PresetKindArg> for PresetKind {
+    fn from(k: PresetKindArg) -> PresetKind {
+        match k {
+            PresetKindArg::Eq => PresetKind::Eq,
+            PresetKindArg::Fx => PresetKind::Fx,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum PresetCmd {
     /// List presets (* = active)
-    List,
+    List {
+        /// Show only EQ or only effect presets
+        #[arg(long, value_enum)]
+        kind: Option<PresetKindArg>,
+    },
     /// Load a preset (name or unique part of it)
     Load {
         #[arg(required = true)]
         name: Vec<String>,
-        /// Load only the EQ (bands, preamp)
-        #[arg(long, conflicts_with = "fx")]
-        eq: bool,
-        /// Load only the effects
-        #[arg(long)]
-        fx: bool,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
-    /// Save the current sound as a preset
+    /// Save the current EQ or effects as a preset
     Save {
         #[arg(required = true)]
         name: Vec<String>,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
     /// Delete a user preset
     #[command(alias = "delete")]
     Rm {
         #[arg(required = true)]
         name: Vec<String>,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
-    /// Print the current sound (or a saved preset) as ParametricEQ.txt or an Equalizer APO config
+    /// Print the current sound (or a saved EQ preset) as ParametricEQ.txt or an Equalizer APO config
     Export {
         name: Vec<String>,
         #[arg(long, value_enum, default_value_t = ExportFormat::Parametric)]
         format: ExportFormat,
     },
-    /// Save an Equalizer APO config or ParametricEQ.txt as a sound preset
+    /// Save an Equalizer APO config or ParametricEQ.txt as an EQ preset
     Import {
         file: PathBuf,
         /// Preset name (default: file name)
@@ -334,11 +356,17 @@ pub enum OutputCmd {
         preset: Vec<String>,
         #[arg(long)]
         output: Option<String>,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
     /// Remove the preset binding of an output (default: current output)
     Unbind {
         #[arg(long)]
         output: Option<String>,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
     /// List output to preset bindings, outputs eqx is off for and the fallback preset
     Profiles,
@@ -356,6 +384,9 @@ pub enum OutputCmd {
     Fallback {
         #[arg(required = true)]
         preset: Vec<String>,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
 }
 
@@ -919,7 +950,8 @@ fn status(ctx: &mut Ctx) -> Res {
     let s = ctx.settings()?;
     println!("eqx         {}", eqx_label(s.bypass, st.device_bypass));
     println!("engine      {}", engine_label(&st.engine));
-    println!("preset      {}", or_dash(&st.active_preset));
+    println!("eq preset   {}", or_dash(st.eq_preset.as_deref().unwrap_or(&st.active_preset)));
+    println!("fx preset   {}", or_dash(st.fx_preset.as_deref().unwrap_or("")));
     println!("eq          {}", eq_type_label(&st, &s));
     if st.output_uid.is_empty() {
         println!("output      none (engine not running)");
@@ -978,42 +1010,74 @@ fn calls(ctx: &mut Ctx, action: CallsAction) -> Res {
     Ok(())
 }
 
+fn presets_of_kind(r: &Response, kind: PresetKind) -> Vec<String> {
+    match kind {
+        PresetKind::Eq => r.eq_presets.clone().or_else(|| r.presets.clone()).unwrap_or_default(),
+        PresetKind::Fx => r.fx_presets.clone().unwrap_or_default(),
+    }
+}
+
+fn kind_label(kind: PresetKind) -> &'static str {
+    match kind {
+        PresetKind::Eq => "eq",
+        PresetKind::Fx => "fx",
+    }
+}
+
 fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
     match c {
-        PresetCmd::List => {
+        PresetCmd::List { kind } => {
             let r = ctx.call(&Request::ListPresets)?;
             if ctx.json {
                 print_json(&r);
                 return Ok(());
             }
-            let active = ctx.call(&Request::Status).ok().and_then(|r| r.status).map(|s| s.active_preset).unwrap_or_default();
-            for p in r.presets.unwrap_or_default() {
-                println!("{} {p}", if p == active { "*" } else { " " });
+            let st = ctx.call(&Request::Status).ok().and_then(|r| r.status).unwrap_or_default();
+            let eq_active = st.eq_preset.as_deref().unwrap_or(&st.active_preset);
+            let fx_active = st.fx_preset.as_deref().unwrap_or("");
+            if kind != Some(PresetKindArg::Fx) {
+                if kind.is_none() {
+                    println!("eq:");
+                }
+                for p in presets_of_kind(&r, PresetKind::Eq) {
+                    println!("{} {p}", if p == eq_active { "*" } else { " " });
+                }
+            }
+            if kind != Some(PresetKindArg::Eq) {
+                if kind.is_none() {
+                    println!("fx:");
+                }
+                for p in presets_of_kind(&r, PresetKind::Fx) {
+                    println!("{} {p}", if p == fx_active { "*" } else { " " });
+                }
             }
             Ok(())
         }
-        PresetCmd::Load { name, eq, fx } => {
-            let names = ctx.call(&Request::ListPresets)?.presets.unwrap_or_default();
+        PresetCmd::Load { name, kind } => {
+            let k: PresetKind = kind.into();
+            let r = ctx.call(&Request::ListPresets)?;
+            let names = presets_of_kind(&r, k);
             let name = local(find_one(&names, &name.join(" "), "preset", |n| vec![n.clone()], Clone::clone))?.clone();
-            let scope = if eq { LoadScope::EqOnly } else if fx { LoadScope::FxOnly } else { LoadScope::All };
-            let r = ctx.call(&Request::LoadPreset { name: name.clone(), scope })?;
-            ctx.show(&r, |_| println!("loaded {name}{}", if eq { " (EQ only)" } else if fx { " (effects only)" } else { "" }));
+            let r = ctx.call(&Request::LoadPreset { name: name.clone(), kind: k })?;
+            ctx.show(&r, |_| println!("loaded {name} ({})", kind_label(k)));
             Ok(())
         }
-        PresetCmd::Save { name } => {
+        PresetCmd::Save { name, kind } => {
+            let k: PresetKind = kind.into();
             let name = name.join(" ");
-            let r = ctx.call(&Request::SavePreset { name: name.clone() })?;
-            ctx.show(&r, |_| println!("saved {name}"));
+            let r = ctx.call(&Request::SavePreset { name: name.clone(), kind: k })?;
+            ctx.show(&r, |_| println!("saved {name} ({})", kind_label(k)));
             Ok(())
         }
-        PresetCmd::Rm { name } => {
+        PresetCmd::Rm { name, kind } => {
+            let k: PresetKind = kind.into();
             let name = name.join(" ");
-            let r = ctx.call(&Request::DeletePreset { name: name.clone() })?;
-            ctx.show(&r, |_| println!("deleted {name}"));
+            let r = ctx.call(&Request::DeletePreset { name: name.clone(), kind: k })?;
+            ctx.show(&r, |_| println!("deleted {name} ({})", kind_label(k)));
             Ok(())
         }
         PresetCmd::Export { name, format } => {
-            let s = if name.is_empty() { ctx.settings()? } else { local(presets::load(&name.join(" ")))? };
+            let s = if name.is_empty() { ctx.settings()? } else { local(presets::load_eq_preset(&name.join(" ")))?.to_settings() };
             match format {
                 ExportFormat::Parametric => print!("{}", autoeq::export_parametric(&s)),
                 ExportFormat::Apo => print!("{}", apo::export_settings(&s)),
@@ -1191,7 +1255,8 @@ fn describe_event(ev: &StateEvent) -> String {
     let s = &ev.settings;
     let mut parts = vec![
         format!("rev {}", ev.rev),
-        format!("preset {}", or_dash(&ev.active_preset)),
+        format!("eq_preset {}", or_dash(ev.eq_preset.as_deref().unwrap_or(&ev.active_preset))),
+        format!("fx_preset {}", or_dash(ev.fx_preset.as_deref().unwrap_or(""))),
         format!("eq {}", if s.bypass { "off" } else { "on" }),
         format!("preamp {}{}", fmt_db(s.preamp_db), if s.auto_preamp { " (auto)" } else { "" }),
         format!("{} {} bands", if ev.proto > 0 { ev.eq_type.label() } else { "eq" }, s.bands.len()),
@@ -1299,20 +1364,23 @@ fn output(ctx: &mut Ctx, c: OutputCmd) -> Res {
             ctx.show(&r, |_| println!("output: {}", o.name));
             Ok(())
         }
-        OutputCmd::Bind { preset, output } => {
+        OutputCmd::Bind { preset, output, kind } => {
+            let k: PresetKind = kind.into();
             let uid = ctx.resolve_output(output.as_deref())?;
-            let names = ctx.call(&Request::ListPresets)?.presets.unwrap_or_default();
+            let r = ctx.call(&Request::ListPresets)?;
+            let names = presets_of_kind(&r, k);
             let preset = local(find_one(&names, &preset.join(" "), "preset", |n| vec![n.clone()], Clone::clone))?.clone();
-            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: Some(preset.clone()) })?;
+            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: Some(preset.clone()), kind: k })?;
             let name = ctx.output_name(&uid);
-            ctx.show(&r, |_| println!("{name} loads {preset}"));
+            ctx.show(&r, |_| println!("{name} loads {preset} ({})", kind_label(k)));
             Ok(())
         }
-        OutputCmd::Unbind { output } => {
+        OutputCmd::Unbind { output, kind } => {
+            let k: PresetKind = kind.into();
             let uid = ctx.resolve_output(output.as_deref())?;
-            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: None })?;
+            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: None, kind: k })?;
             let name = ctx.output_name(&uid);
-            ctx.show(&r, |_| println!("{name} no longer loads a preset"));
+            ctx.show(&r, |_| println!("{name} no longer loads an {} preset", kind_label(k)));
             Ok(())
         }
         OutputCmd::Profiles => {
@@ -1324,32 +1392,39 @@ fn output(ctx: &mut Ctx, c: OutputCmd) -> Res {
             let outs = ctx.outputs().unwrap_or_default();
             let name_of = |uid: &str| outs.iter().find(|o| o.uid == uid).map(|o| o.name.clone()).unwrap_or_else(|| uid.to_string());
             let profiles = r.device_profiles.unwrap_or_default();
-            if profiles.is_empty() {
+            let fx_profiles = r.device_fx_profiles.unwrap_or_default();
+            if profiles.is_empty() && fx_profiles.is_empty() {
                 println!("no output has a preset bound");
             }
             for (uid, p) in &profiles {
-                println!("{}: {p}", name_of(uid));
+                println!("{} (eq): {p}", name_of(uid));
+            }
+            for (uid, p) in &fx_profiles {
+                println!("{} (fx): {p}", name_of(uid));
             }
             for uid in r.device_off.unwrap_or_default() {
                 println!("{}: eqx off", name_of(&uid));
             }
-            println!("fallback: {}", r.fallback_preset.as_deref().unwrap_or("none"));
+            println!("fallback eq: {}", r.fallback_preset.as_deref().unwrap_or("none"));
+            println!("fallback fx: {}", r.fallback_fx_preset.as_deref().unwrap_or("none"));
             Ok(())
         }
         OutputCmd::Off { output } => output_off(ctx, output, true),
         OutputCmd::On { output } => output_off(ctx, output, false),
-        OutputCmd::Fallback { preset } => {
+        OutputCmd::Fallback { preset, kind } => {
+            let k: PresetKind = kind.into();
             let words = preset.join(" ");
             let preset = if words.eq_ignore_ascii_case("none") {
                 None
             } else {
-                let names = ctx.call(&Request::ListPresets)?.presets.unwrap_or_default();
+                let r = ctx.call(&Request::ListPresets)?;
+                let names = presets_of_kind(&r, k);
                 Some(local(find_one(&names, &words, "preset", |n| vec![n.clone()], Clone::clone))?.clone())
             };
-            let r = ctx.call(&Request::SetFallbackPreset { preset: preset.clone() })?;
+            let r = ctx.call(&Request::SetFallbackPreset { preset: preset.clone(), kind: k })?;
             ctx.show(&r, |_| match &preset {
-                Some(p) => println!("outputs without a bound preset load {p}"),
-                None => println!("no fallback preset"),
+                Some(p) => println!("outputs without a bound {} preset load {p}", kind_label(k)),
+                None => println!("no fallback {} preset", kind_label(k)),
             });
             Ok(())
         }
@@ -1475,7 +1550,8 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             let (pre, bands) = local(autoeq::fetch_entry(entry))?;
             let name = preset.unwrap_or_else(|| entry.name.clone());
             let count = bands.len();
-            local(presets::save(&name, &autoeq::to_settings(pre, bands, &EqSettings::default())))?;
+            let eq_type = crate::eqmodel::classify(&bands).unwrap_or(EqType::Parametric);
+            local(presets::save_eq_preset(&name, &presets::EqPreset { eq_type, bands, preamp_db: pre, auto_preamp: false }))?;
             println!("saved preset {name:?} from {} (by {}): {count} filters, preamp {}", entry.name, entry.source, fmt_db(pre));
             Ok(())
         }
@@ -1586,9 +1662,10 @@ mod tests {
             c => panic!("{c:?}"),
         }
         match cmd(&["output", "fallback", "Bass", "boost"]) {
-            Cmd::Output(OutputCmd::Fallback { preset }) => assert_eq!(preset.join(" "), "Bass boost"),
+            Cmd::Output(OutputCmd::Fallback { preset, kind }) => assert_eq!((preset.join(" "), kind), ("Bass boost".into(), PresetKindArg::Eq)),
             c => panic!("{c:?}"),
         }
+        assert!(matches!(cmd(&["output", "fallback", "Night", "--kind", "fx"]), Cmd::Output(OutputCmd::Fallback { kind: PresetKindArg::Fx, .. })));
         assert!(matches!(cmd(&["output", "fallback", "none"]), Cmd::Output(OutputCmd::Fallback { .. })));
         assert!(parse(&["output", "fallback"]).is_err());
         assert!(parse(&["output", "off", "hdmi"]).is_err(), "the output goes after --output");
@@ -1630,11 +1707,12 @@ mod tests {
 
     #[test]
     fn preset_and_output_names_join_words() {
-        match cmd(&["preset", "load", "Bass", "boost", "--eq"]) {
-            Cmd::Preset(PresetCmd::Load { name, eq, fx }) => assert_eq!((name.join(" "), eq, fx), ("Bass boost".into(), true, false)),
+        match cmd(&["preset", "load", "Bass", "boost", "--kind", "eq"]) {
+            Cmd::Preset(PresetCmd::Load { name, kind }) => assert_eq!((name.join(" "), kind), ("Bass boost".into(), PresetKindArg::Eq)),
             c => panic!("{c:?}"),
         }
-        assert!(parse(&["preset", "load", "x", "--eq", "--fx"]).is_err());
+        assert!(matches!(cmd(&["preset", "save", "Night", "--kind", "fx"]), Cmd::Preset(PresetCmd::Save { kind: PresetKindArg::Fx, .. })));
+        assert!(matches!(cmd(&["preset", "list", "--kind", "fx"]), Cmd::Preset(PresetCmd::List { kind: Some(PresetKindArg::Fx) })));
         match cmd(&["output", "use", "airpods", "pro"]) {
             Cmd::Output(OutputCmd::Use { name }) => assert_eq!(name, ["airpods", "pro"]),
             c => panic!("{c:?}"),
@@ -1740,23 +1818,23 @@ mod tests {
         let p = parse(&["ctl", "status"]).unwrap();
         assert!(p.json && matches!(p.cmd, Cmd::Status));
         assert!(matches!(cmd(&["ctl", "get"]), Cmd::Eq(EqCmd::Get)));
-        assert!(matches!(cmd(&["ctl", "presets"]), Cmd::Preset(PresetCmd::List)));
+        assert!(matches!(cmd(&["ctl", "presets"]), Cmd::Preset(PresetCmd::List { kind: None })));
         assert!(matches!(cmd(&["ctl", "quit"]), Cmd::Daemon(DaemonCmd::Quit)));
         assert!(parse(&["ctl", "au-add", "abcd", "appl"]).is_err());
         assert!(matches!(cmd(&["ctl", "appvol", "com.spotify.client", "0.5"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
         assert!(matches!(cmd(&["ctl", "appclear", "com.spotify.client"]), Cmd::App(AppCmd::Reset { .. })));
         let p = parse(&["ctl", "response", "1000"]).unwrap();
         assert!(!p.json && matches!(p.cmd, Cmd::Eq(EqCmd::Response { .. })));
-        assert!(matches!(cmd(&["ctl", "load", "Bass", "boost", "--fx"]), Cmd::Preset(PresetCmd::Load { fx: true, .. })));
-        assert!(matches!(cmd(&["ctl", "delete-preset", "Mine"]), Cmd::Preset(PresetCmd::Rm { .. })));
+        assert!(matches!(cmd(&["ctl", "load", "Bass", "boost", "--kind", "fx"]), Cmd::Preset(PresetCmd::Load { kind: PresetKindArg::Fx, .. })));
+        assert!(matches!(cmd(&["ctl", "delete-preset", "Mine"]), Cmd::Preset(PresetCmd::Rm { kind: PresetKindArg::Eq, .. })));
         assert!(matches!(cmd(&["ctl", "set", r#"{"preamp_db":3}"#]), Cmd::Eq(EqCmd::Patch { transient: false, .. })));
         assert!(matches!(cmd(&["ctl", "export"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Parametric }) if name.is_empty()));
         assert!(matches!(cmd(&["ctl", "device-profiles"]), Cmd::Output(OutputCmd::Profiles)));
         match cmd(&["ctl", "bind-device", "BuiltInSpeakerDevice", "Bass", "boost"]) {
-            Cmd::Output(OutputCmd::Bind { preset, output }) => assert_eq!((preset.join(" "), output.as_deref()), ("Bass boost".into(), Some("BuiltInSpeakerDevice"))),
+            Cmd::Output(OutputCmd::Bind { preset, output, kind }) => assert_eq!((preset.join(" "), output.as_deref(), kind), ("Bass boost".into(), Some("BuiltInSpeakerDevice"), PresetKindArg::Eq)),
             c => panic!("{c:?}"),
         }
-        assert!(matches!(cmd(&["ctl", "unbind-device", "X"]), Cmd::Output(OutputCmd::Unbind { output: Some(_) })));
+        assert!(matches!(cmd(&["ctl", "unbind-device", "X"]), Cmd::Output(OutputCmd::Unbind { output: Some(_), kind: PresetKindArg::Eq })));
         assert!(parse(&["ctl"]).is_err());
         assert!(parse(&["ctl", "nope"]).is_err());
     }
@@ -1853,7 +1931,7 @@ mod tests {
         assert!(matches!(cmd(&["eq", "type", "--copy-to-parametric"]), Cmd::Eq(EqCmd::Type { copy_to_parametric: true, .. })));
         assert!(parse(&["eq", "type", "simple", "--copy-to-parametric"]).is_err());
         assert!(parse(&["eq", "type", "graphic12"]).is_err());
-        let s = crate::presets::load("Vocal").unwrap();
+        let s = crate::presets::load_eq_preset("Vocal").unwrap().to_settings();
         assert_eq!(eq_type_label(&Status::default(), &s), "Graphic 10", "an older daemon's bands are classified locally");
         let st = Status { proto: crate::proto::PROTO_VERSION, eq_type: EqType::Simple, ..Default::default() };
         assert_eq!(eq_type_label(&st, &s), "Simple");

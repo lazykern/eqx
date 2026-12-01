@@ -7,7 +7,7 @@ use std::time::Duration;
 use eqx_dsp::{Correction, EqSettings};
 use serde::{Deserialize, Serialize};
 
-pub use crate::eqmodel::{EqSlots, EqType};
+pub use crate::eqmodel::{EqPreamps, EqSlots, EqType};
 
 /// The wire protocol a daemon speaks, sent as `proto` in status and state frames. Bump it when
 /// a client of the previous number would misread the daemon or send it something wrong (a
@@ -15,7 +15,9 @@ pub use crate::eqmodel::{EqSlots, EqType};
 /// that see a different number (or none: an older daemon) ask for a restart.
 /// 2: EQ types. `bands` is the active type's slot; `eq_type`, `eq_slots`, `set_eq_type`,
 /// `copy_to_parametric`; Simple tone bands no longer stack on other bands.
-pub const PROTO_VERSION: u32 = 2;
+/// 3: Two preset kinds (`eq`/`fx`), `eq_preset`/`fx_preset`, per-type preamps (`eq_preamps`),
+/// per-output EQ+FX bindings and fallbacks.
+pub const PROTO_VERSION: u32 = 3;
 
 #[cfg(test)]
 thread_local! {
@@ -36,12 +38,11 @@ pub fn socket_path() -> PathBuf {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum LoadScope {
+#[serde(rename_all = "lowercase")]
+pub enum PresetKind {
     #[default]
-    All,
-    EqOnly,
-    FxOnly,
+    Eq,
+    Fx,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -57,18 +58,18 @@ pub enum Request {
         base_rev: Option<u64>,
     },
     ListPresets,
-    LoadPreset { name: String, #[serde(default)] scope: LoadScope },
-    SavePreset { name: String },
-    DeletePreset { name: String },
+    LoadPreset { name: String, #[serde(default)] kind: PresetKind },
+    SavePreset { name: String, #[serde(default)] kind: PresetKind },
+    DeletePreset { name: String, #[serde(default)] kind: PresetKind },
     ListApps,
     ListOutputs,
     SetOutput { uid: String },
     SetAppVolume { key: String, gain: f64 },
     ClearApp { key: String },
     ListDeviceProfiles,
-    SetDeviceProfile { uid: String, preset: Option<String> },
+    SetDeviceProfile { uid: String, preset: Option<String>, #[serde(default)] kind: PresetKind },
     SetDeviceOff { uid: String, off: bool },
-    SetFallbackPreset { preset: Option<String> },
+    SetFallbackPreset { preset: Option<String>, #[serde(default)] kind: PresetKind },
     AutoEqSearch { query: String },
     AutoEqApply { path: String, name: String, #[serde(default)] source: String },
     SetCorrection { correction: Option<Correction> },
@@ -196,6 +197,10 @@ pub struct Response {
     pub settings: Option<EqSettings>,
     #[serde(default)]
     pub presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_presets: Option<Vec<String>>,
     #[serde(default)]
     pub status: Option<Status>,
     #[serde(default)]
@@ -205,9 +210,13 @@ pub struct Response {
     #[serde(default)]
     pub device_profiles: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_fx_profiles: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_off: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_fx_preset: Option<String>,
     #[serde(default)]
     pub autoeq_hits: Option<Vec<AutoEqHit>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +245,10 @@ pub struct StateEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<EqSettings>,
     pub active_preset: String,
+    #[serde(default)]
+    pub eq_preset: Option<String>,
+    #[serde(default)]
+    pub fx_preset: Option<String>,
     pub hold: bool,
     pub compare: Option<Slot>,
     pub match_loudness: bool,
@@ -252,6 +265,8 @@ pub struct StateEvent {
     pub device_off: Vec<String>,
     #[serde(default)]
     pub fallback_preset: Option<String>,
+    #[serde(default)]
+    pub fallback_fx_preset: Option<String>,
     /// True when graphic compensation is on and the bands hold a standard graphic set.
     #[serde(default)]
     pub graphic_compensated: bool,
@@ -266,14 +281,22 @@ pub struct StateEvent {
     pub eq_type: EqType,
     #[serde(default)]
     pub eq_slots: EqSlots,
+    #[serde(default)]
+    pub eq_preamps: EqPreamps,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrections: Option<BTreeMap<String, Correction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<BTreeMap<String, Correction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_profiles: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_fx_profiles: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_volumes: Option<BTreeMap<String, f64>>,
 }
@@ -310,6 +333,10 @@ pub struct Status {
     pub output_name: String,
     #[serde(default)]
     pub active_preset: String,
+    #[serde(default)]
+    pub eq_preset: Option<String>,
+    #[serde(default)]
+    pub fx_preset: Option<String>,
     pub sample_rate: f64,
     pub in_rms: f64,
     pub out_rms: f64,
@@ -361,10 +388,12 @@ pub struct Status {
     pub proto: u32,
     #[serde(default)]
     pub eq_type: EqType,
-    /// Every type's bands. Sent in `status` replies and the first subscription frame, not in
-    /// meter frames.
+    /// Every type's bands and preamps. Sent in `status` replies and the first subscription frame,
+    /// not in meter frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eq_slots: Option<EqSlots>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_preamps: Option<EqPreamps>,
 }
 
 impl Request {
@@ -511,31 +540,36 @@ mod tests {
     #[test]
     fn device_off_and_fallback_wire_forms() {
         assert!(matches!(serde_json::from_str(r#"{"cmd":"set_device_off","uid":"hdmi","off":true}"#).unwrap(), Request::SetDeviceOff { off: true, .. }));
-        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_fallback_preset","preset":null}"#).unwrap(), Request::SetFallbackPreset { preset: None }));
-        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_fallback_preset","preset":"Flat"}"#).unwrap(), Request::SetFallbackPreset { preset: Some(_) }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_fallback_preset","preset":null}"#).unwrap(), Request::SetFallbackPreset { preset: None, kind: PresetKind::Eq }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_fallback_preset","preset":"Flat","kind":"fx"}"#).unwrap(), Request::SetFallbackPreset { preset: Some(_), kind: PresetKind::Fx }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"load_preset","name":"Bass"}"#).unwrap(), Request::LoadPreset { kind: PresetKind::Eq, .. }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"save_preset","name":"Cross","kind":"fx"}"#).unwrap(), Request::SavePreset { kind: PresetKind::Fx, .. }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"delete_preset","name":"Cross","kind":"fx"}"#).unwrap(), Request::DeletePreset { kind: PresetKind::Fx, .. }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_device_profile","uid":"hp","preset":"Cross","kind":"fx"}"#).unwrap(), Request::SetDeviceProfile { kind: PresetKind::Fx, .. }));
         let v = serde_json::to_value(Response::ok()).unwrap();
-        assert!(v.get("device_off").is_none() && v.get("fallback_preset").is_none(), "{v}");
+        assert!(v.get("device_off").is_none() && v.get("fallback_preset").is_none() && v.get("fallback_fx_preset").is_none(), "{v}");
         let v = serde_json::to_value(Status { device_bypass: true, ..Default::default() }).unwrap();
         assert_eq!(v["device_bypass"], true);
         let v = serde_json::to_value(StateEvent::default()).unwrap();
-        assert_eq!((&v["device_bypass"], &v["device_off"], &v["fallback_preset"]), (&serde_json::json!(false), &serde_json::json!([]), &serde_json::Value::Null));
+        assert_eq!((&v["device_bypass"], &v["device_off"], &v["fallback_preset"], &v["fallback_fx_preset"]), (&serde_json::json!(false), &serde_json::json!([]), &serde_json::Value::Null, &serde_json::Value::Null));
         let old: StateEvent = serde_json::from_str(r#"{"event":"state","rev":1,"settings":{},"active_preset":"","hold":false,"compare":null,"match_loudness":true,"stored_slots":[]}"#).unwrap();
-        assert!(!old.device_bypass && old.device_off.is_empty() && old.fallback_preset.is_none());
+        assert!(!old.device_bypass && old.device_off.is_empty() && old.fallback_preset.is_none() && old.fallback_fx_preset.is_none());
     }
 
     #[test]
-    fn eq_type_wire_forms_and_old_frames_without_them() {
+    fn eq_type_and_two_preset_kinds_wire_forms() {
         assert!(matches!(serde_json::from_str(r#"{"cmd":"set_eq_type","type":"graphic31"}"#).unwrap(), Request::SetEqType { eq_type: EqType::Graphic31 }));
         assert_eq!(serde_json::to_string(&Request::SetEqType { eq_type: EqType::Simple }).unwrap(), r#"{"cmd":"set_eq_type","type":"simple"}"#);
         assert_eq!(serde_json::to_string(&Request::CopyToParametric).unwrap(), r#"{"cmd":"copy_to_parametric"}"#);
         let old: Status = serde_json::from_str(r#"{"output_uid":"x","sample_rate":48000,"in_rms":0,"out_rms":0,"callbacks":1,"unsupported":0}"#).unwrap();
         assert_eq!(old.proto, 0);
-        assert!(old.eq_slots.is_none());
+        assert!(old.eq_slots.is_none() && old.eq_preamps.is_none() && old.eq_preset.is_none() && old.fx_preset.is_none());
         let old: StateEvent = serde_json::from_str(r#"{"event":"state","rev":1,"settings":{},"active_preset":"","hold":false,"compare":null,"match_loudness":true,"stored_slots":[]}"#).unwrap();
         assert_eq!(old.proto, 0);
         assert_eq!(old.eq_slots, EqSlots::default());
-        let v = serde_json::to_value(Status { proto: PROTO_VERSION, eq_type: EqType::Parametric, ..Default::default() }).unwrap();
-        assert_eq!((&v["proto"], &v["eq_type"]), (&serde_json::json!(2), &serde_json::json!("parametric")));
+        assert_eq!(old.eq_preamps, EqPreamps::default());
+        let v = serde_json::to_value(Status { proto: PROTO_VERSION, eq_type: EqType::Parametric, eq_preset: Some("Warm".into()), fx_preset: Some("Night".into()), ..Default::default() }).unwrap();
+        assert_eq!((&v["proto"], &v["eq_type"], &v["eq_preset"], &v["fx_preset"]), (&serde_json::json!(3), &serde_json::json!("parametric"), &serde_json::json!("Warm"), &serde_json::json!("Night")));
     }
 
     #[test]

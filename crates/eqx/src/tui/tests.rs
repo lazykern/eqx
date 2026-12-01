@@ -7,7 +7,7 @@ use ratatui::backend::TestBackend;
 
 use crate::presets;
 use crate::eqmodel::default_bands;
-use crate::proto::{AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, EqType, LoadScope, OutputItem, PROTO_VERSION, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::proto::{AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, EqType, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::input::{apply_state, apply_status, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, refresh, refresh_tab_data, tab_chain};
 use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
@@ -91,9 +91,18 @@ impl Fake {
                 r.settings = Some(if *scope == ResetScope::Effects { EqSettings { effects: vec![], ..presets::graphic_10_flat() } } else { flat });
             }
             Request::ListPresets => r.presets = Some(vec!["Flat".into(), "Bass boost".into()]),
-            Request::LoadPreset { name, .. } => {
-                if let Ok(s) = presets::load(name) {
-                    r.settings = Some(s);
+            Request::LoadPreset { name, kind } => {
+                match kind {
+                    PresetKind::Eq => {
+                        if let Ok(p) = presets::load_eq_preset(name) {
+                            r.settings = Some(p.to_settings());
+                        }
+                    }
+                    PresetKind::Fx => {
+                        if let Ok(p) = presets::load_fx_preset(name) {
+                            r.settings = Some(EqSettings { effects: p.effects, ..presets::graphic_10_flat() });
+                        }
+                    }
                 }
             }
             Request::ListOutputs => {
@@ -116,8 +125,12 @@ impl Fake {
                 r.device_off = Some(self.off.clone());
                 r.fallback_preset = self.fallback.clone();
             }
-            Request::SetFallbackPreset { preset } => {
-                if preset.as_deref().is_some_and(|p| presets::load(p).is_err()) {
+            Request::SetFallbackPreset { preset, kind } => {
+                let err = match kind {
+                    PresetKind::Eq => preset.as_deref().is_some_and(|p| presets::load_eq_preset(p).is_err()),
+                    PresetKind::Fx => preset.as_deref().is_some_and(|p| presets::load_fx_preset(p).is_err()),
+                };
+                if err {
                     return Ok(Response::err("no such preset"));
                 }
                 self.fallback = preset.clone();
@@ -125,7 +138,7 @@ impl Fake {
                 r.device_off = Some(self.off.clone());
                 r.fallback_preset = self.fallback.clone();
             }
-            Request::SetDeviceProfile { uid, preset } => {
+            Request::SetDeviceProfile { uid, preset, .. } => {
                 let mut m = BTreeMap::new();
                 if let Some(p) = preset {
                     m.insert(uid.clone(), p.clone());
@@ -543,9 +556,9 @@ fn modals_help_presets_outputs_and_bind() {
     assert!(app.modal.is_none());
 
     key(&mut app, &mut c, KeyCode::Char('p'));
-    assert!(matches!(app.modal, Some(Modal::QuickPreset { scope: LoadScope::All, .. })));
+    assert!(matches!(app.modal, Some(Modal::QuickPreset { kind: PresetKind::Eq, .. })));
     key(&mut app, &mut c, KeyCode::Tab);
-    assert!(matches!(app.modal, Some(Modal::QuickPreset { scope: LoadScope::EqOnly, .. })));
+    assert!(matches!(app.modal, Some(Modal::QuickPreset { kind: PresetKind::Fx, .. })));
     key(&mut app, &mut c, KeyCode::Esc);
 
     key(&mut app, &mut c, KeyCode::Char('5'));
@@ -569,7 +582,7 @@ fn modals_help_presets_outputs_and_bind() {
     key(&mut app, &mut c, KeyCode::Char('F'));
     assert!(app.lock_fx);
     key(&mut app, &mut c, KeyCode::Char('e'));
-    assert!(matches!(c.sent.last(), Some(Request::LoadPreset { scope: LoadScope::EqOnly, .. })));
+    assert!(matches!(c.sent.last(), Some(Request::LoadPreset { kind: PresetKind::Eq, .. })));
 }
 
 #[test]
@@ -1064,12 +1077,12 @@ fn headphones_tab_turns_eqx_off_for_an_output_and_sets_the_fallback() {
     key(&mut app, &mut c, KeyCode::Char(':'));
     keys(&mut app, &mut c, "fallback bass");
     key(&mut app, &mut c, KeyCode::Enter);
-    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { preset: Some(p) }) if p == "Bass boost"));
+    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { preset: Some(p), .. }) if p == "Bass boost"));
     assert_eq!(app.fallback_preset.as_deref(), Some("Bass boost"));
     key(&mut app, &mut c, KeyCode::Char(':'));
     keys(&mut app, &mut c, "fallback none");
     key(&mut app, &mut c, KeyCode::Enter);
-    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { preset: None })));
+    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { preset: None, .. })));
     assert!(app.fallback_preset.is_none());
     key(&mut app, &mut c, KeyCode::Char(':'));
     keys(&mut app, &mut c, "fallback nope");
@@ -1116,7 +1129,7 @@ fn eq_type_shows_and_switches_by_key_and_palette() {
 
 #[test]
 fn undo_after_a_type_switch_restores_the_type_with_its_bands() {
-    let mut app = App::new(presets::load("Vocal").unwrap());
+    let mut app = App::new(presets::load_eq_preset("Vocal").unwrap().to_settings());
     let mut c = Fake::new();
     let vocal = app.settings.bands.clone();
     palette(&mut app, &mut c, "eq simple");
