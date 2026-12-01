@@ -251,6 +251,31 @@ fn field_focus_moves_hl_between_gain_freq_and_q() {
 }
 
 #[test]
+fn graphic_view_always_adjusts_gain_and_mouse_cancels_pending_keys() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    let f0 = app.settings.bands[0].freq;
+    keys(&mut app, &mut c, "[vk");
+    assert_eq!(app.settings.bands[0].gain_db, 0.5);
+    assert_eq!(app.settings.bands[0].freq, f0);
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(app.modal, Some(Modal::Edit(ref e)) if e.kind == EditKind::Gain));
+    key(&mut app, &mut c, KeyCode::Esc);
+
+    let n = app.settings.bands.len();
+    key(&mut app, &mut c, KeyCode::Char('d'));
+    handle_mouse(&mut app, &mut c, MouseEvent { kind: MouseEventKind::ScrollDown, column: 0, row: 0, modifiers: KeyModifiers::NONE });
+    key(&mut app, &mut c, KeyCode::Char('d'));
+    assert_eq!(app.settings.bands.len(), n);
+    key(&mut app, &mut c, KeyCode::Esc);
+    assert!(app.pending.is_empty());
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(app.modal.is_none(), "Enter on an empty palette just closes it");
+}
+
+#[test]
 fn undo_coalescing_and_ab_compare_preserve_settings() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();

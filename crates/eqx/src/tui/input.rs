@@ -480,7 +480,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             }
         }
         Action::Edit => match app.tab {
-            Tab::Eq if !app.settings.bands.is_empty() => start_edit(app, app.band_field),
+            Tab::Eq if !app.settings.bands.is_empty() => start_edit(app, band_field(app)),
             Tab::Effects if app.settings.effects.get(app.eff_sel).is_some_and(|e| !e.params().is_empty()) => start_edit(app, EditKind::Param),
             Tab::Apps if !app.apps.is_empty() => start_edit(app, EditKind::Vol),
             _ => {}
@@ -649,10 +649,14 @@ fn page(app: &App) -> isize {
     if r.height < 4 { 5 } else { (r.height.saturating_sub(3) / 2).max(1) as isize }
 }
 
+fn band_field(app: &App) -> EditKind {
+    if app.eq_view == EqViewMode::Graphic { EditKind::Gain } else { app.band_field }
+}
+
 fn edit_band(app: &mut App, client: &mut impl Api, coalesce: bool, f: impl FnOnce(&mut BandParams)) {
     let Some(sel) = clamp_sel(app.selected, app.settings.bands.len()) else { return };
     if coalesce {
-        let tag = match app.band_field {
+        let tag = match band_field(app) {
             EditKind::Freq => "freq",
             EditKind::Q => "q",
             _ => "gain",
@@ -668,7 +672,7 @@ fn edit_band(app: &mut App, client: &mut impl Api, coalesce: bool, f: impl FnOnc
 fn adjust(app: &mut App, client: &mut impl Api, dir: f64, coarse: bool) {
     match app.tab {
         Tab::Eq => {
-            let field = app.band_field;
+            let field = band_field(app);
             edit_band(app, client, true, |b| match field {
                 EditKind::Freq => b.freq = (b.freq * 2f64.powf(dir / if coarse { 3.0 } else { 12.0 })).clamp(20.0, 20_000.0),
                 EditKind::Q => b.q = (b.q * (if coarse { 1.5f64 } else { 1.1 }).powf(dir)).clamp(0.1, 18.0),
@@ -1025,7 +1029,7 @@ fn run_modal(app: &mut App, client: &mut impl Api, modal: Modal, action: Action)
 
 fn modal_move(app: &mut App, d: isize) {
     if matches!(app.modal, Some(Modal::Help)) {
-        let max = keymap::help_lines(&help_chain(app)).len().saturating_sub(1) as isize;
+        let max = keymap::help_lines(&help_chain(app)).len().saturating_sub(app.hit.get().help_rows) as isize;
         app.help_scroll = (app.help_scroll as isize + d).clamp(0, max) as usize;
         return;
     }
@@ -1103,6 +1107,9 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
             let matches = palette_matches(&buf);
             let exact = buf.split_whitespace().next().is_some_and(|w| keymap::find_cmd(w).is_some());
             app.modal = None;
+            if buf.trim().is_empty() && app.cmd_sel.is_none() {
+                return false;
+            }
             if !exact && let Some((_, c)) = matches.get(app.cmd_sel.unwrap_or(0)) {
                 app.cmd_sel = None;
                 if c.args.is_empty() {
@@ -1265,6 +1272,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
     if app.modal.is_some() {
         return;
     }
+    app.pending.clear();
     app.message.clear();
     if matches!(ev.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_)) && app.drag.is_none() {
         return;

@@ -25,7 +25,7 @@ impl Ctx {
             Ctx::Effects => "FX",
             Ctx::Apps => "Apps",
             Ctx::Presets => "Presets",
-            Ctx::Outputs => "Devices: outputs and headphone correction",
+            Ctx::Outputs => "Headphones: outputs and headphone correction",
             Ctx::Prompt => "Pickers and prompts",
             Ctx::Help => "Help",
         }

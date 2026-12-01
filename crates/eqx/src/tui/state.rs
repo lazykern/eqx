@@ -53,7 +53,7 @@ impl Tab {
             Tab::Effects => "FX",
             Tab::Apps => "APPS",
             Tab::Presets => "PRESETS",
-            Tab::Outputs => "DEVICES",
+            Tab::Outputs => "HEADPHONES",
         }
     }
 
@@ -155,6 +155,7 @@ pub struct Hit {
     pub outputs_rect: Rect,
     pub outputs_off: usize,
     pub correction_rect: Rect,
+    pub help_rows: usize,
     pub master_preamp: Rect,
     pub master_limiter: Rect,
 }

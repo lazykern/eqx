@@ -620,6 +620,9 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 .collect();
             let vis = r.height.saturating_sub(2) as usize;
             let start = app.help_scroll.min(all.len().saturating_sub(vis));
+            let mut hit = app.hit.get();
+            hit.help_rows = vis;
+            app.hit.set(hit);
             let lines: Vec<Line> = all.into_iter().skip(start).take(vis).collect();
             let title = format!(" Keys · {} ", keymap::hint_for(Ctx::Help, &[Action::Next, Action::Prev, Action::Cancel]));
             f.render_widget(
