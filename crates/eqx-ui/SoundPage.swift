@@ -92,7 +92,7 @@ struct SimpleSound: View {
 
     private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline)
+            Text(title).font(.pixel(16.5)).foregroundStyle(.secondary)
             content()
         }
     }
@@ -151,7 +151,7 @@ struct ToneSlider: View {
                 if e { store.beginUndoGroup() }
                 editing = e
             })
-            Text(formatDb(value)).monospacedDigit().foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
+            Text(formatDb(value)).font(.pixel(16.5)).foregroundStyle(.secondary).frame(width: 96, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
     }
@@ -269,7 +269,7 @@ struct Fader: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(String(format: "%+.1f", gain)).font(.caption.monospacedDigit()).foregroundStyle(gain == 0 ? .secondary : .primary)
+            Text(String(format: "%+.1f", gain)).font(.pixel(16.5)).foregroundStyle(gain == 0 ? .secondary : .primary)
             GeometryReader { geo in
                 let h = geo.size.height
                 let frac = CGFloat((gain / range).clamped(to: -1...1))
@@ -300,7 +300,7 @@ struct Fader: View {
                 }.onEnded { _ in start = nil })
                 .onTapGesture(count: 2) { store.beginUndoGroup(); set(0) }
             }
-            Text(formatHzShort(GraphicSound.freqs[index])).font(.caption).foregroundStyle(.secondary)
+            Text(formatHzShort(GraphicSound.freqs[index])).font(.pixel(16.5)).foregroundStyle(.secondary)
         }
         .accessibilityElement()
         .accessibilityLabel("\(formatHz(GraphicSound.freqs[index]))")
@@ -367,7 +367,7 @@ struct BandStrip: View {
                                 Text(formatHzShort(b.freq))
                                 if b.kind.hasGain { Text(String(format: "%+.1f", b.gain_db)).foregroundStyle(.secondary) }
                             }
-                            .font(.caption.monospacedDigit())
+                            .font(.pixel(11))
                             .opacity(b.enabled ? 1 : 0.45)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -464,13 +464,13 @@ struct OutputStageRow: View {
                 Slider(value: Binding(get: { store.settings.auto_preamp ? eff : store.settings.preamp_db }, set: { v in store.mutate({ $0.preamp_db = (v * 10).rounded() / 10 }, recordUndo: false) }), in: -24...12, onEditingChanged: { if $0 { store.beginUndoGroup() } })
                     .frame(minWidth: 100, maxWidth: 180)
                     .disabled(store.settings.auto_preamp)
-                Text(formatDb(store.settings.auto_preamp ? eff : store.settings.preamp_db)).monospacedDigit().foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
+                Text(formatDb(store.settings.auto_preamp ? eff : store.settings.preamp_db)).font(.pixel(16.5)).foregroundStyle(.secondary).frame(width: 96, alignment: .trailing)
             }
             HStack(spacing: 8) {
                 Text("Balance").fixedSize()
                 Slider(value: Binding(get: { store.settings.balance }, set: { v in store.mutate({ $0.balance = abs(v) < 0.03 ? 0 : v }, recordUndo: false) }), in: -1...1, onEditingChanged: { if $0 { store.beginUndoGroup() } })
                     .frame(minWidth: 80, maxWidth: 140)
-                Text(balanceText).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+                Text(balanceText).font(.pixel(16.5)).foregroundStyle(.secondary).frame(width: 52, alignment: .trailing)
             }
             Spacer()
         }

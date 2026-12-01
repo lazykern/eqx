@@ -17,7 +17,15 @@ struct StudioView: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
-            .safeAreaInset(edge: .top) { Color.clear.frame(height: 12) }
+            .safeAreaInset(edge: .top) {
+                HStack {
+                    PixelWordmark(size: 33).foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+            }
             .safeAreaInset(edge: .bottom) {
                 SidebarFooter(store: store)
             }
@@ -65,7 +73,7 @@ struct HeaderBar<Extra: View>: View {
 
     var body: some View {
         HStack(spacing: 18) {
-            Text(title).font(.title3.weight(.semibold))
+            Text(title).font(.pixel(22))
             Spacer()
             extra()
             PresetMenu(store: store, onSave: onSave)

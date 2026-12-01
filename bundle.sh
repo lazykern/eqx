@@ -10,8 +10,12 @@ mkdir -p /tmp/eqx-swift-cache
 swiftc -O -parse-as-library -target arm64-apple-macosx14.2 -module-cache-path /tmp/eqx-swift-cache \
   -framework SwiftUI -framework AppKit -framework Foundation -framework Carbon \
   -o "$A/Contents/MacOS/eqx-ui" crates/eqx-ui/*.swift
+mkdir -p "$A/Contents/Resources"
+cp crates/eqx-ui/Resources/DepartureMono-Regular.otf crates/eqx-ui/Resources/DepartureMono-LICENSE.txt "$A/Contents/Resources/"
+rm -rf /tmp/eqx-icon.iconset
+"$A/Contents/MacOS/eqx-ui" --write-iconset /tmp/eqx-icon.iconset && iconutil -c icns /tmp/eqx-icon.iconset -o "$A/Contents/Resources/eqx.icns"
 cp crates/eqx/Info.plist "$A/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string eqx" -c "Add :CFBundlePackageType string APPL" -c "Add :LSUIElement bool true" "$A/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string eqx" -c "Add :CFBundlePackageType string APPL" -c "Add :LSUIElement bool true" -c "Add :CFBundleIconFile string eqx" "$A/Contents/Info.plist"
 if [ -z "$EQX_SIGN_ID" ]; then
   if security find-identity -p codesigning | grep -q "eqx-dev"; then EQX_SIGN_ID=eqx-dev; else EQX_SIGN_ID=-; fi
 fi
