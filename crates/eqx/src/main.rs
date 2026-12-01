@@ -1,5 +1,6 @@
 mod autoeq;
 mod daemon;
+mod menubar;
 mod presets;
 mod proto;
 mod tui;
@@ -212,6 +213,57 @@ fn apptest() -> i32 {
     failed
 }
 
+fn menubar_test() -> i32 {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSMenuItem;
+    use proto::{Client, Request};
+    let Some(mtm) = MainThreadMarker::new() else {
+        println!("FAIL: not on main thread");
+        return 1;
+    };
+    if !daemon_running() {
+        println!("FAIL: daemon must be running (the menu is a client of it)");
+        return 1;
+    }
+    let bar = menubar::install(mtm);
+    let titles = bar.titles();
+    println!("menu: {titles:?}");
+    let mut failed = 0;
+    let mut check = |name: &str, ok: bool| {
+        println!("{} {name}", if ok { "PASS" } else { "FAIL" });
+        if !ok {
+            failed += 1;
+        }
+    };
+    check("menu has expected entries", ["Equalizer enabled", "Presets", "Start at login", "Quit eqx"].iter().all(|t| titles.iter().any(|x| x == t)));
+    let bypass = || Client::connect().ok().and_then(|mut c| c.call(&Request::Get).ok()).and_then(|r| r.settings).map(|s| s.bypass);
+    let before = bypass();
+    let idx = titles.iter().position(|t| t == "Equalizer enabled").unwrap_or(0) as isize;
+    bar.menu.performActionForItemAtIndex(idx);
+    let toggled = bypass();
+    check("clicking 'Equalizer enabled' toggles bypass in the daemon", before.is_some() && toggled == before.map(|b| !b));
+    bar.refresh();
+    let item: Option<objc2::rc::Retained<NSMenuItem>> = bar.menu.itemAtIndex(idx);
+    check("checkmark follows state after refresh", item.map(|i| i.state() == if toggled == Some(true) { 0 } else { 1 }).unwrap_or(false));
+    bar.menu.performActionForItemAtIndex(idx);
+    check("clicking again restores", bypass() == before);
+    let presets_idx = titles.iter().position(|t| t == "Presets").unwrap_or(0) as isize;
+    let sub = bar.menu.itemAtIndex(presets_idx).and_then(|i| i.submenu());
+    let names: Vec<String> = sub.as_ref().map(|m| (0..m.numberOfItems()).filter_map(|i| m.itemAtIndex(i).map(|x| x.title().to_string())).collect()).unwrap_or_default();
+    println!("presets submenu: {} items", names.len());
+    check("presets submenu lists built-in presets", names.iter().any(|n| n == "Bass boost") && names.iter().any(|n| n == "Flat"));
+    if let Some(m) = &sub {
+        let bi = names.iter().position(|n| n == "Bass boost").unwrap_or(0) as isize;
+        m.performActionForItemAtIndex(bi);
+        let pre = Client::connect().ok().and_then(|mut c| c.call(&Request::Get).ok()).and_then(|r| r.settings).map(|s| s.preamp_db);
+        check("clicking a preset loads it in the daemon (Bass boost has -6 dB preamp)", pre == Some(-6.0));
+        let fi = names.iter().position(|n| n == "Flat").unwrap_or(0) as isize;
+        m.performActionForItemAtIndex(fi);
+    }
+    println!("{}", if failed == 0 { "MENUBAR PASS" } else { "MENUBAR FAIL" });
+    failed
+}
+
 fn doctor_via_daemon() -> i32 {
     use proto::{Client, Request};
     let mut client = match Client::connect() {
@@ -387,6 +439,24 @@ fn launchctl(args: &[&str]) -> bool {
     Command::new("launchctl").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
+pub(crate) fn login_item_enabled() -> bool {
+    agent_plist_path().exists()
+}
+
+pub(crate) fn set_login_item(on: bool) -> Result<String, String> {
+    if on {
+        let app = std::env::current_exe().ok().and_then(|p| {
+            let s = p.to_string_lossy().to_string();
+            s.find(".app/Contents/MacOS/").map(|i| s[..i + 4].to_string())
+        });
+        let args: Vec<String> = std::iter::once("on".to_string()).chain(app).collect();
+        if autostart(&args) == 0 { Ok("start at login: on".into()) } else { Err("could not enable start at login".into()) }
+    } else {
+        std::fs::remove_file(agent_plist_path()).map_err(|e| e.to_string())?;
+        Ok("start at login: off".into())
+    }
+}
+
 fn autostart(args: &[String]) -> i32 {
     let uid = Command::new("id").arg("-u").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).unwrap_or_default();
     let domain = format!("gui/{uid}");
@@ -507,8 +577,9 @@ fn main() {
     let code = match std::env::args().nth(1).as_deref() {
         Some("selftest") => selftest(),
         Some("doctor") => doctor(),
+        Some("menubar-test") => menubar_test(),
         Some("apptest") => apptest(),
-        Some("run") | None => daemon::run(),
+        Some("run") | None => daemon::run(std::env::args().any(|a| a == "--no-menubar")),
         Some("tui") => tui::run(),
         Some("autostart") => autostart(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("autoeq") => autoeq_cmd(&std::env::args().skip(2).collect::<Vec<_>>()),

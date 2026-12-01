@@ -167,7 +167,18 @@ fn start_engine(uid: Option<String>, settings: EqSettings, layout: &Layout) -> P
     rx
 }
 
-pub fn run() -> i32 {
+pub fn run(no_menubar: bool) -> i32 {
+    let worker = std::thread::spawn(|| std::process::exit(run_loop()));
+    if !no_menubar {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            crate::menubar::run_main(mtm);
+        }
+    }
+    let _ = worker.join();
+    0
+}
+
+fn run_loop() -> i32 {
     let sock = socket_path();
     let _ = std::fs::create_dir_all(config_dir());
     if UnixStream::connect(&sock).is_ok() {

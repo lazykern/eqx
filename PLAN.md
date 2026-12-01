@@ -19,7 +19,7 @@ Capture: Core Audio process tap + private aggregate device. No driver, no sudo. 
 | Spatial / room simulation | pro | algorithmic room reverb with 5 presets; not convolution |
 | Per-app volume mixer | pro | done (tested with separate processes; real apps untested) |
 | Custom UI colors / layout | pro | not done |
-| Menu bar app | - | not done |
+| Menu bar app | - | done (tested by driving the menu programmatically against the live daemon, not by clicking the icon) |
 
 Extras beyond eqMac: compressor, bass enhancer, crossfeed, stereo widener, output switching from the CLI, built-in presets, watchdog for a silent tap.
 

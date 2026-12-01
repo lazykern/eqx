@@ -47,6 +47,9 @@ cd ..
 | Per-app volume | TUI apps panel, `eqx ctl appvol <bundle-id> 0.5` |
 | Output device switching | `eqx ctl outputs`, `eqx ctl output <uid>`; the engine follows the system default output |
 | Presets | `s` to save, `n/N` to cycle; also `eqx ctl save|load <name>` |
+| Menu bar icon | on/off, presets, output device, start at login, open the editor in Terminal |
+
+The menu bar icon appears when the daemon runs (`eqx run --no-menubar` to skip it). **Start at login** can be toggled from the menu or with `eqx autostart on|off|status`.
 
 Not possible without a driver: a named virtual device in System Settings, microphone EQ for other apps.
 
@@ -68,5 +71,6 @@ eqx autostart on|off|status
 - The limiter attacks instantly and parameters are not smoothed, so extreme settings can click.
 - Dolby Atmos and other object audio reach the tap as stereo.
 - Rebuilding the audio graph (new app taps, output change) causes a short interruption.
+- If an app keeps an output open while playing only silence, the silent-tap watchdog may rebuild the engine (at most every 30 s, backing off up to 10 min).
 - Per-app volume is limited to 8 apps.
 - No AirPods head tracking.
