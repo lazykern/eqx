@@ -78,7 +78,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        store.endTransientModes(sync: false)
+        store.endTransientModes(sync: !isAgent)
         if isAgent {
             NSApp.setActivationPolicy(.accessory)
             store.stop()
