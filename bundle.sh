@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+cd "$(dirname "$0")"
+cargo rustc -p eqx --bin eqx --release -- -C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,crates/eqx/Info.plist
+A=target/eqx.app
+rm -rf "$A"
+mkdir -p "$A/Contents/MacOS"
+cp target/release/eqx "$A/Contents/MacOS/eqx"
+cp crates/eqx/Info.plist "$A/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string eqx" -c "Add :CFBundlePackageType string APPL" -c "Add :LSUIElement bool true" "$A/Contents/Info.plist"
+if [ -z "$EQX_SIGN_ID" ]; then
+  if security find-identity -p codesigning | grep -q "eqx-dev"; then EQX_SIGN_ID=eqx-dev; else EQX_SIGN_ID=-; fi
+fi
+codesign -s "$EQX_SIGN_ID" -f --deep --identifier dev.lazykern.eqx "$A"
+echo "$A"
+if [ "$1" = "install" ]; then
+  mkdir -p "$HOME/Applications"
+  rm -rf "$HOME/Applications/eqx.app"
+  cp -R "$A" "$HOME/Applications/eqx.app"
+  mkdir -p "$HOME/.local/bin"
+  cp target/release/eqx "$HOME/.local/bin/eqx"
+  echo "installed ~/Applications/eqx.app and ~/.local/bin/eqx"
+fi
