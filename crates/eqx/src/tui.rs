@@ -35,6 +35,7 @@ pub enum EditKind {
     Q,
     Param,
     Vol,
+    Preamp,
 }
 
 #[derive(Clone, Debug)]
@@ -151,7 +152,7 @@ fn help_text(app: &App) -> String {
         return format!(" set {}: {}_   Enter apply  Esc cancel{tab}", edit_label(app, e.kind), e.buf);
     }
     match app.focus {
-        Focus::Bands => " Esc quit  Tab→effects  ↑↓ band  ←→ gain  Enter type value  click/scroll  PgUp/Dn ±3  f/F freq  q/Q Q  t type  space on/off  a add  d del  p/P preamp  </> balance  b bypass  n/N preset  s save  r reset".to_string(),
+        Focus::Bands => " Esc quit  Tab→effects  ↑↓ band  ←→ gain  Enter type value  click/scroll  PgUp/Dn ±3  f/F freq  q/Q Q  t type  space on/off  a add  d del  p/P preamp  g type preamp  </> balance  b bypass  n/N preset  s save  r reset".to_string(),
         Focus::Apps => " Esc quit  Tab→bands  ↑↓ app  ←→ volume ±5%  Enter type %  m mute/unmute  0 reset to 100%  d stop controlling".to_string(),
         Focus::Effects => " Esc quit  Tab→apps  ↑↓ effect  [ ] param  ←→ value  Enter type value  space on/off  1 comp 2 bass 3 crossfeed 4 widener 5 room  u AudioUnit  p room preset  d del  { } move  b bypass".to_string(),
     }
@@ -169,6 +170,7 @@ fn edit_label(app: &App, kind: EditKind) -> String {
             .get(app.eff_sel)
             .and_then(|e| e.params().get(app.param_sel.min(max_param(app, app.eff_sel))).map(|p| format!("{} (now {:.2}, {}..{})", p.name, p.value, p.min, p.max)))
             .unwrap_or_default(),
+        EditKind::Preamp => format!("preamp dB (now {:+.1})", app.settings.preamp_db),
         EditKind::Vol => format!("volume % (now {:.0})", app.apps.get(app.app_sel).map(|a| a.gain * 100.0).unwrap_or(100.0)),
     }
 }
@@ -639,6 +641,10 @@ fn apply_edit(app: &mut App, client: &mut impl Api, kind: EditKind, value: f64) 
                 push(client, app);
             }
         }
+        EditKind::Preamp => {
+            app.settings.preamp_db = value.clamp(-24.0, 12.0);
+            push(client, app);
+        }
         EditKind::Vol => {
             let asel = app.app_sel.min(app.apps.len().saturating_sub(1));
             if let Some(a) = app.apps.get_mut(asel) {
@@ -728,6 +734,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
             app.focus = panel;
             let rel_x = ev.column.saturating_sub(h.bands.x + 1);
             match panel {
+                Focus::Bands if ev.row == h.bands.y => start_edit(app, EditKind::Preamp),
                 Focus::Bands => {
                     let Some(idx) = row_index(ev.row, h.bands, 2, h.bands_off, app.settings.bands.len()) else { return };
                     app.selected = idx;
@@ -977,6 +984,10 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
             } else {
                 changed = false;
             }
+        }
+        KeyCode::Char('g') => {
+            start_edit(app, EditKind::Preamp);
+            changed = false;
         }
         KeyCode::Char('p') => app.settings.preamp_db += 0.5,
         KeyCode::Char('P') => app.settings.preamp_db -= 0.5,
@@ -1602,5 +1613,21 @@ mod tests {
         let g = app.settings.bands[0].gain_db;
         scroll(&mut app, &mut c, MouseEventKind::ScrollRight, h.bands.x + 10, h.bands.y + 3);
         assert_eq!(app.settings.bands[0].gain_db, g + 0.5);
+    }
+
+    #[test]
+    fn preamp_typed_via_key_and_title_click() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        key(&mut app, &mut c, KeyCode::Char('g'));
+        for ch in "-6.5".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert_eq!(app.settings.preamp_db, -6.5);
+        render(&app);
+        let h = app.hit.get();
+        click(&mut app, &mut c, h.bands.x + 10, h.bands.y);
+        assert!(matches!(app.edit, Some(Edit { kind: EditKind::Preamp, .. })));
     }
 }
