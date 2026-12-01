@@ -122,6 +122,18 @@ impl Fake {
                 r.corrections = Some(self.corrections());
                 r.library = Some(self.library.clone());
             }
+            Request::CorrectionAdjust { strength, bass_db, tilt_db, keep_bass } => {
+                let Some(c) = self.corr.as_mut() else { return Ok(Response::err("this output has no correction")) };
+                let a = &mut c.adjust;
+                a.strength = strength.unwrap_or(a.strength);
+                a.bass_db = bass_db.unwrap_or(a.bass_db);
+                a.tilt_db = tilt_db.unwrap_or(a.tilt_db);
+                a.keep_bass = keep_bass.unwrap_or(a.keep_bass);
+                *a = a.clamped();
+                r.settings = Some(EqSettings { correction: self.corr.clone(), ..presets::graphic_10_flat() });
+                r.corrections = Some(self.corrections());
+                r.library = Some(self.library.clone());
+            }
             _ => {}
         }
         Ok(r)
@@ -920,4 +932,62 @@ fn header_shows_engine_health_and_calls_and_calls_command_toggles_bypass() {
     key(&mut app, &mut c, KeyCode::Enter);
     assert!(matches!(c.sent.last(), Some(Request::Calls { bypass: Some(false) })));
     assert!(!app.calls_bypass);
+}
+
+#[test]
+fn headphones_tab_adjusts_the_correction() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    key(&mut app, &mut c, KeyCode::Char('5'));
+    key(&mut app, &mut c, KeyCode::Char('l'));
+    assert!(app.message.contains("no correction"), "{}", app.message);
+    assert!(!c.sent.iter().any(|r| matches!(r, Request::CorrectionAdjust { .. })));
+
+    c.corr = Some(corr("HD 650", 3));
+    app.settings.correction = c.corr.clone();
+    let adj = |app: &App| app.settings.correction.as_ref().unwrap().adjust;
+
+    key(&mut app, &mut c, KeyCode::Char('h'));
+    assert!(matches!(c.sent.last(), Some(Request::CorrectionAdjust { strength: Some(95.0), bass_db: None, tilt_db: None, keep_bass: None })));
+    assert_eq!(adj(&app).strength, 95.0);
+    key(&mut app, &mut c, KeyCode::Char('H'));
+    assert_eq!(adj(&app).strength, 70.0);
+    assert!(app.message.contains("strength 70%"), "{}", app.message);
+    let n = c.sent.len();
+    for _ in 0..3 {
+        key(&mut app, &mut c, KeyCode::Char('L'));
+    }
+    assert_eq!(adj(&app).strength, 100.0, "clamped at 100%");
+    assert_eq!(c.sent.len(), n + 2, "no request once at the limit");
+
+    key(&mut app, &mut c, KeyCode::Char(']'));
+    key(&mut app, &mut c, KeyCode::Char(']'));
+    assert_eq!(adj(&app).bass_db, 2.0);
+    key(&mut app, &mut c, KeyCode::Char('{'));
+    assert!(matches!(c.sent.last(), Some(Request::CorrectionAdjust { tilt_db: Some(-0.5), strength: None, .. })));
+    key(&mut app, &mut c, KeyCode::Char('K'));
+    assert!(adj(&app).keep_bass);
+
+    let out = render(&app);
+    assert!(out.contains("strength 100% · bass +2.0 dB · tilt -0.5 dB · keep bass on"), "{out}");
+    assert!(out.contains("h/l strength"), "{out}");
+
+    for (cmd, check) in [
+        ("strength 40", (|a: eqx_dsp::CorrectionAdjust| a.strength == 40.0) as fn(eqx_dsp::CorrectionAdjust) -> bool),
+        ("bass -3", |a| a.bass_db == -3.0),
+        ("tilt 1.5dB", |a| a.tilt_db == 1.5),
+        ("keepbass off", |a| !a.keep_bass),
+        ("bass 50", |a| a.bass_db == 12.0),
+    ] {
+        key(&mut app, &mut c, KeyCode::Char(':'));
+        keys(&mut app, &mut c, cmd);
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(check(adj(&app)), "{cmd}: {:?}", adj(&app));
+    }
+    let n = c.sent.len();
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "tilt loud");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert_eq!(app.message, "usage: :tilt <dB>");
+    assert_eq!(c.sent.len(), n);
 }

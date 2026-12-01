@@ -4,7 +4,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use eqx_dsp::{Coeffs, Correction, EqSettings};
+use eqx_dsp::{Coeffs, Correction, CorrectionAdjust, EqSettings};
 use eqx_dsp::spectrum::Analyzer;
 use serde::{Deserialize, Serialize};
 use eqx_engine::{
@@ -94,7 +94,7 @@ fn run_network_part(req: Request) -> Result<Request, Box<Response>> {
 }
 
 fn apply_request(name: String, source: String, path: String, preamp_db: f64, bands: Vec<eqx_dsp::BandParams>) -> Request {
-    Request::SetCorrection { correction: Some(Correction { name, enabled: true, preamp_db, bands, source, path }) }
+    Request::SetCorrection { correction: Some(Correction { name, enabled: true, preamp_db, bands, source, path, ..Default::default() }) }
 }
 
 type Layout = Vec<(String, Vec<u32>)>;
@@ -452,7 +452,7 @@ fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
         return 0.0;
     }
     const N: usize = 48;
-    let coeffs: Vec<Coeffs> = s.processing_bands().map(|b| Coeffs::design(b, sr)).collect();
+    let coeffs: Vec<Coeffs> = s.processing_bands().map(|b| Coeffs::design(&b, sr)).collect();
     let sum: f64 = (0..N)
         .map(|i| {
             let f = 100.0 * 80f64.powf(i as f64 / (N - 1) as f64);
@@ -470,7 +470,7 @@ fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
     let offset = mine.min(loudness_estimate(other, sr)) - mine;
     if offset < -0.05 {
         let eff = s.effective_preamp_db(sr);
-        let corr = s.active_correction().map_or(0.0, |c| c.preamp_db);
+        let corr = s.active_correction().map_or(0.0, Correction::effective_preamp_db);
         s.auto_preamp = false;
         s.preamp_db = eff - corr + offset;
     }
@@ -693,7 +693,16 @@ fn flush_current(state: &mut DaemonState) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_OUTPUT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn current_output_uid(state: &DaemonState) -> Option<String> {
+    #[cfg(test)]
+    if let Some(uid) = TEST_OUTPUT.with(|o| o.borrow().clone()) {
+        return Some(uid);
+    }
     state.engine.as_ref().map(|e| e.output_uid.clone()).or_else(|| default_output_uid().ok())
 }
 
@@ -714,19 +723,54 @@ fn switch_output_layers(state: &mut DaemonState, uid: &str) {
     let _ = apply_settings(state, s, Some(name));
 }
 
+/// The library keeps the measurement as imported; listening adjustments belong to the output.
+fn library_entry(c: &Correction) -> Correction {
+    Correction { enabled: true, adjust: CorrectionAdjust::default(), ..c.clone() }
+}
+
+/// A correction sent without adjustments (picked from the library, AutoEq, an import, or a
+/// client that does not know the fields) keeps the output's current adjustments.
 fn set_correction(state: &mut DaemonState, correction: Option<Correction>) -> Response {
     let Some(uid) = current_output_uid(state) else {
         return Response::err("no output device");
     };
+    let correction = correction.map(|mut c| {
+        c.adjust = c.adjust.clamped();
+        if c.adjust.is_default()
+            && let Some(prev) = state.corrections.get(&uid)
+        {
+            c.adjust = prev.adjust;
+        }
+        state.library.insert(c.name.clone(), library_entry(&c));
+        presets::save_library(&state.library);
+        c
+    });
+    store_correction(state, uid, correction)
+}
+
+fn adjust_correction(state: &mut DaemonState, strength: Option<f64>, bass_db: Option<f64>, tilt_db: Option<f64>, keep_bass: Option<bool>) -> Response {
+    let Some(uid) = current_output_uid(state) else {
+        return Response::err("no output device");
+    };
+    let Some(mut c) = state.corrections.get(&uid).cloned() else {
+        return Response::err("this output has no correction");
+    };
+    let a = &mut c.adjust;
+    a.strength = strength.unwrap_or(a.strength);
+    a.bass_db = bass_db.unwrap_or(a.bass_db);
+    a.tilt_db = tilt_db.unwrap_or(a.tilt_db);
+    a.keep_bass = keep_bass.unwrap_or(a.keep_bass);
+    if ![a.strength, a.bass_db, a.tilt_db].iter().all(|v| v.is_finite()) {
+        return Response::err("adjustments must be finite numbers");
+    }
+    *a = a.clamped();
+    store_correction(state, uid, Some(c))
+}
+
+fn store_correction(state: &mut DaemonState, uid: String, correction: Option<Correction>) -> Response {
     match &correction {
-        Some(c) => {
-            state.corrections.insert(uid, c.clone());
-            state.library.insert(c.name.clone(), Correction { enabled: true, ..c.clone() });
-            presets::save_library(&state.library);
-        }
-        None => {
-            state.corrections.remove(&uid);
-        }
+        Some(c) => state.corrections.insert(uid, c.clone()),
+        None => state.corrections.remove(&uid),
     };
     presets::save_corrections(&state.corrections);
     bump(state, Section::Corrections);
@@ -768,7 +812,7 @@ fn run_loop() -> i32 {
     let corrections = presets::load_corrections();
     let mut library = presets::load_library();
     for c in corrections.values() {
-        library.entry(c.name.clone()).or_insert_with(|| Correction { enabled: true, ..c.clone() });
+        library.entry(c.name.clone()).or_insert_with(|| library_entry(c));
     }
     let mut settings = presets::sanitize(presets::load_current());
     let mut active_preset = std::fs::read_to_string(config_dir().join("current_preset")).map(|t| t.trim().to_string()).unwrap_or_default();
@@ -1346,6 +1390,15 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             Err(e) => Response::err(e),
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() },
+        Request::CorrectionAdjust { strength, bass_db, tilt_db, keep_bass } => adjust_correction(state, strength, bass_db, tilt_db, keep_bass),
+        Request::ImportPreset { name, text, overwrite } => match presets::import_apo(&name, &text, overwrite) {
+            Ok((_, warnings)) => {
+                bump(state, Section::Presets);
+                Response { ok: true, warnings, presets: Some(presets::list()), ..Default::default() }
+            }
+            Err(e) if !overwrite && presets::exists(&name) => Response { code: Some("exists".into()), ..Response::err(e) },
+            Err(e) => Response::err(e),
+        },
         Request::ForgetCorrection { name } => {
             if state.library.remove(&name).is_some() {
                 bump(state, Section::Corrections);
@@ -1965,5 +2018,124 @@ mod tests {
         assert!(!load_prefs(&path).calls_bypass);
         assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap(), serde_json::json!({"calls_bypass": false}));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    struct Sandbox(std::path::PathBuf);
+
+    impl Sandbox {
+        fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let d = std::env::temp_dir().join(format!("eqx-daemon-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            crate::proto::TEST_CONFIG_DIR.with(|c| *c.borrow_mut() = Some(d.clone()));
+            TEST_OUTPUT.with(|o| *o.borrow_mut() = Some("hp-uid".into()));
+            Self(d)
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            crate::proto::TEST_CONFIG_DIR.with(|c| *c.borrow_mut() = None);
+            TEST_OUTPUT.with(|o| *o.borrow_mut() = None);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn with_correction() -> DaemonState {
+        let mut state = state_with(EqSettings { correction: Some(corr("HD 650")), ..Default::default() });
+        state.corrections.insert("hp-uid".into(), corr("HD 650"));
+        state.library.insert("HD 650".into(), corr("HD 650"));
+        state
+    }
+
+    #[test]
+    fn correction_adjust_changes_only_the_named_fields_and_saves_per_output() {
+        let sb = Sandbox::new("adjust");
+        let mut state = with_correction();
+        let rev = state.sync.rev;
+        let r = call(&mut state, serde_json::json!({"cmd":"correction_adjust","strength":70,"bass_db":3}));
+        assert!(r.ok, "{:?}", r.error);
+        let want = CorrectionAdjust { strength: 70.0, bass_db: 3.0, ..Default::default() };
+        assert_eq!(state.corrections["hp-uid"].adjust, want);
+        assert_eq!(r.corrections.unwrap()["hp-uid"].adjust, want);
+        assert_eq!(r.settings.unwrap().correction.unwrap().adjust, want);
+        assert_eq!(state.settings.correction.as_ref().unwrap().adjust, want, "the engine gets the adjusted correction");
+        assert!(r.library.unwrap()["HD 650"].adjust.is_default(), "the library keeps the plain measurement");
+        assert!(state.sync.sections.corrections > rev);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sb.0.join("corrections.json")).unwrap()).unwrap();
+        assert_eq!(saved["hp-uid"]["strength"], 70.0);
+        assert_eq!(saved["hp-uid"]["bass_db"], 3.0);
+        assert!(saved["hp-uid"].get("tilt_db").is_none());
+
+        let r = call(&mut state, serde_json::json!({"cmd":"correction_adjust","tilt_db":-1,"keep_bass":true}));
+        assert!(r.ok);
+        assert_eq!(state.corrections["hp-uid"].adjust, CorrectionAdjust { strength: 70.0, bass_db: 3.0, tilt_db: -1.0, keep_bass: true });
+
+        let r = call(&mut state, serde_json::json!({"cmd":"correction_adjust","strength":150,"bass_db":20,"tilt_db":-9}));
+        assert!(r.ok);
+        let a = state.corrections["hp-uid"].adjust;
+        assert_eq!((a.strength, a.bass_db, a.tilt_db), (100.0, 12.0, -6.0));
+
+        let plain = serde_json::to_value(corr("HD 650")).unwrap();
+        set(&mut state, &serde_json::json!({"cmd":"set","settings":{"preamp_db":-1,"correction":plain}}).to_string());
+        assert_eq!(state.settings.correction.as_ref().unwrap().adjust, a, "set never touches the correction");
+
+
+        state.corrections.clear();
+        let r = call(&mut state, serde_json::json!({"cmd":"correction_adjust","strength":50}));
+        assert!(!r.ok);
+        assert_eq!(r.error.as_deref(), Some("this output has no correction"));
+    }
+
+    #[test]
+    fn set_correction_without_adjustments_keeps_the_outputs_adjustments() {
+        let _sb = Sandbox::new("carry");
+        let mut state = with_correction();
+        assert!(call(&mut state, serde_json::json!({"cmd":"correction_adjust","strength":60})).ok);
+        let off = Correction { enabled: false, ..corr("HD 650") };
+        let r = handle(Request::SetCorrection { correction: Some(off) }, &mut state);
+        assert!(r.ok);
+        let c = &state.corrections["hp-uid"];
+        assert!(!c.enabled);
+        assert_eq!(c.adjust.strength, 60.0, "an old client toggling the correction must not reset the adjustments");
+        let other = Correction { adjust: CorrectionAdjust { bass_db: 2.0, ..Default::default() }, ..corr("HD 600") };
+        assert!(handle(Request::SetCorrection { correction: Some(other) }, &mut state).ok);
+        assert_eq!(state.corrections["hp-uid"].adjust, CorrectionAdjust { bass_db: 2.0, ..Default::default() });
+        assert!(state.library["HD 600"].adjust.is_default());
+        assert!(handle(Request::SetCorrection { correction: None }, &mut state).ok);
+        assert!(!state.corrections.contains_key("hp-uid"));
+    }
+
+    #[test]
+    fn import_preset_saves_announces_and_refuses_to_overwrite() {
+        let sb = Sandbox::new("import");
+        let mut state = state_with(EqSettings::default());
+        let text = "Preamp: -2 dB\nFilter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1\nConvolution: room.wav\n";
+        let rev = state.sync.sections.presets;
+        let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"Room","text":text}));
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert!(r.presets.unwrap().contains(&"Room".to_string()));
+        assert!(state.sync.sections.presets > rev, "the presets list is pushed to subscribers");
+        assert!(sb.0.join("presets/Room.json").exists());
+        let saved = presets::load("Room").unwrap();
+        assert_eq!((saved.preamp_db, saved.bands.len()), (-2.0, 1));
+        assert!(state.persisted.bands.is_empty(), "importing does not load the preset");
+
+        for name in ["Room", "room", "Bass boost"] {
+            let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":name,"text":"Preamp: -5 dB"}));
+            assert!(!r.ok, "{name}");
+            assert_eq!(r.code.as_deref(), Some("exists"), "{name}");
+        }
+        assert_eq!(presets::load("Room").unwrap().preamp_db, -2.0);
+        let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"Room","text":"Preamp: -5 dB\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1","overwrite":true}));
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(presets::load("Room").unwrap().preamp_db, -5.0);
+
+        let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"Junk","text":"hello"}));
+        assert!(!r.ok && r.code.is_none());
+        assert!(!sb.0.join("presets/Junk.json").exists());
+        let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"a/b","text":text}));
+        assert!(!r.ok);
     }
 }

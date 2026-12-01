@@ -61,6 +61,24 @@ pub fn save(name: &str, s: &EqSettings) -> Result<(), String> {
     save_json(&presets_dir().join(format!("{name}.json")), &clean)
 }
 
+/// True for a saved or built-in preset of this name, ignoring case like the file system does.
+pub fn exists(name: &str) -> bool {
+    presets_dir().join(format!("{name}.json")).exists() || list().iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Parses an Equalizer APO config or ParametricEQ.txt and saves it as a sound preset.
+pub fn import_apo(name: &str, text: &str, overwrite: bool) -> Result<(EqSettings, Vec<String>), String> {
+    if !valid_name(name) {
+        return Err("invalid preset name (letters, digits, space, - _ only)".into());
+    }
+    if !overwrite && exists(name) {
+        return Err(format!("preset {name:?} already exists"));
+    }
+    let (s, warnings) = crate::apo::parse(text)?.into_settings(&EqSettings::default());
+    save(name, &s)?;
+    Ok((s, warnings))
+}
+
 pub fn delete(name: &str) -> Result<(), String> {
     if !valid_name(name) {
         return Err("invalid preset name".into());
@@ -290,6 +308,7 @@ pub fn sanitize(mut s: EqSettings) -> EqSettings {
         }
         c.preamp_db = c.preamp_db.clamp(-30.0, 24.0);
         c.name.truncate(120);
+        c.adjust = c.adjust.clamped();
     }
     s.preamp_db = s.preamp_db.clamp(-30.0, 24.0);
     s.balance = s.balance.clamp(-1.0, 1.0);

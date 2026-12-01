@@ -1,4 +1,4 @@
-use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs, ResponsePoint};
+use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs, FilterType, ResponsePoint};
 use crate::denormal::FlushDenormals;
 use crate::effects::{EffectSpec, EffectState, MAX_EFFECTS};
 
@@ -23,11 +23,107 @@ pub struct Correction {
     pub source: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
+    #[serde(flatten)]
+    pub adjust: CorrectionAdjust,
 }
 
 impl Default for Correction {
     fn default() -> Self {
-        Self { name: String::new(), enabled: true, preamp_db: 0.0, bands: Vec::new(), source: String::new(), path: String::new() }
+        Self { name: String::new(), enabled: true, preamp_db: 0.0, bands: Vec::new(), source: String::new(), path: String::new(), adjust: CorrectionAdjust::default() }
+    }
+}
+
+pub const CORRECTION_EXTRA_BANDS: usize = 2;
+pub const KEEP_BASS_BELOW_HZ: f64 = 250.0;
+pub const BASS_SHELF_HZ: f64 = 105.0;
+pub const BASS_SHELF_Q: f64 = 0.7;
+pub const TILT_PIVOT_HZ: f64 = 1000.0;
+pub const STRENGTH_RANGE: (f64, f64) = (0.0, 100.0);
+pub const BASS_RANGE: (f64, f64) = (-6.0, 12.0);
+pub const TILT_RANGE: (f64, f64) = (-6.0, 6.0);
+
+/// Listening adjustments on top of a correction. `tilt_db` is the level at the treble end
+/// (and minus it at the bass end) of a first-order tilt pivoting at 1 kHz.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CorrectionAdjust {
+    #[serde(skip_serializing_if = "is_full")]
+    pub strength: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub bass_db: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tilt_db: f64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_bass: bool,
+}
+
+fn is_full(v: &f64) -> bool {
+    *v == 100.0
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+impl Default for CorrectionAdjust {
+    fn default() -> Self {
+        Self { strength: 100.0, bass_db: 0.0, tilt_db: 0.0, keep_bass: false }
+    }
+}
+
+impl CorrectionAdjust {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            strength: self.strength.clamp(STRENGTH_RANGE.0, STRENGTH_RANGE.1),
+            bass_db: self.bass_db.clamp(BASS_RANGE.0, BASS_RANGE.1),
+            tilt_db: self.tilt_db.clamp(TILT_RANGE.0, TILT_RANGE.1),
+            keep_bass: self.keep_bass,
+        }
+    }
+}
+
+fn has_gain(kind: FilterType) -> bool {
+    matches!(kind, FilterType::Peak | FilterType::LowShelf | FilterType::HighShelf | FilterType::TiltShelf)
+}
+
+impl Correction {
+    fn scale(&self) -> f64 {
+        (self.adjust.strength / 100.0).clamp(0.0, 1.0)
+    }
+
+    fn effective_band(&self, b: &BandParams) -> BandParams {
+        let mut e = *b;
+        let low = b.kind == FilterType::LowShelf || (b.freq < KEEP_BASS_BELOW_HZ && !matches!(b.kind, FilterType::HighShelf | FilterType::LowPass));
+        let k = if self.adjust.keep_bass && low { 0.0 } else { self.scale() };
+        if has_gain(b.kind) {
+            e.gain_db *= k;
+        } else if k == 0.0 {
+            e.enabled = false;
+        }
+        e
+    }
+
+    /// The filters that actually run: every stored band in place (scaled, or neutral when
+    /// dropped, so positions never shift), then the bass shelf and the tilt when either is set.
+    pub fn effective_bands(&self) -> impl Iterator<Item = BandParams> + '_ {
+        let a = self.adjust;
+        let extra = (a.bass_db != 0.0 || a.tilt_db != 0.0).then(|| {
+            [BandParams::new(FilterType::LowShelf, BASS_SHELF_HZ, a.bass_db, BASS_SHELF_Q), BandParams::new(FilterType::TiltShelf, TILT_PIVOT_HZ, 2.0 * a.tilt_db, 0.7)]
+        });
+        self.bands[..self.bands.len().min(MAX_CORRECTION_BANDS)].iter().map(|b| self.effective_band(b)).chain(extra.into_iter().flatten())
+    }
+
+    /// The stored preamp scaled by strength, minus headroom for the boost the bass shelf and
+    /// the tilt can add at either end of the range.
+    pub fn effective_preamp_db(&self) -> f64 {
+        let a = self.adjust;
+        let low_end = a.bass_db.max(0.0) + (-a.tilt_db).max(0.0);
+        let high_end = a.tilt_db.max(0.0);
+        self.preamp_db * self.scale() - low_end.max(high_end)
     }
 }
 
@@ -60,8 +156,8 @@ impl EqSettings {
         self.correction.as_ref().filter(|c| c.enabled)
     }
 
-    fn correction_bands(&self) -> &[BandParams] {
-        self.active_correction().map(|c| &c.bands[..c.bands.len().min(MAX_CORRECTION_BANDS)]).unwrap_or(&[])
+    fn correction_bands(&self) -> impl Iterator<Item = BandParams> + '_ {
+        self.active_correction().into_iter().flat_map(Correction::effective_bands)
     }
 
     fn sound_bands(&self) -> &[BandParams] {
@@ -69,12 +165,12 @@ impl EqSettings {
     }
 
     /// Correction bands followed by sound bands, in processing order.
-    pub fn processing_bands(&self) -> impl Iterator<Item = &BandParams> {
-        self.correction_bands().iter().chain(self.sound_bands().iter())
+    pub fn processing_bands(&self) -> impl Iterator<Item = BandParams> + '_ {
+        self.correction_bands().chain(self.sound_bands().iter().copied())
     }
 
     fn manual_preamp_db(&self) -> f64 {
-        self.preamp_db + self.active_correction().map_or(0.0, |c| c.preamp_db)
+        self.preamp_db + self.active_correction().map_or(0.0, Correction::effective_preamp_db)
     }
 
     /// Returns the effective preamp gain in dB, computing automatic clipping
@@ -89,7 +185,7 @@ impl EqSettings {
         let grid = response_grid(sample_rate);
         let mut acc = [0.0; GRID];
         for b in self.processing_bands() {
-            add_response(&mut acc, &Coeffs::design(b, sample_rate), &grid);
+            add_response(&mut acc, &Coeffs::design(&b, sample_rate), &grid);
         }
         headroom_db(&acc)
     }
@@ -289,7 +385,7 @@ impl Chain {
         let mut c = Self {
             sample_rate,
             grid: response_grid(sample_rate),
-            corr: Bank::new(MAX_CORRECTION_BANDS),
+            corr: Bank::new(MAX_CORRECTION_BANDS + CORRECTION_EXTRA_BANDS),
             sound: Bank::new(MAX_BANDS),
             fx: Vec::with_capacity(MAX_EFFECTS),
             preamp: 1.0,
@@ -326,15 +422,16 @@ impl Chain {
 
         let solo = s.solo_band.filter(|&i| i < s.sound_bands().len());
         let mut response = [0.0; GRID];
-        let corr = s.correction_bands();
-        for (i, b) in corr.iter().enumerate() {
-            let c = Coeffs::design(b, sr);
+        let mut corr_len = 0;
+        for (i, b) in s.correction_bands().enumerate() {
+            corr_len = i + 1;
+            let c = Coeffs::design(&b, sr);
             if s.auto_preamp {
                 add_response(&mut response, &c, &self.grid);
             }
             self.corr.set(i, if solo.is_some() { thru(&c) } else { c }, b.channel, fresh);
         }
-        self.corr.retire_from(corr.len(), fresh);
+        self.corr.retire_from(corr_len, fresh);
         let sound = s.sound_bands();
         for (i, b) in sound.iter().enumerate() {
             let c = Coeffs::design(b, sr);

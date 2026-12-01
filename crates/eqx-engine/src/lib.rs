@@ -714,7 +714,8 @@ impl Engine {
                 tap_ids.push(id);
                 let entry = NSMutableDictionary::<NSString, AnyObject>::new();
                 entry.setObject_forKey(&*NSString::from_str(&uuid), key(kAudioSubTapUIDKey));
-                entry.setObject_forKey(&*NSNumber::new_i32(1), key(kAudioSubTapDriftCompensationKey));
+                // Tap and aggregate main subdevice share `output_uid`'s clock; drift compensation adds unnecessary SRC/buffering that can stutter.
+                entry.setObject_forKey(&*NSNumber::new_i32(0), key(kAudioSubTapDriftCompensationKey));
                 tap_entries.push(Retained::into_super(Retained::into_super(entry)).into());
             }
 

@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
 use crate::proto::EngineState;
-use crate::tui::input::{current_output_name, help_chain, palette_matches, picker, tab_chain};
+use crate::tui::input::{adjust_label, current_output_name, help_chain, palette_matches, picker, tab_chain};
 use crate::tui::keymap::{self, Action, Ctx, HelpLine};
 use crate::tui::state::{App, EditKind, EqViewMode, Modal, Tab, channel_short, type_name};
 use crate::tui::widgets::{draw_chain_bar, draw_graphic_eq, draw_hero_canvas, draw_stereo_meters};
@@ -504,7 +504,14 @@ fn draw_outputs_tab(f: &mut Frame, area: Rect, app: &App) {
     }
     lib.push(Span::styled("(none)", if cur.is_none() { Style::default().fg(th.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(th.fg) }));
     let hint = keymap::hint_for(Ctx::Outputs, &[Action::Toggle, Action::Pick, Action::AutoEq, Action::Import, Action::Delete]);
-    let lines = vec![first, Line::from(lib), Line::raw(""), Line::styled(hint, Style::default().fg(th.muted))];
+    let mut lines = vec![first, Line::from(lib), Line::raw("")];
+    if let Some(c) = cur {
+        let style = Style::default().fg(if c.adjust.is_default() { th.muted } else { th.fg });
+        lines.push(Line::styled(adjust_label(&c.adjust), style));
+        let keys = keymap::hint_for(Ctx::Outputs, &[Action::Dec, Action::Inc, Action::BassDown, Action::BassUp, Action::TiltDown, Action::TiltUp, Action::KeepBass]);
+        lines.push(Line::styled(keys, Style::default().fg(th.muted)));
+    }
+    lines.push(Line::styled(hint, Style::default().fg(th.muted)));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
 
     let mut h = app.hit.get();

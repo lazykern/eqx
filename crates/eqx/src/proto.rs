@@ -7,7 +7,16 @@ use std::time::Duration;
 use eqx_dsp::{Correction, EqSettings};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+thread_local! {
+    pub static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = TEST_CONFIG_DIR.with(|d| d.borrow().clone()) {
+        return d;
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".config").join("eqx")
 }
@@ -54,6 +63,22 @@ pub enum Request {
     ImportCorrection { name: String, text: String },
     ListCorrections,
     ForgetCorrection { name: String },
+    CorrectionAdjust {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strength: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bass_db: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tilt_db: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_bass: Option<bool>,
+    },
+    ImportPreset {
+        name: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        overwrite: bool,
+    },
     Quit,
     LoginItem { #[serde(default)] on: Option<bool> },
     Subscribe {
@@ -504,5 +529,17 @@ mod correction_source_tests {
         let c: Correction = serde_json::from_str(r#"{"name":"P2","enabled":true,"preamp_db":-1,"bands":[]}"#).unwrap();
         assert!(c.source.is_empty() && c.path.is_empty());
         assert!(!serde_json::to_string(&c).unwrap().contains("path"));
+    }
+
+    #[test]
+    fn correction_adjust_and_import_preset_wire_format() {
+        let r: Request = serde_json::from_str(r#"{"cmd":"correction_adjust","strength":70,"keep_bass":true}"#).unwrap();
+        assert!(matches!(r, Request::CorrectionAdjust { strength: Some(70.0), bass_db: None, tilt_db: None, keep_bass: Some(true) }));
+        let v = serde_json::to_value(Request::CorrectionAdjust { strength: None, bass_db: Some(3.0), tilt_db: Some(-1.0), keep_bass: None }).unwrap();
+        assert_eq!(v, serde_json::json!({"cmd":"correction_adjust","bass_db":3.0,"tilt_db":-1.0}));
+        let r: Request = serde_json::from_str(r#"{"cmd":"import_preset","name":"Room","text":"Preamp: -1 dB"}"#).unwrap();
+        assert!(matches!(r, Request::ImportPreset { overwrite: false, .. }));
+        let v = serde_json::to_value(Request::ImportPreset { name: "Room".into(), text: "x".into(), overwrite: true }).unwrap();
+        assert_eq!(v, serde_json::json!({"cmd":"import_preset","name":"Room","text":"x","overwrite":true}));
     }
 }
