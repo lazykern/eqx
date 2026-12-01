@@ -191,11 +191,13 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         })))
         host.onResize = { [weak self] in self?.positionPanel() }
         let effect = NSVisualEffectView()
-        effect.material = .popover
+        effect.material = .menu
         effect.state = .active
         effect.blendingMode = .behindWindow
         effect.wantsLayer = true
-        effect.layer?.cornerRadius = 12
+        effect.layer?.cornerRadius = 14
+        effect.layer?.borderWidth = 0.5
+        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
         effect.layer?.cornerCurve = .continuous
         effect.layer?.masksToBounds = true
         host.translatesAutoresizingMaskIntoConstraints = false
@@ -232,7 +234,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let screen = bw.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         var x = anchor.midX - size.width / 2
         x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
-        let y = anchor.minY - 6 - size.height
+        let y = anchor.minY - 10 - size.height
         panel.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: true)
     }
 

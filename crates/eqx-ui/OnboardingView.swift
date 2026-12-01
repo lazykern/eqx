@@ -35,7 +35,7 @@ struct OnboardingView: View {
 
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Welcome to eqx").font(.pixel(33))
+            Text("Welcome to eqx").font(.largeTitle.weight(.semibold))
             Text("eqx changes how everything on your Mac sounds: music, videos and calls.")
                 .font(.title3)
             VStack(alignment: .leading, spacing: 10) {
@@ -63,7 +63,7 @@ struct OnboardingView: View {
 
     private var headphones: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Tune for your headphones? (optional)").font(.pixel(22))
+            Text("Tune for your headphones? (optional)").font(.title2.weight(.semibold))
             Text("eqx can even out your headphones' built-in tuning using lab measurements of thousands of models. Many people find it clearer and more natural; some prefer their headphones as they are. You can turn it off any time.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -106,7 +106,7 @@ struct OnboardingView: View {
 
     private var sound: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Pick a sound").font(.pixel(22))
+            Text("Pick a sound").font(.title2.weight(.semibold))
             Text("You can change this any time from the menu bar.").foregroundStyle(.secondary)
             PresetTiles(store: store, names: ["Flat", "Bass boost", "Treble boost", "Vocal", "Warm", "V-shape", "Podcast - speech", "Loudness"].filter { store.presets.contains($0) })
         }

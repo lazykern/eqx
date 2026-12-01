@@ -39,7 +39,7 @@ struct EqGraph: View {
                     }
                     if let h = hover, dragIdx == nil, plot.contains(h) {
                         Text("\(formatHz(freq(h.x, plot)))  \(formatDb(gain(h.y, plot)))")
-                            .font(.pixel(16.5))
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -101,7 +101,7 @@ struct EqGraph: View {
             let px = x(f, r)
             ctx.stroke(Path { $0.move(to: CGPoint(x: px, y: r.minY)); $0.addLine(to: CGPoint(x: px, y: r.maxY)) }, with: .color(Palette.grid), lineWidth: 1)
             if showLabels {
-                ctx.draw(Text(formatHzShort(f)).font(.pixel(11)).foregroundStyle(Palette.axisLabel), at: CGPoint(x: px, y: r.maxY + 9))
+                ctx.draw(Text(formatHzShort(f)).font(.system(size: 10)).foregroundStyle(Palette.axisLabel), at: CGPoint(x: px, y: r.maxY + 9))
             }
         }
         let step: Double = dbRange <= 6 ? 3 : (dbRange <= 12 ? 6 : 6)
@@ -111,15 +111,15 @@ struct EqGraph: View {
             let zero = abs(d) < 0.01
             ctx.stroke(Path { $0.move(to: CGPoint(x: r.minX, y: py)); $0.addLine(to: CGPoint(x: r.maxX, y: py)) }, with: .color(zero ? Palette.gridStrong : Palette.grid), lineWidth: 1)
             if showLabels, abs(d) < dbRange - 0.01 || zero {
-                ctx.draw(Text(d > 0 ? "+\(Int(d))" : "\(Int(d))").font(.pixel(11)).foregroundStyle(Palette.axisLabel), at: CGPoint(x: r.minX - 6, y: py), anchor: .trailing)
+                ctx.draw(Text(d > 0 ? "+\(Int(d))" : "\(Int(d))").font(.system(size: 10).monospacedDigit()).foregroundStyle(Palette.axisLabel), at: CGPoint(x: r.minX - 6, y: py), anchor: .trailing)
             }
             d += step
         }
         if showLabels && showSpectrum {
             for v in [0.0, -30.0, -60.0] {
-                ctx.draw(Text("\(Int(v))").font(.pixel(11)).foregroundStyle(Color.secondary.opacity(0.7)), at: CGPoint(x: r.maxX + 6, y: specY(v, r) + (v == 0 ? 6 : 0)), anchor: .leading)
+                ctx.draw(Text("\(Int(v))").font(.system(size: 9).monospacedDigit()).foregroundStyle(Color.secondary.opacity(0.7)), at: CGPoint(x: r.maxX + 6, y: specY(v, r) + (v == 0 ? 6 : 0)), anchor: .leading)
             }
-            ctx.draw(Text("dBFS").font(.pixel(11)).foregroundStyle(Color.secondary.opacity(0.7)), at: CGPoint(x: r.maxX + 6, y: r.maxY - 4), anchor: .leading)
+            ctx.draw(Text("dBFS").font(.system(size: 9)).foregroundStyle(Color.secondary.opacity(0.7)), at: CGPoint(x: r.maxX + 6, y: r.maxY - 4), anchor: .leading)
         }
     }
 
@@ -216,7 +216,7 @@ struct EqGraph: View {
             Circle()
                 .strokeBorder(band.enabled ? Color.accentColor : Color.secondary, lineWidth: 1.5)
             Text("\(idx + 1)")
-                .font(.pixel(11))
+                .font(.system(size: 9, weight: .semibold).monospacedDigit())
                 .foregroundStyle(selected ? Color.white : (band.enabled ? Color.primary : Color.secondary))
         }
         .frame(width: 18, height: 18)

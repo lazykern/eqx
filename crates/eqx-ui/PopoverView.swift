@@ -31,7 +31,7 @@ struct PopoverView: View {
 
     private var header: some View {
         HStack {
-            PixelWordmark(size: 22)
+            Text("eqx").font(.headline)
             if store.settings.bypass {
                 Text("Off").font(.caption).foregroundStyle(.secondary)
             }
@@ -47,7 +47,7 @@ struct PopoverView: View {
     }
 
     private func title(_ s: String) -> some View {
-        Text(s).font(.pixel(16.5)).foregroundStyle(.secondary)
+        Text(s).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
     }
 
     private var output: some View {

@@ -1,9 +1,7 @@
 import AppKit
 import CoreText
-import SwiftUI
 
-/// Departure Mono (SIL OFL 1.1), a pixel font drawn on an 11-unit grid: sizes that are
-/// multiples of 11 pt land on whole pixels.
+/// Departure Mono (SIL OFL 1.1), used only for the app icon wordmark.
 enum PixelFont {
     static let postScriptName = "DepartureMono-Regular"
     nonisolated(unsafe) private static var registered = false
@@ -29,32 +27,26 @@ enum PixelFont {
     }
 }
 
-extension Font {
-    /// Pixel font. Use 11, 16.5, 22 or 33 so glyph pixels land on the screen grid.
-    static func pixel(_ size: CGFloat) -> Font {
-        PixelFont.register()
-        return .custom(PixelFont.postScriptName, fixedSize: size)
-    }
-}
-
 enum PixelArt {
-    static func text(_ s: String, size: CGFloat, color: NSColor, template: Bool) -> NSImage {
-        let font = PixelFont.nsFont(size)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        let str = NSAttributedString(string: s, attributes: attrs)
-        let bounds = str.boundingRect(with: NSSize(width: 1000, height: 1000), options: [.usesLineFragmentOrigin])
-        let w = ceil(bounds.width), h = ceil(font.ascender - font.descender)
-        let img = NSImage(size: NSSize(width: w, height: h), flipped: false) { _ in
+    /// Menu bar icon: four pixel EQ bars on a 2 pt grid, centred in an 18 pt square like system icons.
+    static func menuBarIcon() -> NSImage {
+        let unit: CGFloat = 2
+        let heights = [4, 7, 3, 5]
+        let canvas: CGFloat = 18
+        let artW = CGFloat(heights.count * 2 - 1) * unit
+        let artH = CGFloat(heights.max() ?? 0) * unit
+        let x0 = ((canvas - artW) / 2).rounded()
+        let y0 = ((canvas - artH) / 2).rounded()
+        let img = NSImage(size: NSSize(width: canvas, height: canvas), flipped: false) { _ in
             NSGraphicsContext.current?.shouldAntialias = false
-            str.draw(at: NSPoint(x: 0, y: -font.descender))
+            NSColor.black.setFill()
+            for (i, h) in heights.enumerated() {
+                NSRect(x: x0 + CGFloat(i * 2) * unit, y: y0, width: unit, height: CGFloat(h) * unit).fill()
+            }
             return true
         }
-        img.isTemplate = template
+        img.isTemplate = true
         return img
-    }
-
-    static func menuBarIcon() -> NSImage {
-        text("eqx", size: 16.5, color: .black, template: true)
     }
 
     /// App icon: dark tile, pixel EQ bars, and the wordmark in the pixel font, all on one pixel unit.
@@ -121,13 +113,5 @@ enum PixelArt {
         } catch {
             return false
         }
-    }
-}
-
-struct PixelWordmark: View {
-    var size: CGFloat = 22
-
-    var body: some View {
-        Text("eqx").font(.pixel(size)).accessibilityLabel("eqx")
     }
 }

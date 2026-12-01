@@ -103,7 +103,7 @@ struct ParamRow: View {
                     store.mutate({ s in if effectIndex < s.effects.count { param.apply(&s.effects[effectIndex], v) } }, recordUndo: false)
                 }), in: param.range, onEditingChanged: { if $0 { store.beginUndoGroup() } })
                 .frame(minWidth: 160, maxWidth: 280)
-                Text(param.display(param.value)).font(.pixel(16.5)).foregroundStyle(.secondary).frame(width: 104, alignment: .trailing)
+                Text(param.display(param.value)).monospacedDigit().foregroundStyle(.secondary).frame(width: 76, alignment: .trailing)
             }
         }
     }
@@ -123,7 +123,7 @@ struct HeadphonesPage: View {
                 if let c = store.settings.correction {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(c.name).font(.pixel(22))
+                            Text(c.name).font(.title3.weight(.semibold))
                             Text("\(c.bands.count) filters · applied before your sound settings")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -320,9 +320,9 @@ struct AppVolumeRow: View {
             }), in: 0...2)
             .accessibilityLabel("\(app.display_name) volume")
             Text("\(Int((app.gain * 100).rounded()))%")
-                .font(.pixel(16.5))
+                .monospacedDigit()
                 .foregroundStyle(app.gain > 1 ? Palette.warning : .secondary)
-                .frame(width: 60, alignment: .trailing)
+                .frame(width: 44, alignment: .trailing)
         }
         .contextMenu {
             Button("Reset to 100%") { store.clearApp(key: app.key) }.disabled(!app.controlled)
