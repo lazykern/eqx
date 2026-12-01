@@ -36,7 +36,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         watchTimer?.invalidate()
         watchTimer = nil
-        store.message = ""
         onClose()
     }
 

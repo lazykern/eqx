@@ -274,7 +274,7 @@ struct EqGraph: View {
 
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         let n = store.settings.bands.count
-        guard n > 0 else { return .ignored }
+        guard n > 0, press.modifiers.isDisjoint(with: [.command, .control]) else { return .ignored }
         let shift = press.modifiers.contains(.shift)
         let option = press.modifiers.contains(.option)
         let backtab = press.characters == "\u{19}"

@@ -175,6 +175,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         controller.onClose = { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.window?.isVisible != true else { return }
+                self.store.message = ""
                 self.store.stop()
             }
         }
