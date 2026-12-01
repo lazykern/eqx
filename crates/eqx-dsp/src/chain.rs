@@ -1,6 +1,6 @@
 use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs, FilterType, ResponsePoint};
 use crate::denormal::FlushDenormals;
-use crate::effects::{EffectSpec, EffectState, MAX_EFFECTS};
+use crate::effects::{EffectSpec, EffectState, FX_LATENCY, MAX_EFFECTS};
 
 pub const MAX_BANDS: usize = 64;
 pub const MAX_CORRECTION_BANDS: usize = 32;
@@ -339,19 +339,56 @@ impl Bank {
     }
 }
 
+const DELAY: usize = 128;
+const _: () = assert!(FX_LATENCY < DELAY);
+
+#[derive(Clone, Copy)]
+struct Delay {
+    buf: [[f32; 2]; DELAY],
+    pos: usize,
+}
+
+impl Delay {
+    const fn new() -> Self {
+        Self { buf: [[0.0; 2]; DELAY], pos: 0 }
+    }
+
+    #[inline]
+    fn process(&mut self, a: f32, b: f32, d: usize) -> (f32, f32) {
+        self.buf[self.pos] = [a, b];
+        let [x, y] = self.buf[(self.pos + DELAY - d) % DELAY];
+        self.pos = (self.pos + 1) % DELAY;
+        (x, y)
+    }
+}
+
 /// One entry of the effect list. `on` is the fade position; a kind change at this position
-/// fades the old effect out, swaps in `next`, then fades it in.
+/// fades the old effect out, swaps in `next`, then fades it in. `dry` delays the input by the
+/// effect's latency so fades never mix misaligned signals. A change that would alter the
+/// effects latency (unarmed slot, pending `next` of another latency, dead latent slot) waits
+/// for the effects gate to close.
 struct FxSlot {
     st: EffectState,
     next: Option<EffectState>,
     on: f32,
     want_on: bool,
     live: bool,
+    armed: bool,
+    dry: Delay,
 }
 
 impl FxSlot {
     fn target(&self) -> f32 {
         if self.live && self.want_on && self.next.is_none() { 1.0 } else { 0.0 }
+    }
+
+    fn reserved(&self) -> usize {
+        self.st.latency_samples().max(self.next.as_ref().map_or(0, EffectState::latency_samples))
+    }
+
+    fn structural(&self) -> bool {
+        let lat = self.st.latency_samples();
+        !self.armed || (self.on == 0.0 && (self.next.as_ref().is_some_and(|n| n.latency_samples() != lat) || (!self.live && lat > 0)))
     }
 }
 
@@ -361,6 +398,12 @@ pub struct Chain {
     corr: Bank,
     sound: Bank,
     fx: Vec<FxSlot>,
+    fx_latency: usize,
+    fx_pad: Delay,
+    fx_dry: Delay,
+    fx_gate: f32,
+    fx_hold: usize,
+    bypass_dry: Delay,
     preamp: f32,
     target_preamp: f32,
     gain_l: f32,
@@ -388,6 +431,12 @@ impl Chain {
             corr: Bank::new(MAX_CORRECTION_BANDS + CORRECTION_EXTRA_BANDS),
             sound: Bank::new(MAX_BANDS),
             fx: Vec::with_capacity(MAX_EFFECTS),
+            fx_latency: 0,
+            fx_pad: Delay::new(),
+            fx_dry: Delay::new(),
+            fx_gate: 1.0,
+            fx_hold: 0,
+            bypass_dry: Delay::new(),
             preamp: 1.0,
             target_preamp: 1.0,
             gain_l: 1.0,
@@ -407,8 +456,9 @@ impl Chain {
         c
     }
 
+    /// Constant for the chain's lifetime: the effects stage always pads to `FX_LATENCY`.
     pub fn latency_samples(&self) -> usize {
-        self.limiter.lookahead_frames()
+        self.limiter.lookahead_frames() + FX_LATENCY
     }
 
     pub fn take_limiter_gr_db(&mut self) -> f32 {
@@ -445,9 +495,11 @@ impl Chain {
         let m = s.effects.len().min(MAX_EFFECTS);
         for (i, spec) in s.effects[..m].iter().enumerate() {
             let want_on = spec.enabled();
+            let others: usize = self.fx.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, f)| f.reserved()).sum();
+            let make = || EffectState::within(spec, sr, FX_LATENCY.saturating_sub(others));
             if i == self.fx.len() {
                 let on = if fresh && want_on { 1.0 } else { 0.0 };
-                self.fx.push(FxSlot { st: EffectState::new(spec, sr), next: None, on, want_on, live: true });
+                self.fx.push(FxSlot { st: make(), next: None, on, want_on, live: true, armed: fresh, dry: Delay::new() });
                 continue;
             }
             let slot = &mut self.fx[i];
@@ -456,16 +508,15 @@ impl Chain {
             slot.want_on = want_on;
             if let Some(next) = slot.next.as_mut() {
                 if !next.update(spec, sr) {
-                    *next = EffectState::new(spec, sr);
+                    *next = make();
                 }
-            } else if !slot.st.update(spec, sr) {
-                if silent || fresh {
-                    slot.st = EffectState::new(spec, sr);
+            } else if !slot.st.update(spec, sr) || (silent && want_on) {
+                let new = make();
+                if fresh || (silent && new.latency_samples() == slot.st.latency_samples()) {
+                    slot.st = new;
                 } else {
-                    slot.next = Some(EffectState::new(spec, sr));
+                    slot.next = Some(new);
                 }
-            } else if silent && want_on {
-                slot.st = EffectState::new(spec, sr);
             }
             if fresh {
                 if let Some(next) = slot.next.take() {
@@ -480,6 +531,7 @@ impl Chain {
         }
         if fresh {
             self.fx.truncate(m);
+            self.commit_fx();
         }
 
         let preamp_db = if s.auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
@@ -489,6 +541,28 @@ impl Chain {
             self.snap_levels();
         }
         self.limiter.set_ceiling_db(s.limiter_ceiling_db);
+    }
+
+    /// Applies every pending effect-list change that alters the effects latency; only safe
+    /// while the effects gate is closed or nothing has been heard yet.
+    fn commit_fx(&mut self) {
+        for slot in self.fx.iter_mut() {
+            if slot.on == 0.0
+                && let Some(next) = slot.next.take()
+            {
+                slot.st = next;
+            }
+            slot.armed = true;
+        }
+        while self.fx.last().is_some_and(|f| !f.live && f.on == 0.0) {
+            self.fx.pop();
+        }
+        let total = self.fx.iter().map(|f| f.st.latency_samples()).sum::<usize>();
+        debug_assert!(total <= FX_LATENCY, "effects latency {total} exceeds budget");
+        self.fx_latency = total.min(FX_LATENCY);
+        let fresh = self.processed_samples == 0;
+        self.fx_gate = if fresh { 1.0 } else { 0.0 };
+        self.fx_hold = if fresh { 0 } else { FX_LATENCY + 1 };
     }
 
     fn snap_levels(&mut self) {
@@ -531,6 +605,12 @@ impl Chain {
         dry[..buf.len()].copy_from_slice(buf);
         let alpha = self.smooth_alpha;
         let step = self.fade_step;
+        for slot in self.fx.iter_mut() {
+            if !slot.armed && slot.reserved() == 0 {
+                slot.armed = true;
+            }
+        }
+        let mut pending = self.fx.iter().any(FxSlot::structural);
         for frame in buf.as_chunks_mut::<2>().0 {
             if self.tick & 15 == 0 {
                 self.corr.glide(self.block_alpha);
@@ -540,38 +620,58 @@ impl Chain {
             self.preamp += (self.target_preamp - self.preamp) * alpha;
             let (a, b) = self.corr.process(frame[0] * self.preamp, frame[1] * self.preamp);
             let (mut a, mut b) = self.sound.process(a, b);
+            let (fx_in_a, fx_in_b) = (a, b);
+            if pending && self.fx_gate == 0.0 && self.fx_hold == 0 {
+                self.commit_fx();
+                pending = false;
+            }
             for slot in self.fx.iter_mut() {
+                if !slot.armed {
+                    continue;
+                }
+                let lat = slot.st.latency_samples();
+                if slot.on == 0.0
+                    && let Some(next) = slot.next.take_if(|n| n.latency_samples() == lat)
+                {
+                    slot.st = next;
+                }
+                let (da, db) = slot.dry.process(a, b, lat);
                 let target = slot.target();
-                if slot.on == 0.0 {
-                    if let Some(next) = slot.next.take() {
-                        slot.st = next;
-                        continue;
-                    }
-                    if target == 0.0 {
-                        continue;
-                    }
+                if slot.on == 0.0 && target == 0.0 {
+                    (a, b) = (da, db);
+                    continue;
                 }
                 slot.on = ramp(slot.on, target, step);
                 let (wa, wb) = slot.st.render(a, b);
-                if slot.on >= 1.0 {
-                    (a, b) = (wa, wb);
+                (a, b) = if slot.on >= 1.0 {
+                    (wa, wb)
                 } else {
                     let g = smoothstep(slot.on);
-                    a += (wa - a) * g;
-                    b += (wb - b) * g;
-                }
+                    (da + (wa - da) * g, db + (wb - db) * g)
+                };
             }
-            frame[0] = a;
-            frame[1] = b;
+            let (pa, pb) = self.fx_pad.process(a, b, FX_LATENCY - self.fx_latency);
+            let (da, db) = self.fx_dry.process(fx_in_a, fx_in_b, FX_LATENCY);
+            if self.fx_gate == 0.0 && self.fx_hold > 0 {
+                self.fx_hold -= 1;
+            }
+            self.fx_gate = ramp(self.fx_gate, if pending || self.fx_hold > 0 { 0.0 } else { 1.0 }, step);
+            (frame[0], frame[1]) = if self.fx_gate >= 1.0 {
+                (pa, pb)
+            } else {
+                let g = smoothstep(self.fx_gate);
+                (da + (pa - da) * g, db + (pb - db) * g)
+            };
         }
-        while self.fx.last().is_some_and(|f| !f.live && f.on == 0.0) {
+        while self.fx.last().is_some_and(|f| !f.live && f.on == 0.0 && f.st.latency_samples() == 0) {
             self.fx.pop();
         }
         let wet_target = if self.bypass { 0.0 } else { 1.0 };
         for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(dry.as_chunks::<2>().0) {
             self.gain_l += (self.target_gain_l - self.gain_l) * alpha;
             self.gain_r += (self.target_gain_r - self.gain_r) * alpha;
-            let (oa, ob, da, db) = self.limiter.process_frame_with_dry(f[0] * self.gain_l, f[1] * self.gain_r, d[0], d[1]);
+            let (d0, d1) = self.bypass_dry.process(d[0], d[1], FX_LATENCY);
+            let (oa, ob, da, db) = self.limiter.process_frame_with_dry(f[0] * self.gain_l, f[1] * self.gain_r, d0, d1);
             self.wet = ramp(self.wet, wet_target, step);
             (f[0], f[1]) = if self.wet >= 1.0 {
                 (oa, ob)
@@ -593,10 +693,15 @@ impl Chain {
                 slot.st = next;
             }
             slot.on = slot.target();
+            slot.dry = Delay::new();
         }
         self.fx.retain(|f| f.live);
         self.snap_levels();
         self.processed_samples = 0;
+        self.commit_fx();
+        self.fx_pad = Delay::new();
+        self.fx_dry = Delay::new();
+        self.bypass_dry = Delay::new();
         self.limiter.reset();
     }
 }

@@ -268,7 +268,7 @@ fn widener_width_zero_is_mono_and_one_is_identity() {
     let mut buf = sine_stereo(440.0, 0.4, 0.1, 0.5);
     let orig = buf.clone();
     run_effect(EffectSpec::Widener(WidenerParams { width: 1.0, ..Default::default() }), &mut buf);
-    let delay = Limiter::new(SR, 20.0).lookahead_frames() * 2;
+    let delay = Chain::new(SR).latency_samples() * 2;
     assert!(buf[delay..].iter().zip(&orig[..orig.len() - delay]).all(|(a, b)| (a - b).abs() < 1e-6));
     let mut mono_buf = orig.clone();
     run_effect(EffectSpec::Widener(WidenerParams { width: 0.0, ..Default::default() }), &mut mono_buf);
@@ -285,7 +285,7 @@ fn disabled_effects_and_bypass_are_transparent() {
     let c = CompressorParams { enabled: false, ..Default::default() };
     let mut buf = orig.clone();
     run_effect(EffectSpec::Compressor(c), &mut buf);
-    let delay = Limiter::new(SR, 20.0).lookahead_frames() * 2;
+    let delay = Chain::new(SR).latency_samples() * 2;
     assert_eq!(&buf[delay..], &orig[..orig.len() - delay]);
     let mut chain = Chain::new(SR);
     chain.apply(&EqSettings { effects: vec![EffectSpec::Widener(WidenerParams { width: 0.0, enabled: true })], bypass: true, limiter_ceiling_db: 20.0, ..Default::default() });
@@ -779,6 +779,20 @@ fn latent_effect_transitions_have_no_comb_and_constant_latency() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn oversampled_effects_beyond_the_latency_budget_fall_back_without_comb() {
+    let exciter = EffectSpec::Exciter(ExciterParams { amount: 0.0, ..Default::default() });
+    let tube = EffectSpec::Tube(TubeParams { drive: 0.0, mix: 1.0, ..Default::default() });
+    let two = EqSettings { effects: vec![exciter.clone(), tube.clone()], limiter_ceiling_db: 20.0, ..Default::default() };
+    let three = EqSettings { effects: vec![exciter.clone(), tube, exciter], ..two.clone() };
+    for freq in [2250.0, 9750.0] {
+        for (from, to) in [(&two, &three), (&three, &two)] {
+            let (ratio, l0, l1) = transition_dip(from, to, freq);
+            assert!(ratio > 0.9 && l0 == l1, "{freq} Hz: level {ratio:.3}, latency {l0} -> {l1}");
+        }
+    }
 }
 
 fn corr_db(c: &Correction, at: f64) -> f64 {
