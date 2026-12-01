@@ -30,7 +30,7 @@ pub enum LoadScope {
 pub enum Request {
     Status,
     Get,
-    Set { settings: EqSettings },
+    Set { settings: serde_json::Value, #[serde(default, skip_serializing_if = "std::ops::Not::not")] transient: bool },
     ListPresets,
     LoadPreset { name: String, #[serde(default)] scope: LoadScope },
     SavePreset { name: String },
@@ -148,6 +148,12 @@ pub struct Status {
     pub unsupported: u64,
     #[serde(default)]
     pub spectrum: Vec<f32>,
+}
+
+impl Request {
+    pub fn set(s: &EqSettings) -> Request {
+        Request::Set { settings: serde_json::to_value(s).unwrap_or_default(), transient: false }
+    }
 }
 
 impl Response {

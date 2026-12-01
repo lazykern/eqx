@@ -22,7 +22,7 @@ fn same(a: &EqSettings, b: &EqSettings) -> bool {
 
 pub fn push(client: &mut impl Api, app: &mut App) {
     app.last_edit = Instant::now();
-    match client.call(&Request::Set { settings: app.settings.clone() }) {
+    match client.call(&Request::set(&app.settings)) {
         Ok(r) if r.ok => {
             if let Some(s) = r.settings {
                 adopt(app, s);

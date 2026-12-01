@@ -608,8 +608,12 @@ fn ctl(args: &[String]) -> i32 {
                 }
             };
         }
-        Some("set") if args.len() > 1 => match serde_json::from_str(&args[1]) {
-            Ok(s) => Request::Set { settings: s },
+        Some("set") if args.len() > 1 => match serde_json::from_str::<serde_json::Value>(&args[1]) {
+            Ok(s) if s.is_object() => Request::Set { settings: s, transient: false },
+            Ok(_) => {
+                eprintln!("bad settings json: expected an object");
+                return 2;
+            }
             Err(e) => {
                 eprintln!("bad settings json: {e}");
                 return 2;

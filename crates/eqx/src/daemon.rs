@@ -253,6 +253,10 @@ fn resolve_output_name(uid: &str) -> String {
 }
 
 fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>) -> Response {
+    apply_settings_with(state, s, preset_name, true)
+}
+
+fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool) -> Response {
     let s = presets::sanitize(s);
     if let Some(e) = state.engine.as_mut() {
         sync_audio_units(e, &s, &mut state.au_slots);
@@ -260,7 +264,9 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
             return Response::err(err);
         }
     }
-    presets::save_current(&s);
+    if persist {
+        presets::save_current(&s);
+    }
     state.settings = s.clone();
     state.active_preset = preset_name.unwrap_or_else(|| "Custom".into());
     let _ = std::fs::write(config_dir().join("current_preset"), &state.active_preset);
@@ -589,14 +595,54 @@ fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> E
     }
 }
 
+/// RFC 7396 JSON merge patch.
+fn merge_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
+    let serde_json::Value::Object(patch) = patch else {
+        *target = patch;
+        return;
+    };
+    if !target.is_object() {
+        *target = serde_json::Value::Object(Default::default());
+    }
+    let obj = target.as_object_mut().unwrap();
+    for (k, v) in patch {
+        if v.is_null() {
+            obj.remove(&k);
+        } else {
+            merge_patch(obj.entry(k).or_insert(serde_json::Value::Null), v);
+        }
+    }
+}
+
+/// Applies a `Set` payload over the current settings. A payload that replaces `bands` without
+/// naming `solo_band` clears the solo, which is what full-object clients (that omit a `None`
+/// solo) have always meant. The correction is never changed by `Set`.
+fn patch_settings(current: &EqSettings, patch: serde_json::Value) -> Result<EqSettings, String> {
+    if !patch.is_object() {
+        return Err("settings must be a JSON object".into());
+    }
+    let clears_solo = patch.get("bands").is_some() && patch.get("solo_band").is_none();
+    let mut v = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    merge_patch(&mut v, patch);
+    let mut s: EqSettings = serde_json::from_value(v).map_err(|e| format!("bad settings: {e}"))?;
+    if clears_solo {
+        s.solo_band = None;
+    }
+    s.correction = current.correction.clone();
+    Ok(s)
+}
+
 fn handle(req: Request, state: &mut DaemonState) -> Response {
     match req {
         Request::Get => Response { ok: true, settings: Some(state.settings.clone()), ..Default::default() },
-        Request::Set { settings: mut s } => {
-            s.correction = state.settings.correction.clone();
+        Request::Set { settings: patch, transient } => {
+            let s = match patch_settings(&state.settings, patch) {
+                Ok(s) => s,
+                Err(e) => return Response::err(e),
+            };
             let same_sound = serde_json::to_value((&s.bands, &s.effects)).ok() == serde_json::to_value((&state.settings.bands, &state.settings.effects)).ok();
             let name = same_sound.then(|| state.active_preset.clone());
-            apply_settings(state, s, name)
+            apply_settings_with(state, s, name, !transient)
         }
         Request::Status => {
             state.last_ui_activity = Instant::now();
@@ -861,5 +907,58 @@ mod tests {
         let (s, preset) = settings_for_output(&base, "hp", &profiles, &corrections);
         assert_eq!(preset.as_deref(), Some("Bass boost"));
         assert_eq!(s.correction.unwrap().name, "HD 650");
+    }
+
+    fn wire_set(line: &str) -> (serde_json::Value, bool) {
+        match serde_json::from_str(line).unwrap() {
+            Request::Set { settings, transient } => (settings, transient),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    fn current() -> EqSettings {
+        EqSettings { bands: presets::load("Vocal").unwrap().bands, correction: Some(corr("HD 650")), preamp_db: -2.0, balance: 0.3, limiter_ceiling_db: -1.0, solo_band: Some(1), ..Default::default() }
+    }
+
+    #[test]
+    fn partial_set_only_changes_the_named_fields() {
+        let cur = current();
+        let (patch, transient) = wire_set(r#"{"cmd":"set","settings":{"preamp_db":3}}"#);
+        assert!(!transient);
+        let s = patch_settings(&cur, patch).unwrap();
+        assert_eq!(s.preamp_db, 3.0);
+        assert_eq!(s.bands, cur.bands);
+        assert_eq!(s.balance, 0.3);
+        assert_eq!(s.limiter_ceiling_db, -1.0);
+        assert_eq!(s.solo_band, Some(1));
+        assert_eq!(s.correction, cur.correction);
+    }
+
+    #[test]
+    fn full_object_set_behaves_like_a_replace() {
+        let cur = current();
+        let mut sent = EqSettings { bands: presets::load("Bass boost").unwrap().bands, preamp_db: 1.5, bypass: true, correction: Some(corr("other")), ..Default::default() };
+        let line = serde_json::to_string(&Request::set(&sent)).unwrap();
+        assert!(!line.contains("transient"));
+        let (patch, _) = wire_set(&line);
+        let s = patch_settings(&cur, patch).unwrap();
+        sent.correction = cur.correction.clone();
+        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::to_value(&sent).unwrap());
+        assert_eq!(s.solo_band, None, "an omitted solo_band alongside bands still clears the solo");
+    }
+
+    #[test]
+    fn merge_patch_follows_rfc7396() {
+        let mut v = serde_json::json!({"a": {"b": 1, "c": 2}, "d": [1, 2], "e": 1});
+        merge_patch(&mut v, serde_json::json!({"a": {"b": 5, "c": null}, "d": [3], "f": {"g": 1}}));
+        assert_eq!(v, serde_json::json!({"a": {"b": 5}, "d": [3], "e": 1, "f": {"g": 1}}));
+    }
+
+    #[test]
+    fn set_rejects_non_objects_and_reads_transient() {
+        assert!(patch_settings(&current(), serde_json::json!([1])).is_err());
+        assert!(patch_settings(&current(), serde_json::json!({"preamp_db": "loud"})).is_err());
+        let (_, transient) = wire_set(r#"{"cmd":"set","settings":{"bypass":true},"transient":true}"#);
+        assert!(transient);
     }
 }
