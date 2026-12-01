@@ -541,6 +541,8 @@ fn ctl(args: &[String]) -> i32 {
         Some("presets") => Request::ListPresets,
         Some("apps") => Request::ListApps,
         Some("outputs") => Request::ListOutputs,
+        Some("corrections") => Request::ListCorrections,
+        Some("quit") => Request::Quit,
         Some("output") if args.len() > 1 => Request::SetOutput { uid: args[1..].join(" ") },
         Some("au-list") => Request::ListAudioUnits,
         Some("au-add") if args.len() > 2 => Request::AddAudioUnit { subtype: args[1].clone(), manufacturer: args[2].clone() },
@@ -630,7 +632,7 @@ fn ctl(args: &[String]) -> i32 {
     }
 }
 
-pub(crate) fn launch_ui(args: &[String]) -> i32 {
+pub(crate) fn ui_binary() -> Option<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -641,7 +643,11 @@ pub(crate) fn launch_ui(args: &[String]) -> i32 {
         candidates.push(std::path::PathBuf::from(&home).join("Applications/eqx.app/Contents/MacOS/eqx-ui"));
     }
     candidates.push(std::path::PathBuf::from("/Applications/eqx.app/Contents/MacOS/eqx-ui"));
-    let Some(bin) = candidates.into_iter().find(|p| p.exists()) else {
+    candidates.into_iter().find(|p| p.exists())
+}
+
+pub(crate) fn launch_ui(args: &[String]) -> i32 {
+    let Some(bin) = ui_binary() else {
         eprintln!("eqx-ui binary not found; build with ./bundle.sh or ./bundle.sh install");
         return 1;
     };

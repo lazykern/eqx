@@ -49,6 +49,7 @@ pub enum Request {
     SetCorrection { correction: Option<Correction> },
     ImportCorrection { name: String, text: String },
     ListCorrections,
+    Quit,
     Subscribe,
 }
 

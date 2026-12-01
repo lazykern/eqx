@@ -191,13 +191,43 @@ fn start_engine(uid: Option<String>, settings: EqSettings, layout: &Layout) -> P
 
 pub fn run(no_menubar: bool) -> i32 {
     let worker = std::thread::spawn(|| std::process::exit(run_loop()));
-    if !no_menubar
-        && let Some(mtm) = objc2::MainThreadMarker::new()
-    {
-        crate::menubar::run_main(mtm);
+    if !no_menubar {
+        match crate::ui_binary() {
+            Some(bin) => supervise_menubar_ui(&bin),
+            None => {
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    crate::menubar::run_main(mtm);
+                }
+            }
+        }
     }
     let _ = worker.join();
     0
+}
+
+/// Runs the SwiftUI menu bar app as a child and restarts it if it crashes.
+/// A clean exit (the user quit it) is respected.
+fn supervise_menubar_ui(bin: &std::path::Path) {
+    let mut recent: Vec<Instant> = Vec::new();
+    loop {
+        let status = std::process::Command::new(bin).args(["--popover", "--managed"]).status();
+        match status {
+            Ok(s) if s.success() => return,
+            Ok(s) => eprintln!("menu bar app exited ({s}); restarting"),
+            Err(e) => {
+                eprintln!("cannot start menu bar app {}: {e}", bin.display());
+                return;
+            }
+        }
+        let now = Instant::now();
+        recent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+        recent.push(now);
+        if recent.len() >= 5 {
+            eprintln!("menu bar app keeps crashing; giving up");
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 struct DaemonState {
@@ -232,6 +262,7 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
     presets::save_current(&s);
     state.settings = s.clone();
     state.active_preset = preset_name.unwrap_or_else(|| "Custom".into());
+    let _ = std::fs::write(config_dir().join("current_preset"), &state.active_preset);
     state.status.active_preset = state.active_preset.clone();
     Response { ok: true, settings: Some(s), ..Default::default() }
 }
@@ -302,7 +333,7 @@ fn run_loop() -> i32 {
     let device_profiles = presets::load_device_profiles();
     let corrections = presets::load_corrections();
     let mut settings = presets::sanitize(presets::load_current());
-    let mut active_preset = String::new();
+    let mut active_preset = std::fs::read_to_string(config_dir().join("current_preset")).map(|t| t.trim().to_string()).unwrap_or_default();
     if let Ok(uid) = default_output_uid() {
         let (s, preset) = settings_for_output(&settings, &uid, &device_profiles, &corrections);
         settings = presets::sanitize(s);
@@ -558,7 +589,9 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
                 };
                 presets::save_corrections(&state.corrections);
             }
-            apply_settings(state, s, None)
+            let same_sound = serde_json::to_value((&s.bands, &s.effects)).ok() == serde_json::to_value((&state.settings.bands, &state.settings.effects)).ok();
+            let name = same_sound.then(|| state.active_preset.clone());
+            apply_settings(state, s, name)
         }
         Request::Status => {
             state.last_ui_activity = Instant::now();
@@ -648,6 +681,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Ok(()) => {
                 state.active_preset = name;
                 state.status.active_preset = state.active_preset.clone();
+                let _ = std::fs::write(config_dir().join("current_preset"), &state.active_preset);
                 Response::ok()
             }
             Err(e) => Response::err(e),
@@ -694,6 +728,14 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Err(e) => Response::err(e),
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), ..Default::default() },
+        Request::Quit => {
+            println!("quit requested");
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                std::process::exit(0);
+            });
+            Response::ok()
+        }
     }
 }
 

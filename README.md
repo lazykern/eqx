@@ -40,16 +40,25 @@ cd ..
 | Parametric EQ, up to 64 bands, 8 filter types | TUI bands panel |
 | Graphic 10-band and Basic bass/mids/treble | built-in presets |
 | Preamp / volume boost with limiter, balance | `p/P`, `< >` in the TUI |
-| AutoEQ headphone correction | `eqx autoeq search "hd 650"`, `eqx autoeq apply "hd 650"` |
+| Headphone correction (optional) | Headphones & Outputs page, or `eqx autoeq apply "hd 650"`; stored per output, separate from presets |
 | Spectrum analyzer | TUI |
 | Effects: compressor, bass enhancer, crossfeed, stereo widener, room reverb | TUI effects panel |
 | Hosting AudioUnit effects | `u` in the effects panel, or `eqx ctl au-add <subtype> <manufacturer>` |
 | Per-app volume | TUI apps panel, `eqx ctl appvol <bundle-id> 0.5` |
 | Output device switching | `eqx ctl outputs`, `eqx ctl output <uid>`; the engine follows the system default output |
 | Presets | 19 built-in (flat, genre curves, speech, night mode, bass enhancer, spatial); `s` to save, `n/N` to cycle; also `eqx ctl save|load <name>`; `eqx autoeq save "tin hifi p2" --as "Tin HiFi P2"` stores an AutoEQ profile as a preset without changing what you hear |
-| Menu bar icon | on/off, presets, output device, start at login, open the editor in Terminal |
+| Menu bar | on/off, output, correction, sound presets, quick effects, app volumes; ⌃⌥⌘E toggles eqx anywhere |
+| Editor window | Sound (Simple / Graphic / Parametric), Effects, Headphones & Outputs, App Volume; level-matched A/B compare, hold to hear original |
 
-The menu bar icon appears when the daemon runs (`eqx run --no-menubar` to skip it). **Start at login** can be toggled from the menu or with `eqx autostart on|off|status`.
+The menu bar app (`eqx-ui --popover`) is started by the daemon (`eqx run --no-menubar` to skip it); if the Swift binary is missing, a plain menu is used instead. Start at login: `eqx autostart on|off|status`.
+
+### How the sound is built
+
+```
+system audio -> correction (per output) -> sound EQ (preset) -> effects -> preamp, balance, limiter -> output
+```
+
+The correction evens out a specific headphone model using an AutoEQ measurement or an imported ParametricEQ.txt. It is saved per output in `corrections.json`, switches with the output, and is never touched by loading or saving a preset. It is optional: fit (especially with in-ears) and unit variation affect how well it works, and some people prefer their headphones as they are.
 
 Not possible without a driver: a named virtual device in System Settings, microphone EQ for other apps.
 
@@ -57,12 +66,12 @@ Not possible without a driver: a named virtual device in System Settings, microp
 
 ```
 eqx run | tui | doctor | selftest | apptest
-eqx ctl status|get|presets|apps|outputs|output <uid>|au-list|au-add <subtype> <mfr>|appvol <key> <gain>|appclear <key>|response <hz>|load <name>|save <name>|set '<json>'
-eqx autoeq search <name> | apply <name> [n] | save <name> [n] [--as <preset>] | file <ParametricEQ.txt>
+eqx ctl status|get|presets|apps|outputs|corrections|quit|output <uid>|au-list|au-add <subtype> <mfr>|appvol <key> <gain>|appclear <key>|response <hz>|load <name>|save <name>|set '<json>'
+eqx autoeq search <name> | apply <name> [n] | file <ParametricEQ.txt> | clear | save <name> [n] [--as <preset>]
 eqx autostart on|off|status
 ```
 
-`doctor` checks that capture works. `selftest` plays a tone and verifies the measured gain of EQ, preamp and filters. State lives in `~/.config/eqx` (socket, `current.json`, `presets/`, `apps.json`).
+`doctor` checks that capture works. `selftest` plays a tone and verifies the measured gain of EQ, preamp and filters. State lives in `~/.config/eqx` (socket, `current.json`, `corrections.json`, `device_profiles.json`, `presets/`, `apps.json`).
 
 ## Known limits
 

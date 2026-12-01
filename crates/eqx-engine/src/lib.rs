@@ -69,21 +69,74 @@ pub fn canonical_app_key(bundle_id: &str, pid: i32) -> String {
     bundle_id.to_string()
 }
 
+#[repr(C)]
+struct ProcBsdShortInfo {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+    status: u32,
+    comm: [u8; 16],
+    flags: u32,
+    uid: u32,
+    gid: u32,
+    ruid: u32,
+    rgid: u32,
+    svuid: u32,
+    svgid: u32,
+    rfu: u32,
+}
+
+unsafe extern "C" {
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, size: i32) -> i32;
+}
+
+fn parent_pid(pid: i32) -> Option<i32> {
+    const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+    let mut info = std::mem::MaybeUninit::<ProcBsdShortInfo>::zeroed();
+    let size = std::mem::size_of::<ProcBsdShortInfo>() as i32;
+    let n = unsafe { proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    if n != size {
+        return None;
+    }
+    let ppid = unsafe { info.assume_init() }.ppid as i32;
+    (ppid > 1 && ppid != pid).then_some(ppid)
+}
+
+fn running_app_name(pid: i32) -> Option<String> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    let name = app.localizedName()?.to_string();
+    let generic = name.is_empty() || name.eq_ignore_ascii_case("helper") || name.to_ascii_lowercase().ends_with(" helper") || name.contains("Helper (");
+    (!generic).then_some(name)
+}
+
+fn name_from_bundle_id(bundle_id: &str) -> Option<String> {
+    const GENERIC: [&str; 8] = ["helper", "client", "agent", "renderer", "gpu", "plugin", "xpc", "service"];
+    let parts: Vec<&str> = bundle_id.split('.').filter(|p| !p.is_empty()).collect();
+    let skip_prefix = if parts.len() > 2 { 2 } else { 0 };
+    let word = parts.iter().skip(skip_prefix).find(|p| !GENERIC.contains(&p.to_ascii_lowercase().as_str())).or(parts.get(1)).or(parts.first())?;
+    let mut c = word.chars();
+    Some(c.next()?.to_uppercase().chain(c).collect())
+}
+
 pub fn friendly_app_name(pid: i32, bundle_id: &str) -> String {
-    if pid > 0
-        && let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-        && let Some(name) = app.localizedName()
-    {
-        let s = name.to_string();
-        if !s.is_empty() {
-            return s;
+    let mut p = pid;
+    for _ in 0..4 {
+        if p <= 0 {
+            break;
+        }
+        if let Some(name) = running_app_name(p) {
+            return name;
+        }
+        match parent_pid(p) {
+            Some(pp) => p = pp,
+            None => break,
         }
     }
     let key = canonical_app_key(bundle_id, pid);
     if key.starts_with("pid:") {
         return format!("Process {pid}");
     }
-    key.rsplit('.').next().filter(|s| !s.is_empty()).unwrap_or(&key).to_string()
+    name_from_bundle_id(&key).unwrap_or(key)
 }
 
 impl AudioProcess {
@@ -787,7 +840,9 @@ mod tests {
         assert_eq!(canonical_app_key("com.apple.WebKit.GPU", 12), "com.apple.Safari");
         assert_eq!(canonical_app_key("company.thebrowser.Browser.helper", 12), "company.thebrowser.Browser");
         assert_eq!(canonical_app_key("", 42), "pid:42");
-        assert_eq!(friendly_app_name(-1, "com.spotify.client"), "client");
+        assert_eq!(friendly_app_name(-1, "com.spotify.client"), "Spotify");
+        assert_eq!(friendly_app_name(-1, "com.stablyai.orca.helper"), "Orca");
+        assert!(parent_pid(std::process::id() as i32).is_some());
         assert_eq!(friendly_app_name(999999, ""), "Process 999999");
     }
 
