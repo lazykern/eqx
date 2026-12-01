@@ -45,13 +45,17 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let fx = store.settings.effects.map { "\($0.title)\($0.isEnabled)" }.joined()
         return [outs, c, store.library.keys.joined(), store.activePreset, store.currentOutputName, store.presets.joined(), apps, fx,
                 "\(store.connected)", store.suggestion?.hit.name ?? "", UiPrefs.shared.accent,
-                PinnedPresets.current.joined(separator: ","), store.message].joined(separator: "|")
+                PinnedPresets.current.joined(separator: ","), store.message, "\(store.notices)"].joined(separator: "|")
     }
 
     private func rebuild() {
         signature = currentSignature()
         menu.removeAllItems()
         menu.addItem(hosted(MenuHeaderView(store: store)))
+        for n in store.notices {
+            guard let a = n.action, let t = n.actionTitle else { continue }
+            menu.addItem(item(t) { [weak self] in self?.store.perform(a) })
+        }
         if !store.message.isEmpty {
             let text = store.message.count > 70 ? String(store.message.prefix(69)) + "…" : store.message
             let err = NSMenuItem(title: text, action: nil, keyEquivalent: "")
@@ -73,14 +77,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                     menu.addItem(hosted(MenuAppRow(store: store, app: app)))
                 }
             }
-        } else {
-            let off = NSMenuItem(title: "eqx isn't running", action: nil, keyEquivalent: "")
-            off.isEnabled = false
-            menu.addItem(off)
-            menu.addItem(item("Start eqx") { [weak self] in
-                guard let self else { return }
-                DaemonLauncher.start(store: self.store)
-            })
         }
 
         menu.addItem(.separator())

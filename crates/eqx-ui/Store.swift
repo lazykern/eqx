@@ -39,6 +39,13 @@ final class EqxStore {
     private var holdPressed = false
     private var activePresetName = ""
 
+    var engine = EngineHealth()
+    var callsBypass = true
+    var calls: [CallApp] = []
+    var deviceBypass = false
+    var deviceOff: Set<String> = []
+    var fallbackPreset: String? = nil
+
     var peakOutL: Double = -90.0
     var peakOutR: Double = -90.0
     var clipL = false
@@ -94,6 +101,39 @@ final class EqxStore {
 
     /// True while a window or the menu is visible: meters, spectrum and the apps/outputs lists update.
     var isLive: Bool { meters != nil }
+
+    var notices: [StatusNotice] {
+        StatusNotice.all(connected: connected, engine: engine, deviceBypass: deviceBypass, calls: calls)
+    }
+
+    /// The editor shows offline as a whole page, so its banner carries only engine problems.
+    var editorBanners: [StatusNotice] { notices.filter { $0.kind == .problem && $0.id != "offline" } }
+
+    var sidebarNotes: [StatusNotice] { notices.filter { $0.kind == .quiet } }
+
+    /// Dimmed whenever audio is not being processed, including engine problems and an output that is off.
+    var menuBarIcon: (dimmed: Bool, description: String) {
+        guard connected else { return (true, "eqx not running") }
+        if settings.bypass || holdBypass { return (true, "eqx off") }
+        if engine.state == .no_permission || engine.state == .error { return (true, "eqx needs attention") }
+        if deviceBypass { return (true, "eqx off for this output") }
+        return (false, "eqx on")
+    }
+
+    var powerLabel: String { connected ? (settings.bypass ? "eqx off" : "eqx on") : "offline" }
+
+    func perform(_ action: StatusNotice.Action) {
+        switch action {
+        case .openPrivacySettings: Self.openPrivacySettings()
+        case .startDaemon: DaemonLauncher.start(store: self)
+        }
+    }
+
+    static func openPrivacySettings() {
+        for s in ["x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture", "x-apple.systempreferences:com.apple.preference.security?Privacy"] {
+            if let u = URL(string: s), NSWorkspace.shared.open(u) { return }
+        }
+    }
 
     private var busy: Bool { dirty || setQueued || inFlight || !ops.isEmpty }
 
@@ -165,6 +205,7 @@ final class EqxStore {
 
     private func applyStatus(_ st: Status) {
         status = st
+        applyHealth(engine: st.engine, callsBypass: st.calls_bypass, calls: st.calls, deviceBypass: st.device_bypass)
         if st.output_uid != lastOutputUid {
             lastOutputUid = st.output_uid
             refreshOutputs()
@@ -185,6 +226,9 @@ final class EqxStore {
         comparing = ev.compare != nil
         compareIsB = ev.compare == "b"
         levelMatch = ev.match_loudness
+        applyHealth(engine: ev.engine, callsBypass: ev.calls_bypass, calls: ev.calls, deviceBypass: ev.device_bypass)
+        if let d = ev.device_off { deviceOff = Set(d) }
+        fallbackPreset = ev.fallback_preset
 
         if full {
             epoch += 1
@@ -200,6 +244,14 @@ final class EqxStore {
         } else if ev.rev >= rev {
             adopt(ev.settings, rev: ev.rev)
         }
+    }
+
+    private func applyHealth(engine e: EngineHealth?, callsBypass cb: Bool?, calls c: [CallApp]?, deviceBypass db: Bool?) {
+        let e = e ?? EngineHealth()
+        if e != engine { engine = e }
+        if let cb, cb != callsBypass { callsBypass = cb }
+        if (c ?? []) != calls { calls = c ?? [] }
+        if (db ?? false) != deviceBypass { deviceBypass = db ?? false }
     }
 
     private func adopt(_ s: EqSettings, rev r: UInt64) {

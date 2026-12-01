@@ -4,18 +4,22 @@ struct MenuHeaderView: View {
     @Bindable var store: EqxStore
 
     var body: some View {
-        HStack(spacing: 8) {
-            Text("eqx").font(.pixel(22)).foregroundStyle(Palette.ink)
-            Spacer()
-            if store.connected && !store.settings.bypass { OutputMeter(store: store) }
-            Toggle("Enabled", isOn: Binding(get: { !store.settings.bypass }, set: { store.setEnabled($0) }))
-                .toggleStyle(MenuSwitchStyle())
-                .labelsHidden()
-                .disabled(!store.connected)
-                .help("Turn eqx on or off (⌃⌥⌘E)")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("eqx").font(.pixel(22)).foregroundStyle(Palette.ink)
+                Spacer()
+                if store.connected && !store.settings.bypass { OutputMeter(store: store) }
+                Toggle("Enabled", isOn: Binding(get: { !store.settings.bypass }, set: { store.setEnabled($0) }))
+                    .toggleStyle(MenuSwitchStyle())
+                    .labelsHidden()
+                    .disabled(!store.connected)
+                    .help("Turn eqx on or off (⌃⌥⌘E)")
+            }
+            .frame(height: 30)
+            ForEach(store.notices) { NoticeLine(notice: $0) }
         }
         .padding(.leading, 24).padding(.trailing, 16)
-        .frame(height: 30)
+        .padding(.bottom, store.notices.isEmpty ? 0 : 6)
     }
 }
 
