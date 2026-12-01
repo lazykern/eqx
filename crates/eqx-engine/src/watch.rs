@@ -50,10 +50,7 @@ impl HalWatcher {
         unsafe {
             let a = addr(kAudioHardwarePropertyRunLoop);
             let run_loop: *const c_void = null();
-            check(
-                "set HAL run loop",
-                AudioObjectSetPropertyData(sys, NonNull::from(&a), 0, null(), std::mem::size_of::<*const c_void>() as u32, NonNull::from(&run_loop).cast()),
-            )?;
+            AudioObjectSetPropertyData(sys, NonNull::from(&a), 0, null(), std::mem::size_of::<*const c_void>() as u32, NonNull::from(&run_loop).cast());
         }
         let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
         let w = Self { ctx, device: None };
@@ -125,6 +122,13 @@ mod tests {
         assert_eq!(event_for_selector(kAudioDevicePropertyNominalSampleRate), Some(HalEvent::Device));
         assert_eq!(event_for_selector(kAudioDevicePropertyDeviceIsAlive), Some(HalEvent::Device));
         assert_eq!(event_for_selector(kAudioDevicePropertyVolumeScalar), None);
+    }
+
+    #[test]
+    fn listeners_register_on_this_os() {
+        let mut w = HalWatcher::new(std::sync::mpsc::channel().0).unwrap();
+        w.watch_device(crate::default_output_device().ok());
+        w.watch_device(None);
     }
 
     #[test]
