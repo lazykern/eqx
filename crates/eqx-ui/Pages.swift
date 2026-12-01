@@ -60,6 +60,7 @@ struct EffectsPage: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -230,6 +231,7 @@ struct HeadphonesPage: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
             if case .success(let url) = result {
                 let ok = url.startAccessingSecurityScopedResource()
@@ -245,7 +247,7 @@ struct HeadphonesPage: View {
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [6]))
                     .overlay(Text("Drop a ParametricEQ.txt file").font(.headline).padding(8).background(.regularMaterial, in: Capsule()))
                     .padding(8)
                     .allowsHitTesting(false)
@@ -313,6 +315,7 @@ struct AppsPage: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 }
 
@@ -354,5 +357,79 @@ struct AppVolumeRow: View {
         .contextMenu {
             Button("Reset to 100%") { store.clearApp(key: app.key) }.disabled(!app.controlled)
         }
+    }
+}
+
+// MARK: Settings
+
+struct SettingsPage: View {
+    @Bindable var store: EqxStore
+    @State private var custom = Palette.accent
+
+    var body: some View {
+        let prefs = UiPrefs.shared
+        Form {
+            Section {
+                HStack(spacing: 10) {
+                    ForEach(UiPrefs.choices, id: \.id) { choice in
+                        AccentSwatch(label: choice.label, color: color(for: choice.id), selected: prefs.accent == choice.id) {
+                            prefs.setAccent(choice.id)
+                        }
+                    }
+                    ColorPicker(selection: Binding(get: { custom }, set: { c in
+                        custom = c
+                        prefs.setAccent(c.hexString)
+                    }), supportsOpacity: false) {
+                        Text("Custom").font(.caption).foregroundStyle(prefs.isCustom ? Palette.ink : .secondary)
+                    }
+                    .fixedSize()
+                }
+            } header: {
+                Text("Accent")
+            } footer: {
+                Text("Used for the parts that are live: the EQ curve, switches, the selected band and meter peaks. The terminal UI uses it too (:accent).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("General") {
+                SwitchRow(isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) })) {
+                    Text("Start at Login")
+                }
+                Button("Show Setup Assistant…") {
+                    NotificationCenter.default.post(name: .eqxShowOnboarding, object: nil)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .onAppear { store.refreshLogin() }
+    }
+
+    private func color(for id: String) -> Color {
+        switch id {
+        case "blue": return Color(hex: 0x2F6BFF)
+        case "system": return Color(nsColor: .controlAccentColor)
+        default: return Color(hex: 0xFF6B3D)
+        }
+    }
+}
+
+struct AccentSwatch: View {
+    var label: String
+    var color: Color
+    var selected: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(color)
+                    .frame(width: 44, height: 26)
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? Palette.ink : Palette.hairline, lineWidth: selected ? 2 : 1))
+                Text(label).font(.caption).foregroundStyle(selected ? Palette.ink : .secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

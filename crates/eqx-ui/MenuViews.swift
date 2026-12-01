@@ -5,7 +5,7 @@ struct MenuHeaderView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("eqx").font(.system(size: 13, weight: .bold))
+            Text("eqx").font(.pixel(16)).foregroundStyle(Palette.ink)
             Spacer()
             if store.connected && !store.settings.bypass { OutputMeter(store: store) }
             Toggle("Enabled", isOn: Binding(get: { !store.settings.bypass }, set: { store.setEnabled($0) }))
@@ -61,7 +61,7 @@ struct DeviceIcon: View {
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(selected ? Color.white : Color.primary)
             .frame(width: 24, height: 24)
-            .background(Circle().fill(selected ? Color.accentColor : Color.primary.opacity(0.1)))
+            .background(Circle().fill(selected ? Palette.accent : Color.primary.opacity(0.1)))
     }
 }
 
@@ -85,8 +85,7 @@ struct MenuAppRow: View {
             .controlSize(.mini)
             .accessibilityLabel("\(app.display_name) volume")
             Text("\(Int((app.gain * 100).rounded()))%")
-                .font(.caption)
-                .monospacedDigit()
+                .font(.pixel(11))
                 .foregroundStyle(app.gain > 1 ? Palette.warning : .secondary)
                 .frame(width: 36, alignment: .trailing)
         }
@@ -102,7 +101,7 @@ struct MenuAppRow: View {
 struct MenuSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Capsule()
-            .fill(configuration.isOn ? Color.accentColor : Color.primary.opacity(0.18))
+            .fill(configuration.isOn ? Palette.accent : Color.primary.opacity(0.18))
             .frame(width: 30, height: 18)
             .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                 Circle().fill(.white).shadow(color: .black.opacity(0.2), radius: 1, y: 0.5).padding(2)

@@ -119,8 +119,8 @@ struct PresetTiles: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(active ? Color.accentColor : Color.clear, lineWidth: 1.5))
+                    .background(active ? Palette.accent.opacity(0.14) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(active ? Palette.accent : Color.clear, lineWidth: 1.5))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -192,7 +192,7 @@ struct SuggestionBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "headphones").font(.title2).foregroundStyle(Color.accentColor)
+            Image(systemName: "headphones").font(.title2).foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Correct for \(suggestion.hit.name)?").font(.body.weight(.semibold))
                 Text("Optional. Evens out the tuning of your headphones based on a lab measurement (by \(suggestion.hit.source)). Your sound settings stay as they are, and you can turn it off any time.")
@@ -205,7 +205,7 @@ struct SuggestionBanner: View {
                 .disabled(store.autoEqApplying != nil)
         }
         .padding(12)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .background(Palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -278,7 +278,7 @@ struct Fader: View {
                     Capsule().fill(Color.primary.opacity(0.1)).frame(width: 4)
                     Rectangle().fill(Color.primary.opacity(0.25)).frame(width: 12, height: 1).position(x: geo.size.width / 2, y: h / 2)
                     Capsule()
-                        .fill(Color.accentColor)
+                        .fill(Palette.accent)
                         .frame(width: 4, height: abs(thumbY - h / 2))
                         .position(x: geo.size.width / 2, y: (thumbY + h / 2) / 2)
                     RoundedRectangle(cornerRadius: 3)
@@ -371,8 +371,8 @@ struct BandStrip: View {
                             .opacity(b.enabled ? 1 : 0.45)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(sel ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
-                            .overlay(Capsule().strokeBorder(sel ? Color.accentColor : .clear))
+                            .background(sel ? Palette.accent.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
+                            .overlay(Capsule().strokeBorder(sel ? Palette.accent : .clear))
                         }
                         .buttonStyle(.plain)
                     }

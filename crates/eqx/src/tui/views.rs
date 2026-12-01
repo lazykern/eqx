@@ -635,7 +635,7 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 Line::styled(" Global & Vim Motions (All Tabs)", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
                 Line::from("  1-5 / gt gT Tab Switch tab · Ctrl+q / Ctrl+c / :q quit (Esc cancels)"),
                 Line::from("  gg / G / ^d ^u  Jump top/bottom · Half-page jump or ±3 dB EQ gain"),
-                Line::from("  :               Command line (:preset :save :autoeq :preamp :flat :theme)"),
+                Line::from("  :               Command line (:preset :save :autoeq :preamp :theme :accent)"),
                 Line::from("  b / A / C       Bypass / Toggle A-B / Copy current to other A-B slot"),
                 Line::from("  u / Ctrl+r      Undo / Redo (500ms coalesced, 50 steps)"),
                 Line::from("  p / s / o / T   Quick Preset / Save / Quick Output / Cycle Theme"),

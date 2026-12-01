@@ -16,6 +16,8 @@ struct StudioView: View {
                     Label(p.title, systemImage: p.symbol).tag(p.rawValue)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Palette.panel)
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
             .safeAreaInset(edge: .top) { Color.clear.frame(height: 12) }
             .safeAreaInset(edge: .bottom) {
@@ -36,16 +38,19 @@ struct StudioView: View {
                     case .effects: EffectsPage(store: store)
                     case .headphones: HeadphonesPage(store: store)
                     case .apps: AppsPage(store: store)
+                    case .settings: SettingsPage(store: store)
                     }
                 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .background(Palette.canvas)
             .ignoresSafeArea(.container, edges: .top)
             .overlay(alignment: .top) { MessageBanner(store: store).padding(.horizontal, 20) }
             .animation(.easeOut(duration: 0.15), value: store.message.isEmpty)
         }
         .toolbar(.hidden, for: .windowToolbar)
+        .tint(Palette.accent)
         .sheet(isPresented: $saving) { SavePresetSheet(store: store, isPresented: $saving) }
         .sheet(isPresented: $showOnboarding) { OnboardingView(store: store) { onboarded = true; showOnboarding = false } }
         .onAppear { if !onboarded { showOnboarding = true } }
@@ -216,7 +221,7 @@ struct HoldToBypassButton: View {
 
     var body: some View {
         Label(store.holdBypass ? "Hearing original" : "Hold to hear original", systemImage: store.holdBypass ? "ear.fill" : "ear")
-            .foregroundStyle(store.holdBypass ? Color.accentColor : .secondary)
+            .foregroundStyle(store.holdBypass ? Palette.accent : .secondary)
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in store.setHoldBypass(true) }

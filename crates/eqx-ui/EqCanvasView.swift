@@ -191,7 +191,7 @@ struct EqGraph: View {
         fill.addLine(to: CGPoint(x: r.maxX, y: r.midY))
         fill.addLine(to: CGPoint(x: r.minX, y: r.midY))
         fill.closeSubpath()
-        let color: Color = off ? .secondary : .accentColor
+        let color: Color = off ? .secondary : Palette.accent
         ctx.fill(fill, with: .color(color.opacity(off ? 0.04 : 0.12)))
         ctx.stroke(main, with: .color(color.opacity(off ? 0.5 : 1)), lineWidth: 2)
     }
@@ -204,7 +204,7 @@ struct EqGraph: View {
         p.addLine(to: CGPoint(x: r.maxX, y: r.midY))
         p.addLine(to: CGPoint(x: r.minX, y: r.midY))
         p.closeSubpath()
-        ctx.fill(p, with: .color(Color.accentColor.opacity(0.15)))
+        ctx.fill(p, with: .color(Palette.accent.opacity(0.15)))
     }
 
     // MARK: Nodes
@@ -221,9 +221,9 @@ struct EqGraph: View {
         let pos = CGPoint(x: x(band.freq, plot), y: nodeY(band, plot))
         ZStack {
             Circle()
-                .fill(selected ? Color.accentColor : Color(nsColor: .controlBackgroundColor))
+                .fill(selected ? Palette.accent : Palette.panel)
             Circle()
-                .strokeBorder(band.enabled ? Color.accentColor : Color.secondary, lineWidth: 1.5)
+                .strokeBorder(band.enabled ? Palette.accent : Color.secondary, lineWidth: 1.5)
             Text("\(idx + 1)")
                 .font(.system(size: 9, weight: .semibold).monospacedDigit())
                 .foregroundStyle(selected ? Color.white : (band.enabled ? Color.primary : Color.secondary))
@@ -394,7 +394,7 @@ struct MiniCurve: View {
                 let pt = CGPoint(x: CGFloat(t) * r.width, y: r.midY - CGFloat((db / range).clamped(to: -1...1)) * r.height / 2)
                 if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
             }
-            ctx.stroke(p, with: .color(.accentColor), lineWidth: 1.5)
+            ctx.stroke(p, with: .color(Palette.accent), lineWidth: 1.5)
         }
     }
 }

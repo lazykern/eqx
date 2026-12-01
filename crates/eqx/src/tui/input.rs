@@ -317,6 +317,18 @@ fn execute_command(app: &mut App, client: &mut impl Api, raw: &str) -> bool {
             save_theme(next_kind);
             app.message = format!("theme: {}", next_kind.name());
         }
+        "accent" => {
+            use crate::tui::theme::{parse_accent, save_accent, Theme, ThemeKind, ACCENT_NAMES};
+            match parse_accent(arg) {
+                Some(color) if !arg.is_empty() => {
+                    save_accent(arg);
+                    app.theme = Theme::eqx(color);
+                    save_theme(ThemeKind::Eqx);
+                    app.message = format!("accent: {}", arg.to_ascii_lowercase());
+                }
+                _ => app.message = format!("usage: :accent <{}|#RRGGBB>", ACCENT_NAMES.join("|")),
+            }
+        }
         _ => {
             app.message = format!("unknown command :{trimmed}");
         }

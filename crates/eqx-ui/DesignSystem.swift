@@ -2,15 +2,93 @@ import AppKit
 import SwiftUI
 
 enum Palette {
-    static let graphBackground = Color(nsColor: .controlBackgroundColor)
-    static let grid = Color.primary.opacity(0.07)
-    static let gridStrong = Color.primary.opacity(0.16)
-    static let axisLabel = Color.secondary
-    static let spectrum = Color.primary.opacity(0.10)
-    static let spectrumLine = Color.primary.opacity(0.22)
-    static let correction = Color.secondary
-    static let warning = Color(nsColor: .systemOrange)
-    static let clip = Color(nsColor: .systemRed)
+    static let canvas = Color(hex: 0x000000)
+    static let panel = Color(hex: 0x17171A)
+    static let raised = Color(hex: 0x222226)
+    static let hairline = Color(hex: 0x3D3D42)
+    static let ink = Color(hex: 0xF5F2EB)
+    static var accent: Color { UiPrefs.shared.accentColor }
+    static let graphBackground = panel
+    static let grid = ink.opacity(0.07)
+    static let gridStrong = ink.opacity(0.16)
+    static let axisLabel = ink.opacity(0.5)
+    static let spectrum = ink.opacity(0.08)
+    static let spectrumLine = ink.opacity(0.2)
+    static let correction = ink.opacity(0.55)
+    static let warning = Color(hex: 0xFFB340)
+    static let clip = Color(hex: 0xFF453A)
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+
+    init?(hexString: String) {
+        let h = hexString.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "#", with: "")
+        guard h.count == 6, let v = UInt32(h, radix: 16) else { return nil }
+        self.init(hex: v)
+    }
+
+    var hexString: String {
+        let c = NSColor(self).usingColorSpace(.sRGB) ?? .black
+        return String(format: "#%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
+    }
+}
+
+extension Font {
+    /// Departure Mono for numbers, readouts and short labels. Body text stays in the system font.
+    static func pixel(_ size: CGFloat) -> Font {
+        PixelFont.register()
+        return .custom(PixelFont.postScriptName, size: size)
+    }
+}
+
+/// UI preferences shared with the terminal UI through ~/.config/eqx/ui.json.
+@Observable
+final class UiPrefs: @unchecked Sendable {
+    static let shared = UiPrefs()
+
+    static let choices: [(id: String, label: String)] = [("orange", "eqx orange"), ("blue", "Blue"), ("system", "macOS accent")]
+
+    private(set) var accent = "orange"
+
+    private var url: URL {
+        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/eqx/ui.json")
+    }
+
+    init() { reload() }
+
+    var accentColor: Color {
+        switch accent {
+        case "orange": return Color(hex: 0xFF6B3D)
+        case "blue": return Color(hex: 0x2F6BFF)
+        case "system": return Color(nsColor: .controlAccentColor)
+        default: return Color(hexString: accent) ?? Color(hex: 0xFF6B3D)
+        }
+    }
+
+    var isCustom: Bool { !Self.choices.contains { $0.id == accent } }
+
+    func reload() {
+        let value = readJSON()["accent"] as? String ?? "orange"
+        if value != accent { accent = value }
+    }
+
+    func setAccent(_ value: String) {
+        accent = value.lowercased()
+        var dict = readJSON()
+        dict["accent"] = accent
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func readJSON() -> [String: Any] {
+        guard let data = try? Data(contentsOf: url), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return obj
+    }
 }
 
 enum SoundMode: String, CaseIterable, Identifiable {
@@ -21,7 +99,7 @@ enum SoundMode: String, CaseIterable, Identifiable {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case sound, effects, headphones, apps
+    case sound, effects, headphones, apps, settings
     var id: String { rawValue }
 
     var title: String {
@@ -30,6 +108,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .effects: return "Effects"
         case .headphones: return "Headphones & Outputs"
         case .apps: return "App Volume"
+        case .settings: return "Settings"
         }
     }
 
@@ -39,6 +118,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .effects: return "wand.and.stars"
         case .headphones: return "headphones"
         case .apps: return "speaker.wave.2"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -153,9 +233,10 @@ extension View {
     }
 }
 
-/// Two thin output bars plus a clip light. Click clears the clip latch.
+/// Two segmented output bars plus a clip light. Click clears the clip latch.
 struct OutputMeter: View {
     @Bindable var store: EqxStore
+    private static let segments = 14
 
     var body: some View {
         HStack(spacing: 6) {
@@ -163,10 +244,10 @@ struct OutputMeter: View {
                 bar(store.peakOutL)
                 bar(store.peakOutR)
             }
-            .frame(width: 54)
-            Circle()
-                .fill(store.clipL || store.clipR ? Palette.clip : Color.primary.opacity(0.15))
-                .frame(width: 7, height: 7)
+            .frame(width: 56)
+            Rectangle()
+                .fill(store.clipL || store.clipR ? Palette.clip : Palette.hairline)
+                .frame(width: 6, height: 6)
         }
         .contentShape(Rectangle())
         .onTapGesture { store.clearClip() }
@@ -177,16 +258,21 @@ struct OutputMeter: View {
     }
 
     private func bar(_ db: Double) -> some View {
-        GeometryReader { geo in
-            let frac = ((db + 60) / 60).clamped(to: 0...1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.12))
-                Capsule()
-                    .fill(db > -1 ? Palette.clip : (db > -9 ? Color(nsColor: .systemYellow) : Color(nsColor: .systemGreen)))
-                    .frame(width: geo.size.width * frac)
+        let n = Self.segments
+        let lit = Int((((db + 60) / 60).clamped(to: 0...1) * Double(n)).rounded())
+        return HStack(spacing: 1) {
+            ForEach(0..<n, id: \.self) { i in
+                Rectangle().fill(i < lit ? segmentColor(i, of: n) : Palette.ink.opacity(0.1))
             }
         }
         .frame(height: 3)
+    }
+
+    private func segmentColor(_ i: Int, of n: Int) -> Color {
+        let top = Double(i + 1) / Double(n) * 60 - 60
+        if top > -1 { return Palette.clip }
+        if top > -9 { return Palette.accent }
+        return Palette.ink.opacity(0.85)
     }
 }
 
