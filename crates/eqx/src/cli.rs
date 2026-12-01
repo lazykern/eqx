@@ -5,7 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, EffectSpec, EqSettings, FilterType};
 use serde_json::{Map, Value, json};
 
-use crate::proto::{AutoEqHit, Client, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, socket_path};
+use crate::proto::{AutoEqHit, CallApp, Client, EngineHealth, EngineState, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, socket_path};
 use crate::{autoeq, presets};
 
 #[derive(Parser, Debug)]
@@ -63,6 +63,11 @@ pub enum Cmd {
     /// Per-app volume
     #[command(subcommand)]
     App(AppCmd),
+    /// Play apps in a call (mic and sound in use) unprocessed: on, off or status
+    Calls {
+        #[arg(value_enum, default_value = "status")]
+        action: CallsAction,
+    },
     /// Run, stop and check the daemon
     #[command(subcommand)]
     Daemon(DaemonCmd),
@@ -186,6 +191,13 @@ pub enum CompareAction {
     B,
     Off,
     Store,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallsAction {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -722,6 +734,7 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Output(c) => output(&mut ctx, c),
         Cmd::Correction(c) => correction(&mut ctx, c),
         Cmd::App(c) => app(&mut ctx, c),
+        Cmd::Calls { action } => calls(&mut ctx, action),
     };
     match res {
         Ok(()) => 0,
@@ -752,6 +765,7 @@ fn status(ctx: &mut Ctx) -> Res {
     let st = r.status.unwrap_or_default();
     let s = ctx.settings()?;
     println!("eqx         {}", if s.bypass { "off" } else { "on" });
+    println!("engine      {}", engine_label(&st.engine));
     println!("preset      {}", or_dash(&st.active_preset));
     if st.output_uid.is_empty() {
         println!("output      none (engine not running)");
@@ -762,6 +776,43 @@ fn status(ctx: &mut Ctx) -> Res {
     println!("preamp      {}{}", fmt_db(s.preamp_db), if s.auto_preamp { " (auto)" } else { "" });
     let fx: Vec<&str> = s.effects.iter().filter(|e| e.enabled()).map(|e| e.name()).collect();
     println!("effects     {}", if fx.is_empty() { "none".into() } else { fx.join(", ") });
+    println!("calls       {}", calls_label(st.calls_bypass, &st.calls));
+    Ok(())
+}
+
+pub fn engine_label(h: &EngineHealth) -> String {
+    let state = match h.state {
+        EngineState::Running => "running",
+        EngineState::Starting => "starting",
+        EngineState::Idle => "idle (no usable output)",
+        EngineState::NoPermission => "no permission",
+        EngineState::Error => "error",
+    };
+    match &h.message {
+        Some(m) => format!("{state}: {m}"),
+        None => state.to_string(),
+    }
+}
+
+pub fn calls_label(bypass: bool, calls: &[CallApp]) -> String {
+    if !bypass {
+        return "processed (bypass off)".into();
+    }
+    if calls.is_empty() {
+        return "unprocessed during calls (none now)".into();
+    }
+    let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+    format!("unprocessed during calls (in a call: {})", names.join(", "))
+}
+
+fn calls(ctx: &mut Ctx, action: CallsAction) -> Res {
+    let bypass = match action {
+        CallsAction::On => Some(true),
+        CallsAction::Off => Some(false),
+        CallsAction::Status => None,
+    };
+    let r = ctx.call(&Request::Calls { bypass })?;
+    ctx.show(&r, |r| println!("calls  {}", calls_label(r.calls_bypass.unwrap_or(false), r.calls.as_deref().unwrap_or_default())));
     Ok(())
 }
 
@@ -1232,6 +1283,23 @@ mod tests {
         assert!(matches!(cmd(&["raw", r#"{"cmd":"status"}"#]), Cmd::Raw { .. }));
         assert!(matches!(cmd(&["autostart", "on"]), Cmd::Autostart(AutostartCmd::On { app: None })));
         assert!(parse(&["bogus"]).is_err());
+    }
+
+    #[test]
+    fn calls_command_parses_and_labels() {
+        assert!(matches!(cmd(&["calls", "on"]), Cmd::Calls { action: CallsAction::On }));
+        assert!(matches!(cmd(&["calls", "off"]), Cmd::Calls { action: CallsAction::Off }));
+        assert!(matches!(cmd(&["calls", "status"]), Cmd::Calls { action: CallsAction::Status }));
+        assert!(matches!(cmd(&["calls"]), Cmd::Calls { action: CallsAction::Status }));
+        assert!(parse(&["calls", "maybe"]).is_err());
+        assert!(parse(&["calls", "status", "--json"]).unwrap().json);
+        let zoom = [CallApp { key: "us.zoom.xos".into(), name: "zoom.us".into() }];
+        assert_eq!(calls_label(true, &zoom), "unprocessed during calls (in a call: zoom.us)");
+        assert_eq!(calls_label(false, &zoom), "processed (bypass off)");
+        assert_eq!(calls_label(true, &[]), "unprocessed during calls (none now)");
+        let h = EngineHealth { state: EngineState::NoPermission, message: Some(crate::proto::NO_PERMISSION_HINT.into()) };
+        assert!(engine_label(&h).starts_with("no permission: Allow eqx in System Settings"));
+        assert_eq!(engine_label(&EngineHealth { state: EngineState::Running, message: None }), "running");
     }
 
     #[test]

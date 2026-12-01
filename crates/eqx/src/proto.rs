@@ -73,6 +73,36 @@ pub enum Request {
         #[serde(default)]
         scope: ResetScope,
     },
+    Calls {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bypass: Option<bool>,
+    },
+}
+
+pub const NO_PERMISSION_HINT: &str = "Allow eqx in System Settings › Privacy & Security › Screen & System Audio Recording";
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineState {
+    Running,
+    Starting,
+    #[default]
+    Idle,
+    NoPermission,
+    Error,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct EngineHealth {
+    pub state: EngineState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct CallApp {
+    pub key: String,
+    pub name: String,
 }
 
 fn yes() -> bool {
@@ -144,6 +174,10 @@ pub struct Response {
     pub rev: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_bypass: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<Vec<CallApp>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -158,6 +192,12 @@ pub struct StateEvent {
     pub compare: Option<Slot>,
     pub match_loudness: bool,
     pub stored_slots: Vec<Slot>,
+    #[serde(default)]
+    pub engine: EngineHealth,
+    #[serde(default)]
+    pub calls_bypass: bool,
+    #[serde(default)]
+    pub calls: Vec<CallApp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,6 +273,12 @@ pub struct Status {
     pub hold: bool,
     #[serde(default)]
     pub compare: Option<Slot>,
+    #[serde(default)]
+    pub engine: EngineHealth,
+    #[serde(default)]
+    pub calls_bypass: bool,
+    #[serde(default)]
+    pub calls: Vec<CallApp>,
 }
 
 impl Request {
@@ -341,6 +387,40 @@ mod tests {
         assert!(matches!(serde_json::from_str(r#"{"cmd":"set","settings":{}}"#).unwrap(), Request::Set { base_rev: None, transient: false, .. }));
         assert!(matches!(serde_json::from_str(r#"{"cmd":"reset"}"#).unwrap(), Request::Reset { scope: ResetScope::All }));
         assert!(matches!(serde_json::from_str(r#"{"cmd":"compare","slot":null}"#).unwrap(), Request::Compare { slot: None, match_loudness: None }));
+    }
+
+    #[test]
+    fn engine_health_and_calls_serialize_flat_and_old_frames_still_parse() {
+        let h = EngineHealth { state: EngineState::NoPermission, message: Some(NO_PERMISSION_HINT.into()) };
+        assert_eq!(serde_json::to_value(&h).unwrap(), serde_json::json!({"state":"no_permission","message":NO_PERMISSION_HINT}));
+        assert_eq!(serde_json::to_string(&EngineHealth { state: EngineState::Running, message: None }).unwrap(), r#"{"state":"running"}"#);
+        let st = Status { engine: h.clone(), calls_bypass: true, calls: vec![CallApp { key: "us.zoom.xos".into(), name: "zoom.us".into() }], ..Default::default() };
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["engine"]["state"], "no_permission");
+        assert_eq!(v["calls_bypass"], true);
+        assert_eq!(v["calls"], serde_json::json!([{"key":"us.zoom.xos","name":"zoom.us"}]));
+        let old: Status = serde_json::from_str(r#"{"output_uid":"x","sample_rate":48000,"in_rms":0,"out_rms":0,"callbacks":1,"unsupported":0}"#).unwrap();
+        assert_eq!(old.engine.state, EngineState::Idle);
+        assert!(old.calls.is_empty());
+        let ev = serde_json::to_value(StateEvent { event: "state".into(), engine: h, calls_bypass: true, ..Default::default() }).unwrap();
+        assert_eq!(ev["engine"]["state"], "no_permission");
+        assert_eq!(ev["calls_bypass"], true);
+        for s in ["running", "starting", "idle", "no_permission", "error"] {
+            let h: EngineHealth = serde_json::from_value(serde_json::json!({"state": s})).unwrap();
+            assert_eq!(serde_json::to_value(h.state).unwrap(), s);
+        }
+    }
+
+    #[test]
+    fn calls_request_wire_forms() {
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"calls"}"#).unwrap(), Request::Calls { bypass: None }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"calls","bypass":false}"#).unwrap(), Request::Calls { bypass: Some(false) }));
+        assert_eq!(serde_json::to_string(&Request::Calls { bypass: Some(true) }).unwrap(), r#"{"cmd":"calls","bypass":true}"#);
+        let r = Response { ok: true, calls_bypass: Some(true), calls: Some(Vec::new()), ..Default::default() };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["calls_bypass"], true);
+        assert_eq!(v["calls"], serde_json::json!([]));
+        assert!(serde_json::to_value(Response::ok()).unwrap().get("calls").is_none());
     }
 
     #[test]
