@@ -411,7 +411,15 @@ pub fn export_correction(c: &Correction) -> String {
     if !c.enabled {
         out.push_str("# this correction is turned off in eqx\n");
     }
-    write_body(&mut out, c.preamp_db, &c.bands);
+    if c.adjust.is_default() {
+        write_body(&mut out, c.preamp_db, &c.bands);
+        return out;
+    }
+    let a = c.adjust;
+    let _ = writeln!(out, "# adjusted in eqx: strength {}%, bass {} dB, tilt {} dB, keep bass {}", fmt_num(a.strength), fmt_num(a.bass_db), fmt_num(a.tilt_db), if a.keep_bass { "on" } else { "off" });
+    let neutral = |b: &BandParams| !b.enabled || (matches!(b.kind, FilterType::Peak | FilterType::LowShelf | FilterType::HighShelf | FilterType::TiltShelf) && b.gain_db == 0.0);
+    let bands: Vec<BandParams> = c.effective_bands().filter(|b| !neutral(b)).collect();
+    write_body(&mut out, c.effective_preamp_db(), &bands);
     out
 }
 
@@ -701,6 +709,21 @@ mod tests {
         assert!(c.bands.iter().all(|b| b.gain_db == 24.0));
         assert!(w[0].contains("only the first 32"), "{w:?}");
         assert!(w.iter().filter(|w| w.contains("clamped")).count() == 32);
+    }
+
+    #[test]
+    fn adjusted_correction_exports_the_effective_filters() {
+        let bands = vec![BandParams::new(FilterType::Peak, 60.0, 6.0, 2.0), BandParams::new(FilterType::Peak, 3000.0, -4.0, 2.0)];
+        let c = Correction { name: "HP".into(), preamp_db: -6.0, bands, adjust: eqx_dsp::CorrectionAdjust { strength: 50.0, bass_db: 2.0, tilt_db: 0.0, keep_bass: true }, ..Default::default() };
+        let text = export_correction(&c);
+        assert!(text.contains("# adjusted in eqx: strength 50%, bass 2 dB, tilt 0 dB, keep bass on"), "{text}");
+        let back = parse(&text).unwrap();
+        assert_eq!(back.bands.len(), 2, "the 60 Hz band is dropped by keep bass, the bass shelf and its tilt partner at 0 dB are left out:\n{text}");
+        assert_eq!(back.bands[0], BandParams::new(FilterType::Peak, 3000.0, -2.0, 2.0));
+        assert_eq!(back.bands[1], BandParams::new(FilterType::LowShelf, 105.0, 2.0, 0.7));
+        assert_eq!(back.preamp_db, -5.0);
+        let plain = Correction { adjust: Default::default(), ..c };
+        assert!(!export_correction(&plain).contains("adjusted"));
     }
 
     #[test]

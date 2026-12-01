@@ -737,3 +737,140 @@ fn band_role_is_optional_and_lenient() {
         assert_eq!(serde_json::from_str::<BandParams>(&j).unwrap().role, role, "{raw}");
     }
 }
+
+fn corr_db(c: &Correction, at: f64) -> f64 {
+    c.effective_bands().map(|b| Coeffs::design(&b, SR).magnitude_db(at, SR)).sum()
+}
+
+fn headphone() -> Correction {
+    Correction {
+        name: "HP".into(),
+        preamp_db: -6.0,
+        bands: vec![
+            BandParams::new(FilterType::LowShelf, 105.0, 4.0, 0.7),
+            BandParams::new(FilterType::Peak, 60.0, 5.0, 4.0),
+            BandParams::new(FilterType::Peak, 1000.0, -4.0, 4.0),
+            BandParams::new(FilterType::Peak, 6000.0, 6.0, 4.0),
+            BandParams::new(FilterType::HighPass, 15.0, 0.0, 0.7),
+        ],
+        ..Default::default()
+    }
+}
+
+fn adjusted(adjust: CorrectionAdjust) -> Correction {
+    Correction { adjust, ..headphone() }
+}
+
+#[test]
+fn strength_zero_is_flat_and_half_is_half_the_db_at_band_centres() {
+    let flat = adjusted(CorrectionAdjust { strength: 0.0, ..Default::default() });
+    for f in [20.0, 60.0, 105.0, 1000.0, 6000.0, 15_000.0] {
+        assert!(corr_db(&flat, f).abs() < 1e-9, "{f} Hz: {}", corr_db(&flat, f));
+    }
+    assert_eq!(flat.effective_preamp_db(), 0.0);
+    assert!(flat.effective_bands().all(|b| b.kind != FilterType::HighPass || !b.enabled));
+
+    let full = headphone();
+    let half = adjusted(CorrectionAdjust { strength: 50.0, ..Default::default() });
+    for f in [1000.0, 6000.0] {
+        let (a, b) = (corr_db(&full, f), corr_db(&half, f));
+        assert!((b - a / 2.0).abs() < 0.05, "{f} Hz: full {a} half {b}");
+    }
+    assert!((corr_db(&half, 1000.0) + 2.0).abs() < 0.1);
+    assert!((corr_db(&half, 6000.0) - 3.0).abs() < 0.1);
+    assert_eq!(half.effective_preamp_db(), -3.0);
+    assert!(half.effective_bands().any(|b| b.kind == FilterType::HighPass && b.enabled), "gainless filters stay in until strength reaches 0");
+}
+
+#[test]
+fn bass_shelf_lifts_the_low_end_only() {
+    let c = Correction { adjust: CorrectionAdjust { bass_db: 6.0, ..Default::default() }, ..Default::default() };
+    assert!((corr_db(&c, 20.0) - 6.0).abs() < 0.3, "{}", corr_db(&c, 20.0));
+    assert!((corr_db(&c, 105.0) - 3.0).abs() < 0.05, "{}", corr_db(&c, 105.0));
+    assert!(corr_db(&c, 1000.0).abs() < 0.25);
+    assert!(corr_db(&c, 10_000.0).abs() < 0.01);
+    assert_eq!(c.effective_preamp_db(), -6.0);
+}
+
+#[test]
+fn tilt_pivots_at_1k_and_reaches_tilt_db_at_the_ends() {
+    let c = Correction { adjust: CorrectionAdjust { tilt_db: 3.0, ..Default::default() }, ..Default::default() };
+    assert!(corr_db(&c, 1000.0).abs() < 0.01);
+    assert!((corr_db(&c, 20.0) + 3.0).abs() < 0.1, "{}", corr_db(&c, 20.0));
+    assert!((corr_db(&c, 20_000.0) - 3.0).abs() < 0.2, "{}", corr_db(&c, 20_000.0));
+    let (lo, hi) = (corr_db(&c, 300.0), corr_db(&c, 3000.0));
+    assert!((-2.8..-1.0).contains(&lo) && (1.0..2.8).contains(&hi), "{lo} {hi}");
+    assert!(corr_db(&c, 100.0) < lo && corr_db(&c, 10_000.0) > hi);
+    assert_eq!(c.effective_preamp_db(), -3.0);
+    let dark = Correction { adjust: CorrectionAdjust { tilt_db: -2.0, bass_db: 4.0, ..Default::default() }, ..Default::default() };
+    assert!((corr_db(&dark, 20_000.0) + 2.0).abs() < 0.2);
+    assert_eq!(dark.effective_preamp_db(), -6.0);
+}
+
+#[test]
+fn keep_bass_neutralises_the_low_part_in_place() {
+    let full = headphone();
+    let kept = adjusted(CorrectionAdjust { keep_bass: true, ..Default::default() });
+    assert_eq!(kept.effective_bands().count(), full.bands.len(), "positions never shift");
+    assert!(corr_db(&full, 60.0) > 8.0);
+    assert!(corr_db(&kept, 60.0).abs() < 0.05, "{}", corr_db(&kept, 60.0));
+    assert!(corr_db(&kept, 30.0).abs() < 0.05);
+    assert!((corr_db(&kept, 1000.0) - corr_db(&full, 1000.0)).abs() < 0.05);
+    assert!((corr_db(&kept, 6000.0) - corr_db(&full, 6000.0)).abs() < 0.05);
+    let with_bass = adjusted(CorrectionAdjust { keep_bass: true, bass_db: 3.0, ..Default::default() });
+    assert!((corr_db(&with_bass, 20.0) - 3.0).abs() < 0.3, "the bass preference still applies");
+}
+
+#[test]
+fn full_correction_plus_extras_fits_the_bank() {
+    let c = Correction { bands: vec![BandParams::new(FilterType::Peak, 1000.0, 1.0, 1.0); 40], adjust: CorrectionAdjust { bass_db: 2.0, ..Default::default() }, ..Default::default() };
+    assert_eq!(c.effective_bands().count(), MAX_CORRECTION_BANDS + 2);
+    let mut chain = Chain::new(SR);
+    chain.apply(&EqSettings { correction: Some(c), ..Default::default() });
+    let mut buf = vec![0.01f32; 512];
+    chain.process_interleaved(&mut buf);
+    assert!(buf.iter().all(|x| x.is_finite()));
+}
+
+#[test]
+fn adjustments_reach_the_chain_and_auto_preamp() {
+    let c = Correction { adjust: CorrectionAdjust { strength: 50.0, ..Default::default() }, ..correction(-6.0) };
+    let s = EqSettings { correction: Some(c), limiter_ceiling_db: 20.0, ..Default::default() };
+    assert!((tone_gain_db(&s, 1000.0) + 3.0).abs() < 0.3);
+    let boosted = Correction { adjust: CorrectionAdjust { strength: 50.0, ..Default::default() }, ..correction(8.0) };
+    let auto = EqSettings { correction: Some(boosted), auto_preamp: true, ..Default::default() };
+    assert!((auto.effective_preamp_db(SR) + 4.0).abs() < 0.2, "{}", auto.effective_preamp_db(SR));
+}
+
+#[test]
+fn adjustment_changes_are_click_free() {
+    let base = EqSettings { correction: Some(headphone()), ..Default::default() };
+    for (label, adjust) in [
+        ("strength", CorrectionAdjust { strength: 20.0, ..Default::default() }),
+        ("bass", CorrectionAdjust { bass_db: 8.0, ..Default::default() }),
+        ("tilt", CorrectionAdjust { tilt_db: -4.0, ..Default::default() }),
+        ("keep bass", CorrectionAdjust { keep_bass: true, ..Default::default() }),
+    ] {
+        let to = EqSettings { correction: Some(adjusted(adjust)), ..base.clone() };
+        assert_smooth(label, &base, &to, 0.2, 0.2);
+    }
+}
+
+#[test]
+fn correction_adjustments_are_optional_in_json() {
+    let old: Correction = serde_json::from_str(r#"{"name":"HD 650","enabled":true,"preamp_db":-6.2,"bands":[{"kind":"Peak","freq":20.0,"gain_db":5.5,"q":0.5,"enabled":true}]}"#).unwrap();
+    assert!(old.adjust.is_default());
+    let text = serde_json::to_string(&old).unwrap();
+    for key in ["strength", "bass_db", "tilt_db", "keep_bass"] {
+        assert!(!text.contains(key), "{text}");
+    }
+    let c = Correction { adjust: CorrectionAdjust { strength: 70.0, bass_db: 3.0, tilt_db: -1.0, keep_bass: true }, ..old };
+    let v = serde_json::to_value(&c).unwrap();
+    assert_eq!(v["strength"], 70.0);
+    assert_eq!(v["bass_db"], 3.0);
+    assert_eq!(v["tilt_db"], -1.0);
+    assert_eq!(v["keep_bass"], true);
+    assert_eq!(serde_json::from_value::<Correction>(v).unwrap(), c);
+    let partial: Correction = serde_json::from_str(r#"{"name":"x","bass_db":2}"#).unwrap();
+    assert_eq!(partial.adjust, CorrectionAdjust { bass_db: 2.0, ..Default::default() });
+}

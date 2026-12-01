@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, EffectSpec, EqSettings, FilterType};
+use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, FilterType, BASS_RANGE, STRENGTH_RANGE, TILT_RANGE};
 use serde_json::{Map, Value, json};
 
 use crate::proto::{AutoEqHit, CallApp, Client, EngineHealth, EngineState, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, socket_path};
@@ -139,6 +139,9 @@ pub enum PresetCmd {
         /// Preset name (default: file name)
         #[arg(long)]
         name: Option<String>,
+        /// Replace a preset of the same name
+        #[arg(long, short)]
+        force: bool,
     },
 }
 
@@ -247,6 +250,26 @@ pub enum Switch {
     Off,
 }
 
+#[derive(Args, Debug)]
+#[group(required = true, multiple = true)]
+pub struct AdjustArgs {
+    /// How much of the correction to apply, 0..100 %
+    #[arg(long)]
+    pub strength: Option<f64>,
+    /// Bass shelf at 105 Hz on top of the correction, -6..12 dB
+    #[arg(long, allow_negative_numbers = true)]
+    pub bass: Option<f64>,
+    /// Tilt around 1 kHz: dB at the treble end, the opposite at the bass end, -6..6
+    #[arg(long, allow_negative_numbers = true)]
+    pub tilt: Option<f64>,
+    /// Leave the correction out below 250 Hz
+    #[arg(long)]
+    pub keep_bass: Option<Switch>,
+    /// Back to 100 %, no bass, no tilt, keep bass off (other flags apply on top)
+    #[arg(long)]
+    pub reset: bool,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum FxCmd {
     /// List effects in the chain and the ones that can be added
@@ -286,6 +309,13 @@ pub enum OutputCmd {
 pub enum CorrectionCmd {
     /// Show the correction per output and the saved corrections
     List,
+    /// Show an output's correction and its adjustments (default: current output)
+    Show {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Adjust the current output's correction: strength, bass, tilt, keep bass
+    Adjust(AdjustArgs),
     /// Use a saved correction on the current output
     Use {
         #[arg(required = true)]
@@ -585,7 +615,7 @@ pub fn response_db(s: &EqSettings, hz: f64, sample_rate: f64) -> f64 {
     if s.bypass {
         return 0.0;
     }
-    s.effective_preamp_db(sample_rate) + s.processing_bands().map(|b| Coeffs::design(b, sample_rate).magnitude_db(hz, sample_rate)).sum::<f64>()
+    s.effective_preamp_db(sample_rate) + s.processing_bands().map(|b| Coeffs::design(&b, sample_rate).magnitude_db(hz, sample_rate)).sum::<f64>()
 }
 
 /// Case-insensitive lookup: a unique exact match on any key wins, then a unique substring match.
@@ -781,6 +811,38 @@ fn correction_label(c: &Correction) -> String {
     format!("{} ({} filters, preamp {})", c.name, c.bands.len(), fmt_db(c.preamp_db))
 }
 
+fn print_correction(c: Option<&Correction>) {
+    let Some(c) = c else {
+        println!("correction  none");
+        return;
+    };
+    let a = c.adjust;
+    println!("correction  {}{}", correction_label(c), if c.enabled { "" } else { " (off)" });
+    if !c.source.is_empty() {
+        println!("source      {}", c.source);
+    }
+    println!("strength    {}%", a.strength);
+    println!("bass        {}", fmt_db(a.bass_db));
+    println!("tilt        {}", fmt_db(a.tilt_db));
+    println!("keep bass   {}", if a.keep_bass { "on" } else { "off" });
+    println!("preamp      {} effective", fmt_db(c.effective_preamp_db()));
+}
+
+fn adjust_request(a: &AdjustArgs) -> Res<Request> {
+    let check = |v: Option<f64>, (lo, hi): (f64, f64), what: &str| match v {
+        Some(x) if !(lo..=hi).contains(&x) => Err(Fail::Usage(format!("{what} must be between {lo} and {hi}"))),
+        _ => Ok(v),
+    };
+    let d = CorrectionAdjust::default();
+    let reset = |v: Option<f64>, def: f64| v.or(a.reset.then_some(def));
+    Ok(Request::CorrectionAdjust {
+        strength: reset(check(a.strength, STRENGTH_RANGE, "--strength")?, d.strength),
+        bass_db: reset(check(a.bass, BASS_RANGE, "--bass")?, d.bass_db),
+        tilt_db: reset(check(a.tilt, TILT_RANGE, "--tilt")?, d.tilt_db),
+        keep_bass: a.keep_bass.map(|s| s == Switch::On).or(a.reset.then_some(d.keep_bass)),
+    })
+}
+
 fn status(ctx: &mut Ctx) -> Res {
     let r = ctx.call(&Request::Status)?;
     if ctx.json {
@@ -883,16 +945,28 @@ fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
             }
             Ok(())
         }
-        PresetCmd::Import { file, name } => {
+        PresetCmd::Import { file, name, force } => {
             let text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
             let name = match name {
                 Some(n) => n,
                 None => preset_name_from_file(&file).ok_or_else(|| Fail::Usage(format!("cannot derive a preset name from {}; pass --name", file.display())))?,
             };
-            let (s, warnings) = local(apo::parse(&text))?.into_settings(&EqSettings::default());
-            print_warnings(&warnings);
-            local(presets::save(&name, &s))?;
-            println!("saved preset {name:?}: {} filters, preamp {}", s.bands.len(), fmt_db(s.preamp_db));
+            let (s, _) = local(apo::parse(&text))?.into_settings(&EqSettings::default());
+            let summary = format!("{} filters, preamp {}", s.bands.len(), fmt_db(s.preamp_db));
+            let hint = |m: String| if m.ends_with("already exists") { format!("{m}; pass --force to replace it") } else { m };
+            match ctx.call(&Request::ImportPreset { name: name.clone(), text: text.clone(), overwrite: force }) {
+                Ok(r) => ctx.show(&r, |r| {
+                    print_warnings(&r.warnings);
+                    println!("saved preset {name:?}: {summary}");
+                }),
+                Err(Fail::Unreachable(_)) => {
+                    let (_, warnings) = presets::import_apo(&name, &text, force).map_err(|e| Fail::Local(hint(e)))?;
+                    print_warnings(&warnings);
+                    println!("saved preset {name:?}: {summary} (the daemon is not running)");
+                }
+                Err(Fail::Rejected(m)) => return Err(Fail::Rejected(hint(m))),
+                Err(e) => return Err(e),
+            }
             Ok(())
         }
     }
@@ -1185,6 +1259,22 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             }
             Ok(())
         }
+        CorrectionCmd::Show { output } => {
+            let uid = ctx.resolve_output(output.as_deref())?;
+            let c = ctx.call(&Request::ListCorrections)?.corrections.unwrap_or_default().remove(&uid);
+            if ctx.json {
+                print_json(&c);
+            } else {
+                print_correction(c.as_ref());
+            }
+            Ok(())
+        }
+        CorrectionCmd::Adjust(a) => {
+            let req = adjust_request(&a)?;
+            let r = ctx.call(&req)?;
+            ctx.show(&r, |r| print_correction(r.settings.as_ref().and_then(|s| s.correction.as_ref())));
+            Ok(())
+        }
         CorrectionCmd::Use { name } => {
             let lib = ctx.library()?;
             let c = local(find_one(&lib, &name.join(" "), "saved correction", |c| vec![c.name.clone()], |c| c.name.clone()))?.clone();
@@ -1443,6 +1533,37 @@ mod tests {
         assert!(matches!(cmd(&["preset", "import", "config.txt", "--name", "Room"]), Cmd::Preset(PresetCmd::Import { name: Some(n), .. }) if n == "Room"));
         assert!(matches!(cmd(&["correction", "export"]), Cmd::Correction(CorrectionCmd::Export { output: None })));
         assert!(matches!(cmd(&["correction", "export", "--output", "AirPods"]), Cmd::Correction(CorrectionCmd::Export { output: Some(o) }) if o == "AirPods"));
+        assert!(matches!(cmd(&["preset", "import", "config.txt"]), Cmd::Preset(PresetCmd::Import { force: false, .. })));
+        assert!(matches!(cmd(&["preset", "import", "config.txt", "--force"]), Cmd::Preset(PresetCmd::Import { force: true, .. })));
+        assert!(matches!(cmd(&["preset", "import", "-f", "config.txt"]), Cmd::Preset(PresetCmd::Import { force: true, .. })));
+    }
+
+    fn adjust(args: &[&str]) -> Res<Request> {
+        match cmd(&[&["correction", "adjust"], args].concat()) {
+            Cmd::Correction(CorrectionCmd::Adjust(a)) => adjust_request(&a),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn correction_adjust_and_show_commands() {
+        assert!(matches!(cmd(&["correction", "show"]), Cmd::Correction(CorrectionCmd::Show { output: None })));
+        assert!(matches!(cmd(&["correction", "show", "--output", "AirPods"]), Cmd::Correction(CorrectionCmd::Show { output: Some(o) }) if o == "AirPods"));
+        assert!(parse(&["correction", "adjust"]).is_err(), "needs at least one change");
+        assert!(matches!(
+            adjust(&["--strength", "70", "--bass", "3", "--tilt", "-1", "--keep-bass", "on"]),
+            Ok(Request::CorrectionAdjust { strength: Some(70.0), bass_db: Some(3.0), tilt_db: Some(-1.0), keep_bass: Some(true) })
+        ));
+        assert!(matches!(adjust(&["--bass", "-3"]), Ok(Request::CorrectionAdjust { strength: None, bass_db: Some(-3.0), tilt_db: None, keep_bass: None })));
+        assert!(matches!(adjust(&["--keep-bass", "off"]), Ok(Request::CorrectionAdjust { keep_bass: Some(false), .. })));
+        assert!(matches!(
+            adjust(&["--reset", "--bass", "2"]),
+            Ok(Request::CorrectionAdjust { strength: Some(100.0), bass_db: Some(2.0), tilt_db: Some(0.0), keep_bass: Some(false) })
+        ));
+        assert!(matches!(adjust(&["--strength", "120"]), Err(Fail::Usage(m)) if m.contains("--strength")));
+        assert!(matches!(adjust(&["--bass", "-7"]), Err(Fail::Usage(_))));
+        assert!(matches!(adjust(&["--tilt", "6.5"]), Err(Fail::Usage(_))));
+        assert!(parse(&["correction", "adjust", "--keep-bass", "maybe"]).is_err());
     }
 
     #[test]
