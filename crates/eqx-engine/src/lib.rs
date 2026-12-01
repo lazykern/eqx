@@ -17,11 +17,13 @@ use objc2_foundation::{NSArray, NSCopying, NSDictionary, NSMutableDictionary, NS
 mod calls;
 mod perm;
 mod plan;
+mod power;
 mod watch;
 
 pub use calls::{CALL_END, CALL_START, CallTracker, in_call_keys};
 pub use perm::{Permission, capture_permission};
 pub use plan::{Debouncer, HalEvents, LiveEngine, Rebuild, bypass_stale, layout_stale, plan_rebuild};
+pub use power::{Phase, PowerEvent, SleepAck, WAKE_ATTEMPTS, WAKE_SETTLE, WakeGate, allow_idle_sleep, idle_sleep_allowed, watch_power};
 pub use watch::{HalEvent, HalWatcher, device_for_uid, nominal_sample_rate};
 
 pub const MAX_APPS: usize = 8;
