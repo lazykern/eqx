@@ -2,6 +2,7 @@ mod apo;
 mod autoeq;
 mod cli;
 mod daemon;
+mod eqmodel;
 mod presets;
 mod proto;
 mod tui;

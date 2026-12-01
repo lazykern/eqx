@@ -14,9 +14,11 @@ use eqx_engine::{
 };
 
 use crate::autoeq;
+use crate::eqmodel::{EqModel, EqType};
 use crate::presets;
 use crate::proto::{
-    AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, LoadScope, NO_PERMISSION_HINT, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir, socket_path,
+    AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, LoadScope, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir,
+    socket_path,
 };
 
 enum Job {
@@ -319,10 +321,11 @@ pub fn run(no_menubar: bool) -> i32 {
 }
 
 fn is_outdated(status: &Response) -> bool {
-    status.ok && status.rev.is_none()
+    status.ok && (status.rev.is_none() || status.status.as_ref().is_some_and(|s| s.proto < PROTO_VERSION))
 }
 
-/// A daemon from before revisions replaces whole settings on partial sets, so newer clients would wipe the EQ.
+/// A daemon from before revisions replaces whole settings on partial sets, so newer clients would
+/// wipe the EQ, and one from an older protocol misreads newer clients.
 /// Asks it to quit and reports whether the socket is free afterwards.
 fn replace_outdated_daemon() -> bool {
     let Ok(mut c) = crate::proto::Client::connect() else { return true };
@@ -372,6 +375,8 @@ fn supervise_menubar_ui(bin: &std::path::Path) {
 struct DaemonState {
     settings: EqSettings,
     persisted: EqSettings,
+    /// Every EQ type's bands; `persisted.bands` is always the active slot.
+    eq: EqModel,
     active_preset: String,
     engine: Option<Engine>,
     output_name: String,
@@ -416,7 +421,7 @@ struct SyncState {
     hold: bool,
     compare: Option<Slot>,
     match_loudness: bool,
-    slots: [Option<(EqSettings, String)>; 2],
+    slots: [Option<(EqSettings, String, EqModel)>; 2],
 }
 
 impl Default for SyncState {
@@ -447,6 +452,7 @@ struct Before {
     live: serde_json::Value,
     preset: String,
     modes: serde_json::Value,
+    eq: EqModel,
 }
 
 fn modes_value(sync: &SyncState) -> serde_json::Value {
@@ -459,6 +465,7 @@ fn before(state: &DaemonState) -> Before {
         live: serde_json::to_value(&state.settings).unwrap_or_default(),
         preset: state.active_preset.clone(),
         modes: modes_value(&state.sync),
+        eq: state.eq.clone(),
     }
 }
 
@@ -473,7 +480,7 @@ fn changed_keys(a: &serde_json::Value, b: &serde_json::Value) -> Vec<String> {
 fn commit(state: &mut DaemonState, b: Before) {
     let changed = changed_keys(&b.persisted, &serde_json::to_value(&state.persisted).unwrap_or_default());
     let live_changed = serde_json::to_value(&state.settings).unwrap_or_default() != b.live;
-    if changed.is_empty() && !live_changed && b.preset == state.active_preset && b.modes == modes_value(&state.sync) {
+    if changed.is_empty() && !live_changed && b.preset == state.active_preset && b.modes == modes_value(&state.sync) && b.eq == state.eq {
         return;
     }
     let rev = bump(state, Section::Settings);
@@ -533,7 +540,7 @@ fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
     }
     if let Some(sel) = state.sync.compare
         && state.sync.match_loudness
-        && let Some((other, _)) = &state.sync.slots[sel.other().index()]
+        && let Some((other, _, _)) = &state.sync.slots[sel.other().index()]
     {
         let other = EqSettings { correction: s.correction.clone(), ..other.clone() };
         level_match(&mut s, &other, sample_rate(state));
@@ -575,7 +582,7 @@ fn compare(state: &mut DaemonState, slot: Option<Slot>, match_loudness: Option<b
     if let Some(m) = match_loudness {
         state.sync.match_loudness = m;
     }
-    let snapshot = (state.persisted.clone(), state.active_preset.clone());
+    let snapshot = (state.persisted.clone(), state.active_preset.clone(), state.eq.clone());
     let mut load = None;
     match (state.sync.compare, slot) {
         (_, None) => {
@@ -597,8 +604,9 @@ fn compare(state: &mut DaemonState, slot: Option<Slot>, match_loudness: Option<b
             load = state.sync.slots[x.index()].take();
         }
     }
-    if let Some((stored, name)) = load {
+    if let Some((stored, name, eq)) = load {
         state.persisted = presets::sanitize(EqSettings { correction: state.persisted.correction.clone(), ..stored });
+        set_eq(state, eq);
         state.active_preset = name;
         state.status.active_preset = state.active_preset.clone();
         state.current_dirty = true;
@@ -611,7 +619,7 @@ fn compare_store(state: &mut DaemonState, slot: Slot) -> Response {
         return Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() };
     }
     let b = before(state);
-    state.sync.slots[slot.index()] = Some((state.persisted.clone(), state.active_preset.clone()));
+    state.sync.slots[slot.index()] = Some((state.persisted.clone(), state.active_preset.clone(), state.eq.clone()));
     finish_mode_change(state, b)
 }
 
@@ -619,16 +627,74 @@ fn same_sound(a: &EqSettings, b: &EqSettings) -> bool {
     serde_json::to_value((&a.bands, &a.effects)).ok() == serde_json::to_value((&b.bands, &b.effects)).ok()
 }
 
+/// Resetting the EQ resets the active type's slot only, and the type stays.
 fn reset(state: &mut DaemonState, scope: ResetScope) -> Response {
     let p = state.persisted.clone();
-    let flat = presets::graphic_10_flat();
+    let mut eq = state.eq.clone();
+    if scope != ResetScope::Effects {
+        eq.reset_active();
+    }
+    let bands = eq.bands().clone();
     let s = match scope {
-        ResetScope::Eq => EqSettings { bands: flat.bands, preamp_db: 0.0, auto_preamp: true, solo_band: None, ..p.clone() },
+        ResetScope::Eq => EqSettings { bands, preamp_db: 0.0, auto_preamp: true, solo_band: None, ..p.clone() },
         ResetScope::Effects => EqSettings { effects: Vec::new(), ..p.clone() },
-        ResetScope::All => EqSettings { correction: p.correction.clone(), auto_preamp: true, ..flat },
+        ResetScope::All => EqSettings { bands, correction: p.correction.clone(), auto_preamp: true, ..presets::graphic_10_flat() },
     };
     let name = same_sound(&s, &p).then(|| state.active_preset.clone());
-    apply_settings(state, s, name)
+    apply_settings_eq(state, s, name, true, Some(eq))
+}
+
+fn set_eq(state: &mut DaemonState, eq: EqModel) {
+    state.status.eq_type = eq.active;
+    state.eq = eq;
+}
+
+fn sanitize_eq(mut eq: EqModel) -> EqModel {
+    for t in EqType::ALL {
+        let slot = eq.slots.get_mut(t);
+        *slot = presets::sanitize(EqSettings { bands: std::mem::take(slot), ..Default::default() }).bands;
+    }
+    eq
+}
+
+/// The model a saved settings file comes back with: the saved slots, with the saved bands as
+/// the active slot (they win if the files disagree). Settings from before EQ types have only
+/// bands, which go to the slot they classify as.
+fn restore_eq(settings: &EqSettings) -> EqModel {
+    let mut eq = presets::load_eq().map(sanitize_eq).unwrap_or_else(|| EqModel::from_bands(&settings.bands));
+    eq.adopt(&settings.bands);
+    eq
+}
+
+/// Loads `loaded` (a preset) over `current` for `scope`. Its bands go through the EQ model; a
+/// preset without bands keeps the current bands and type.
+fn load_into(current: &EqSettings, eq: &EqModel, loaded: EqSettings, scope: LoadScope) -> (EqSettings, EqModel) {
+    let mut eq = eq.clone();
+    let takes_bands = scope != LoadScope::FxOnly && eq.load_preset(&loaded.bands);
+    let mut s = merge_preset(current, loaded, scope);
+    if !takes_bands {
+        s.bands = current.bands.clone();
+        s.graphic_compensation = current.graphic_compensation;
+        s.solo_band = current.solo_band;
+    }
+    s.bands = eq.bands().clone();
+    (s, eq)
+}
+
+/// Applies a change of the EQ model alone: the bands become its active slot.
+fn change_eq(state: &mut DaemonState, f: impl FnOnce(&mut EqModel)) -> Response {
+    let mut eq = state.eq.clone();
+    f(&mut eq);
+    let p = &state.persisted;
+    let solo_band = if eq.bands() == &p.bands { p.solo_band } else { None };
+    let s = EqSettings { bands: eq.bands().clone(), solo_band, ..p.clone() };
+    let name = same_sound(&s, p).then(|| state.active_preset.clone());
+    apply_settings_eq(state, s, name, true, Some(eq))
+}
+
+fn full_status(state: &DaemonState) -> Status {
+    let (graphic_compensated, graphic_gains) = graphic_info(state);
+    Status { graphic_compensated, graphic_gains, eq_slots: Some(state.eq.slots.clone()), ..state.status.clone() }
 }
 
 fn stale_keys(state: &DaemonState, patch: &serde_json::Value, base_rev: u64) -> bool {
@@ -660,6 +726,9 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         fallback_preset: state.prefs.fallback_preset.clone(),
         graphic_compensated,
         graphic_gains,
+        proto: PROTO_VERSION,
+        eq_type: state.eq.active,
+        eq_slots: state.eq.slots.clone(),
         presets: newer(sync.sections.presets).then(presets::list),
         corrections: newer(sync.sections.corrections).then(|| state.corrections.clone()),
         library: newer(sync.sections.corrections).then(|| state.library.clone()),
@@ -721,7 +790,26 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
 }
 
 fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool) -> Response {
-    let s = presets::sanitize(s);
+    apply_settings_eq(state, s, preset_name, persist, None)
+}
+
+/// Applies settings, persisting them with `eq` as the EQ model (if given, its active slot
+/// replaces the bands). Without a model, changed bands are an edit of the active slot.
+fn apply_settings_eq(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool, eq: Option<EqModel>) -> Response {
+    let mut s = presets::sanitize(s);
+    let eq = persist.then(|| match eq {
+        Some(eq) => sanitize_eq(eq),
+        None => {
+            let mut eq = state.eq.clone();
+            if eq.bands() != &s.bands {
+                eq.edit(s.bands.clone());
+            }
+            eq
+        }
+    });
+    if let Some(eq) = eq.as_ref().filter(|eq| eq.bands() != &s.bands) {
+        s = presets::sanitize(EqSettings { bands: eq.bands().clone(), ..s });
+    }
     let live = if persist { live_for(state, &s) } else { EqSettings { bypass: s.bypass || device_bypass(state), ..s.clone() } };
     if let Some(e) = state.engine.as_mut()
         && let Err(err) = e.set_settings(live.for_engine(e.sample_rate))
@@ -729,8 +817,9 @@ fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Opti
         return Response::err(err);
     }
     let b = before(state);
-    if persist {
+    if let Some(eq) = eq {
         state.persisted = s.clone();
+        set_eq(state, eq);
         state.current_dirty = true;
     }
     state.settings = live;
@@ -744,6 +833,7 @@ fn flush_current(state: &mut DaemonState) {
     if state.current_dirty {
         state.current_dirty = false;
         presets::save_current(&state.persisted);
+        presets::save_eq(&state.eq);
         presets::save_current_preset(&state.active_preset);
     }
 }
@@ -763,15 +853,15 @@ fn current_output_uid(state: &DaemonState) -> Option<String> {
 
 /// The bound preset of the output, else the fallback preset, else the current settings; the
 /// output's correction always comes along.
-fn settings_for_output(base: &EqSettings, uid: &str, device_profiles: &BTreeMap<String, String>, fallback: Option<&str>, corrections: &BTreeMap<String, Correction>) -> (EqSettings, Option<String>) {
+fn settings_for_output(base: &EqSettings, eq: &EqModel, uid: &str, device_profiles: &BTreeMap<String, String>, fallback: Option<&str>, corrections: &BTreeMap<String, Correction>) -> (EqSettings, Option<String>, EqModel) {
     let correction = corrections.get(uid).cloned();
     if let Some(preset) = device_profiles.get(uid).map(String::as_str).or(fallback)
         && let Ok(loaded) = presets::load(preset)
     {
-        let s = EqSettings { balance: base.balance, limiter_ceiling_db: base.limiter_ceiling_db, correction, ..loaded };
-        return (s, Some(preset.to_string()));
+        let (s, eq) = load_into(base, eq, loaded, LoadScope::All);
+        return (EqSettings { correction, ..s }, Some(preset.to_string()), eq);
     }
-    (EqSettings { correction, ..base.clone() }, None)
+    (EqSettings { correction, ..base.clone() }, None, eq.clone())
 }
 
 /// Loads the output's layers once per output change. Rebuilding on the same output (a wake,
@@ -782,9 +872,9 @@ fn switch_output_layers(state: &mut DaemonState, uid: &str) {
     }
     let was_off = device_bypass(state);
     state.settings_uid = Some(uid.to_string());
-    let (s, preset) = settings_for_output(&state.persisted, uid, &state.device_profiles, state.prefs.fallback_preset.as_deref(), &state.corrections);
+    let (s, preset, eq) = settings_for_output(&state.persisted, &state.eq, uid, &state.device_profiles, state.prefs.fallback_preset.as_deref(), &state.corrections);
     let name = preset.unwrap_or_else(|| state.active_preset.clone());
-    let _ = apply_settings(state, s, Some(name));
+    let _ = apply_settings_eq(state, s, Some(name), true, Some(eq));
     note_device_bypass(state, was_off);
 }
 
@@ -961,11 +1051,13 @@ fn run_loop() -> i32 {
     let prefs_file = prefs_path();
     let prefs = load_prefs(&prefs_file);
     let mut settings = presets::sanitize(presets::load_current());
+    let mut eq = restore_eq(&settings);
     let mut active_preset = std::fs::read_to_string(config_dir().join("current_preset")).map(|t| t.trim().to_string()).unwrap_or_default();
     let settings_uid = default_output_uid().ok();
     if let Some(uid) = &settings_uid {
-        let (s, preset) = settings_for_output(&settings, uid, &device_profiles, prefs.fallback_preset.as_deref(), &corrections);
-        settings = presets::sanitize(s);
+        let (s, preset, e) = settings_for_output(&settings, &eq, uid, &device_profiles, prefs.fallback_preset.as_deref(), &corrections);
+        eq = sanitize_eq(e);
+        settings = presets::sanitize(EqSettings { bands: eq.bands().clone(), ..s });
         if let Some(p) = preset {
             active_preset = p;
         }
@@ -975,6 +1067,7 @@ fn run_loop() -> i32 {
         settings: settings.clone(),
         persisted: settings.clone(),
         active_preset,
+        eq: eq.clone(),
         engine: None,
         output_name: String::new(),
         settings_uid,
@@ -985,7 +1078,7 @@ fn run_loop() -> i32 {
         active_layout: Vec::new(),
         active_bypass: Vec::new(),
         calls: CallTracker::default(),
-        status: Status { rev: rev_seed, calls_bypass: prefs.calls_bypass, engine: EngineHealth { state: EngineState::Starting, message: None }, ..Default::default() },
+        status: Status { rev: rev_seed, calls_bypass: prefs.calls_bypass, engine: EngineHealth { state: EngineState::Starting, message: None }, proto: PROTO_VERSION, eq_type: eq.active, ..Default::default() },
         prefs,
         prefs_path: Some(prefs_file),
         engine_error: None,
@@ -1099,7 +1192,7 @@ fn run_loop() -> i32 {
                     deferred.processes = true;
                 }
             }
-            Ok(Job::Subscribe(tx, events, meters)) => add_subscriber(&state.status, tx, events, meters, &mut subscribers, &mut event_subs),
+            Ok(Job::Subscribe(tx, events, meters)) => add_subscriber(&full_status(&state), tx, events, meters, &mut subscribers, &mut event_subs),
             Ok(Job::Power(PowerEvent::WillSleep(ack))) => {
                 println!("system is going to sleep; stopping the engine");
                 gate.sleep();
@@ -1442,6 +1535,24 @@ fn patch_settings(current: &EqSettings, patch: serde_json::Value) -> Result<EqSe
     Ok(s)
 }
 
+/// The model a `set` carrying `eq_type` and/or `eq_slots` restores (an undo step or A/B
+/// snapshot): `eq_slots` merges over the current slots, `eq_type` picks the active one as is.
+fn restore_snapshot(current: &EqModel, eq_type: Option<serde_json::Value>, eq_slots: Option<serde_json::Value>) -> Result<EqModel, String> {
+    let mut eq = current.clone();
+    if let Some(v) = eq_slots {
+        if !v.is_object() {
+            return Err("eq_slots must be a JSON object".into());
+        }
+        let mut slots = serde_json::to_value(&eq.slots).map_err(|e| e.to_string())?;
+        merge_patch(&mut slots, v);
+        eq.slots = serde_json::from_value(slots).map_err(|e| format!("bad eq_slots: {e}"))?;
+    }
+    if let Some(v) = eq_type {
+        eq.active = serde_json::from_value(v).map_err(|e| format!("bad eq_type: {e}"))?;
+    }
+    Ok(eq)
+}
+
 fn handle(req: Request, state: &mut DaemonState) -> Response {
     let mut r = handle_request(req, state);
     r.rev = Some(state.sync.rev);
@@ -1457,22 +1568,45 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             {
                 return Response { code: Some("stale".into()), ..Response::err(format!("stale: the settings changed since rev {base} (now rev {})", state.sync.rev)) };
             }
+            let mut patch = patch;
+            let (eq_type, eq_slots) = match patch.as_object_mut() {
+                Some(o) => (o.remove("eq_type"), o.remove("eq_slots")),
+                None => (None, None),
+            };
+            let has_bands = patch.get("bands").is_some();
             let base = if transient { &state.settings } else { &state.persisted };
-            let s = match patch_settings(base, patch) {
+            let mut s = match patch_settings(base, patch) {
                 Ok(s) => s,
                 Err(e) => return Response::err(e),
             };
+            let eq = if transient || (eq_type.is_none() && eq_slots.is_none()) {
+                None
+            } else {
+                match restore_snapshot(&state.eq, eq_type, eq_slots) {
+                    Ok(mut eq) => {
+                        if has_bands {
+                            *eq.slots.get_mut(eq.active) = s.bands.clone();
+                        } else if eq.bands() != &s.bands {
+                            s.solo_band = None;
+                        }
+                        s.bands = eq.bands().clone();
+                        Some(eq)
+                    }
+                    Err(e) => return Response::err(e),
+                }
+            };
             let name = same_sound(&s, &state.settings).then(|| state.active_preset.clone());
-            apply_settings_with(state, s, name, !transient)
+            apply_settings_eq(state, s, name, !transient, eq)
         }
+        Request::SetEqType { eq_type } => change_eq(state, |eq| eq.switch(eq_type)),
+        Request::CopyToParametric => change_eq(state, EqModel::copy_to_parametric),
         Request::Hold { on } => set_hold(state, on),
         Request::Compare { slot, match_loudness } => compare(state, slot, match_loudness),
         Request::CompareStore { slot } => compare_store(state, slot),
         Request::Reset { scope } => reset(state, scope),
         Request::Status => {
             state.last_ui_activity = Instant::now();
-            let (graphic_compensated, graphic_gains) = graphic_info(state);
-            Response { ok: true, status: Some(Status { graphic_compensated, graphic_gains, ..state.status.clone() }), ..Default::default() }
+            Response { ok: true, status: Some(full_status(state)), ..Default::default() }
         }
         Request::Subscribe { .. } => Response::ok(),
         Request::ListOutputs => {
@@ -1532,8 +1666,8 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         Request::ListPresets => Response { ok: true, presets: Some(presets::list()), ..Default::default() },
         Request::LoadPreset { name, scope } => match presets::load(&name) {
             Ok(loaded) => {
-                let merged = merge_preset(&state.persisted, loaded, scope);
-                apply_settings(state, merged, Some(name))
+                let (merged, eq) = load_into(&state.persisted, &state.eq, loaded, scope);
+                apply_settings_eq(state, merged, Some(name), true, Some(eq))
             }
             Err(e) => Response::err(e),
         },
@@ -1758,15 +1892,15 @@ mod tests {
         let mut corrections = BTreeMap::new();
         corrections.insert("hp".to_string(), corr("HD 650"));
         let none = BTreeMap::new();
-        let (s, preset) = settings_for_output(&base, "hp", &none, None, &corrections);
+        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &none, None, &corrections);
         assert_eq!(s.correction.unwrap().name, "HD 650");
         assert_eq!(s.bands, base.bands);
         assert!(preset.is_none());
-        let (s, _) = settings_for_output(&base, "speakers", &none, None, &corrections);
+        let (s, _, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "speakers", &none, None, &corrections);
         assert!(s.correction.is_none());
         let mut profiles = BTreeMap::new();
         profiles.insert("hp".to_string(), "Bass boost".to_string());
-        let (s, preset) = settings_for_output(&base, "hp", &profiles, None, &corrections);
+        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, None, &corrections);
         assert_eq!(preset.as_deref(), Some("Bass boost"));
         assert_eq!(s.correction.unwrap().name, "HD 650");
     }
@@ -1777,15 +1911,15 @@ mod tests {
         let base = EqSettings { bands: presets::load("Vocal").unwrap().bands, balance: 0.2, ..Default::default() };
         let corrections = BTreeMap::from([("hp".to_string(), corr("HD 650"))]);
         let profiles = BTreeMap::from([("hp".to_string(), "Bass boost".to_string())]);
-        let (s, preset) = settings_for_output(&base, "hp", &profiles, Some("Flat"), &corrections);
+        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, Some("Flat"), &corrections);
         assert_eq!(preset.as_deref(), Some("Bass boost"), "a binding wins over the fallback");
         assert_eq!(s.correction.unwrap().name, "HD 650");
-        let (s, preset) = settings_for_output(&base, "tv", &profiles, Some("Flat"), &corrections);
+        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, Some("Flat"), &corrections);
         assert_eq!(preset.as_deref(), Some("Flat"));
         assert_eq!(s.bands, presets::load("Flat").unwrap().bands);
         assert_eq!(s.balance, 0.2, "balance stays with the listener");
         assert!(s.correction.is_none());
-        let (s, preset) = settings_for_output(&base, "tv", &profiles, Some("no such preset"), &corrections);
+        let (s, preset, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, Some("no such preset"), &corrections);
         assert!(preset.is_none(), "a missing fallback keeps the current sound");
         assert_eq!(s.bands, base.bands);
     }
@@ -1845,6 +1979,8 @@ mod tests {
 
     fn state_with(settings: EqSettings) -> DaemonState {
         DaemonState {
+            eq: EqModel::from_bands(&settings.bands),
+            status: Status { calls_bypass: true, proto: PROTO_VERSION, eq_type: EqModel::from_bands(&settings.bands).active, ..Default::default() },
             settings: settings.clone(),
             persisted: settings,
             active_preset: "Custom".into(),
@@ -1861,7 +1997,6 @@ mod tests {
             prefs: DaemonPrefs::default(),
             prefs_path: None,
             engine_error: None,
-            status: Status { calls_bypass: true, ..Default::default() },
             last_ui_activity: Instant::now(),
             current_dirty: false,
             sync: SyncState::default(),
@@ -2507,5 +2642,222 @@ mod tests {
         assert!(is_outdated(&old));
         assert!(!is_outdated(&Response { rev: Some(5), ..Response::ok() }));
         assert!(!is_outdated(&Response::err("busy")), "an error reply is not proof of an old daemon");
+        let pre_types: Response = serde_json::from_str(r#"{"ok":true,"rev":3,"status":{"output_uid":"x","sample_rate":48000,"in_rms":0,"out_rms":0,"callbacks":1,"unsupported":0}}"#).unwrap();
+        assert!(is_outdated(&pre_types));
+        let current = Response { rev: Some(3), status: Some(Status { proto: PROTO_VERSION, ..Default::default() }), ..Response::ok() };
+        assert!(!is_outdated(&current));
+    }
+
+    use crate::eqmodel::default_bands;
+
+    fn gains(t: EqType, g: f64) -> Vec<eqx_dsp::BandParams> {
+        default_bands(t).into_iter().map(|b| eqx_dsp::BandParams { gain_db: g, ..b }).collect()
+    }
+
+    fn eq_set(state: &mut DaemonState, bands: &[eqx_dsp::BandParams]) {
+        assert!(call(state, serde_json::json!({"cmd":"set","settings":{"bands":bands}})).ok);
+    }
+
+    fn switch(state: &mut DaemonState, t: &str) {
+        let r = call(state, serde_json::json!({"cmd":"set_eq_type","type":t}));
+        assert!(r.ok, "{:?}", r.error);
+    }
+
+    fn peq(freq: f64) -> eqx_dsp::BandParams {
+        eqx_dsp::BandParams::new(eqx_dsp::FilterType::Peak, freq, 2.0, 1.0)
+    }
+
+    #[test]
+    fn switching_types_plays_each_slot_and_keeps_the_others() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 3.0), solo_band: Some(2), ..current() });
+        assert_eq!(state.eq.active, EqType::Graphic10);
+        let rev = state.sync.rev;
+        switch(&mut state, "simple");
+        assert!(state.sync.rev > rev);
+        assert_eq!(state.persisted.bands, default_bands(EqType::Simple));
+        assert_eq!(state.settings.bands, default_bands(EqType::Simple), "the engine gets the active slot");
+        assert_eq!(state.persisted.solo_band, None);
+        eq_set(&mut state, &gains(EqType::Simple, -2.0));
+        switch(&mut state, "parametric");
+        assert!(state.persisted.bands.is_empty());
+        eq_set(&mut state, &[peq(300.0)]);
+        switch(&mut state, "graphic10");
+        assert_eq!(state.persisted.bands, gains(EqType::Graphic10, 3.0));
+        switch(&mut state, "simple");
+        assert_eq!(state.persisted.bands, gains(EqType::Simple, -2.0));
+        switch(&mut state, "parametric");
+        assert_eq!(state.persisted.bands, vec![peq(300.0)]);
+        assert!(state.current_dirty);
+        assert!(serde_json::from_str::<Request>(r#"{"cmd":"set_eq_type","type":"graphic12"}"#).is_err());
+    }
+
+    #[test]
+    fn copy_to_parametric_takes_the_active_bands() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic15, 1.0), ..Default::default() });
+        let rev = state.sync.rev;
+        assert!(call(&mut state, serde_json::json!({"cmd":"copy_to_parametric"})).ok);
+        assert!(state.sync.rev > rev, "a type change alone is a new revision");
+        assert_eq!(state.eq.active, EqType::Parametric);
+        assert_eq!(state.eq.slots.parametric, gains(EqType::Graphic15, 1.0));
+        assert_eq!(state.persisted.bands, gains(EqType::Graphic15, 1.0));
+        eq_set(&mut state, &gains(EqType::Graphic15, 4.0));
+        assert_eq!(state.eq.active, EqType::Parametric);
+        assert_eq!(state.eq.slots.graphic15, gains(EqType::Graphic15, 1.0));
+    }
+
+    #[test]
+    fn off_grid_edit_in_graphic_moves_to_parametric() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 2.0), ..Default::default() });
+        let mut moved = gains(EqType::Graphic10, 2.0);
+        moved[4].freq = 700.0;
+        eq_set(&mut state, &moved);
+        assert_eq!(state.eq.active, EqType::Parametric);
+        assert_eq!(state.persisted.bands, moved);
+        assert_eq!(state.eq.slots.graphic10, gains(EqType::Graphic10, 2.0));
+        assert_eq!(handle(Request::Status, &mut state).status.unwrap().eq_type, EqType::Parametric);
+    }
+
+    #[test]
+    fn presets_load_into_their_type_but_parametric_keeps_them() {
+        let mut state = state_with(EqSettings { bands: default_bands(EqType::Simple), ..Default::default() });
+        let bass = presets::load("Bass boost").unwrap().bands;
+        assert!(handle(Request::LoadPreset { name: "Bass boost".into(), scope: LoadScope::All }, &mut state).ok);
+        assert_eq!((state.eq.active, &state.persisted.bands), (EqType::Graphic10, &bass));
+        assert_eq!(state.eq.slots.simple, default_bands(EqType::Simple));
+
+        switch(&mut state, "parametric");
+        eq_set(&mut state, &[peq(90.0)]);
+        assert!(handle(Request::LoadPreset { name: "Vocal".into(), scope: LoadScope::EqOnly }, &mut state).ok);
+        assert_eq!(state.eq.active, EqType::Parametric);
+        assert_eq!(state.persisted.bands, presets::load("Vocal").unwrap().bands);
+        assert_eq!(state.eq.slots.graphic10, bass);
+        assert_eq!(state.active_preset, "Vocal");
+    }
+
+    #[test]
+    fn an_effects_only_preset_keeps_the_type_and_bands() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic31, 1.5), graphic_compensation: true, ..Default::default() });
+        let before = state.eq.clone();
+        for scope in [LoadScope::All, LoadScope::EqOnly] {
+            assert!(handle(Request::LoadPreset { name: "Headphones - crossfeed".into(), scope }, &mut state).ok);
+            assert_eq!(state.eq, before);
+            assert_eq!(state.persisted.bands, gains(EqType::Graphic31, 1.5));
+            assert!(state.persisted.graphic_compensation);
+        }
+        assert_eq!(state.persisted.effects.len(), 1);
+    }
+
+    #[test]
+    fn reset_touches_only_the_active_slot() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic15, 2.0), ..Default::default() });
+        switch(&mut state, "simple");
+        eq_set(&mut state, &gains(EqType::Simple, 5.0));
+        assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"eq"})).ok);
+        assert_eq!((state.eq.active, &state.persisted.bands), (EqType::Simple, &default_bands(EqType::Simple)));
+        assert_eq!(state.eq.slots.graphic15, gains(EqType::Graphic15, 2.0));
+        switch(&mut state, "parametric");
+        eq_set(&mut state, &[peq(1000.0)]);
+        assert!(call(&mut state, serde_json::json!({"cmd":"reset"})).ok);
+        assert_eq!(state.eq.active, EqType::Parametric);
+        assert!(state.persisted.bands.is_empty());
+        assert_eq!(state.eq.slots.graphic15, gains(EqType::Graphic15, 2.0));
+        switch(&mut state, "graphic15");
+        assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"eq"})).ok);
+        assert_eq!(state.persisted.bands, default_bands(EqType::Graphic15));
+    }
+
+    #[test]
+    fn a_set_with_eq_type_and_slots_restores_a_snapshot_exactly() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 2.0), ..Default::default() });
+        let snap = state.eq.clone();
+        switch(&mut state, "simple");
+        eq_set(&mut state, &gains(EqType::Simple, 3.0));
+        let r = call(&mut state, serde_json::json!({"cmd":"set","settings":{"eq_type":snap.active,"eq_slots":snap.slots}}));
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(state.eq, snap);
+        assert_eq!(state.persisted.bands, gains(EqType::Graphic10, 2.0));
+        let r = call(&mut state, serde_json::json!({"cmd":"set","settings":{"eq_type":"parametric","eq_slots":{"parametric":[peq(50.0)]}}}));
+        assert!(r.ok);
+        assert_eq!(state.persisted.bands, vec![peq(50.0)]);
+        assert_eq!(state.eq.slots.graphic10, gains(EqType::Graphic10, 2.0), "slots not named keep their bands");
+        assert!(!call(&mut state, serde_json::json!({"cmd":"set","settings":{"eq_type":"loud"}})).ok);
+        assert!(!call(&mut state, serde_json::json!({"cmd":"set","settings":{"eq_slots":[1]}})).ok);
+        assert_eq!(state.persisted.bands, vec![peq(50.0)]);
+    }
+
+    #[test]
+    fn transient_sets_never_touch_the_model() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 0.0), ..Default::default() });
+        let mut moved = gains(EqType::Graphic10, 0.0);
+        moved[0].freq = 45.0;
+        assert!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"bands":moved,"eq_type":"parametric"},"transient":true})).ok);
+        assert_eq!(state.settings.bands, moved);
+        assert_eq!(state.eq.active, EqType::Graphic10);
+        assert_eq!(state.persisted.bands, gains(EqType::Graphic10, 0.0));
+    }
+
+    #[test]
+    fn compare_slots_carry_the_type_and_slots() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 2.0), ..Default::default() });
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"a"}));
+        switch(&mut state, "simple");
+        eq_set(&mut state, &gains(EqType::Simple, 4.0));
+        let a = state.eq.clone();
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"b"}));
+        assert_eq!(state.eq.active, EqType::Graphic10);
+        assert_eq!(state.persisted.bands, gains(EqType::Graphic10, 2.0));
+        assert_eq!(state.eq.slots.simple, default_bands(EqType::Simple));
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"a"}));
+        assert_eq!(state.eq, a);
+        assert_eq!(state.persisted.bands, gains(EqType::Simple, 4.0));
+        assert_eq!(state.status.eq_type, EqType::Simple);
+    }
+
+    #[test]
+    fn eq_type_slots_and_proto_reach_status_and_state_frames() {
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic31, 1.0), ..Default::default() });
+        let st = handle(Request::Status, &mut state).status.unwrap();
+        assert_eq!((st.proto, st.eq_type), (PROTO_VERSION, EqType::Graphic31));
+        assert_eq!(st.eq_slots.unwrap().graphic31, gains(EqType::Graphic31, 1.0));
+        let meter = serde_json::to_value(&state.status).unwrap();
+        assert_eq!(meter["proto"], PROTO_VERSION);
+        assert_eq!(meter["eq_type"], "graphic31");
+        assert!(meter.get("eq_slots").is_none(), "meter frames stay small");
+        let v = serde_json::to_value(state_event(&state, None)).unwrap();
+        assert_eq!((&v["proto"], &v["eq_type"]), (&serde_json::json!(PROTO_VERSION), &serde_json::json!("graphic31")));
+        assert_eq!(v["eq_slots"]["simple"].as_array().unwrap().len(), 3);
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (mut subs, mut events) = (Vec::new(), Vec::new());
+        add_subscriber(&full_status(&state), tx, true, false, &mut subs, &mut events);
+        let first: Status = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert!(first.eq_slots.is_some());
+    }
+
+    #[test]
+    fn slots_persist_and_bands_only_state_migrates() {
+        let _sb = Sandbox::new("eq-persist");
+        let mut mixed = gains(EqType::Graphic10, 1.0);
+        mixed.extend(gains(EqType::Simple, 2.0));
+        let old = EqSettings { bands: mixed.clone(), ..Default::default() };
+        presets::save_current(&old);
+        let eq = restore_eq(&presets::sanitize(presets::load_current()));
+        assert_eq!((eq.active, eq.bands()), (EqType::Parametric, &mixed), "mixed tone and graphic bands migrate losslessly");
+
+        presets::save_current(&EqSettings { bands: gains(EqType::Graphic15, 3.0), ..Default::default() });
+        assert_eq!(restore_eq(&presets::load_current()).active, EqType::Graphic15);
+
+        let mut state = state_with(EqSettings { bands: gains(EqType::Graphic15, 3.0), ..Default::default() });
+        switch(&mut state, "simple");
+        eq_set(&mut state, &gains(EqType::Simple, -1.0));
+        switch(&mut state, "parametric");
+        eq_set(&mut state, &[peq(120.0)]);
+        flush_current(&mut state);
+        let back = restore_eq(&presets::load_current());
+        assert_eq!(back, state.eq);
+
+        presets::save_current(&EqSettings { bands: gains(EqType::Graphic10, 6.0), ..Default::default() });
+        let back = restore_eq(&presets::load_current());
+        assert_eq!((back.active, back.bands()), (EqType::Graphic10, &gains(EqType::Graphic10, 6.0)), "the settings file wins when an older eqx rewrote it");
+        assert_eq!(back.slots.parametric, vec![peq(120.0)]);
     }
 }

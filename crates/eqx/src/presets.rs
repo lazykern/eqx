@@ -126,6 +126,15 @@ pub fn save_current(s: &EqSettings) {
     persist(&config_dir().join("current.json"), s);
 }
 
+/// The EQ types' slots and the active type, kept next to `current.json`.
+pub fn load_eq() -> Option<crate::eqmodel::EqModel> {
+    load_json(&config_dir().join("eq_slots.json"))
+}
+
+pub fn save_eq(m: &crate::eqmodel::EqModel) {
+    persist(&config_dir().join("eq_slots.json"), m);
+}
+
 pub fn save_current_preset(name: &str) {
     if let Err(e) = write_atomic(&config_dir().join("current_preset"), name.as_bytes()) {
         eprintln!("cannot save current_preset: {e}");

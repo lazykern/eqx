@@ -49,6 +49,25 @@ pub fn detect(bands: &[BandParams]) -> Option<Vec<usize>> {
     })
 }
 
+/// The size of the standard set `bands` is, with no other bands: 31, 15 or 10. Unlike
+/// `detect`, a band switched off or routed to one channel still counts as its slider.
+pub fn standard_set_size(bands: &[BandParams]) -> Option<usize> {
+    SETS.iter().find_map(|&(freqs, q)| {
+        if bands.len() != freqs.len() {
+            return None;
+        }
+        let mut used = vec![false; bands.len()];
+        for &c in freqs {
+            let i = (0..bands.len()).find(|&i| {
+                let b = &bands[i];
+                !used[i] && b.kind == FilterType::Peak && b.role.is_none() && near(b.freq, c, GRAPHIC_FREQ_TOLERANCE) && near(b.q, q, GRAPHIC_Q_TOLERANCE)
+            })?;
+            used[i] = true;
+        }
+        Some(freqs.len())
+    })
+}
+
 /// The gains to run for `bands`, index for index, or None when they hold no graphic set.
 pub fn compensated_gains(bands: &[BandParams], sample_rate: f64) -> Option<Vec<f64>> {
     let idx = detect(bands)?;
@@ -210,6 +229,33 @@ mod tests {
     use crate::biquad::BandRole;
 
     const RATES: [f64; 3] = [44_100.0, 48_000.0, 96_000.0];
+
+    #[test]
+    fn standard_set_size_needs_the_whole_set_and_nothing_else() {
+        let set = |freqs: &[f64], q: f64| -> Vec<BandParams> { freqs.iter().map(|&f| BandParams::new(FilterType::Peak, f, 0.0, q)).collect() };
+        assert_eq!(standard_set_size(&set(&GRAPHIC_10_FREQS, GRAPHIC_10_Q)), Some(10));
+        assert_eq!(standard_set_size(&set(&GRAPHIC_15_FREQS, GRAPHIC_15_Q)), Some(15));
+        assert_eq!(standard_set_size(&set(&GRAPHIC_31_FREQS, GRAPHIC_31_Q)), Some(31));
+        let mut off = set(&GRAPHIC_10_FREQS, GRAPHIC_10_Q);
+        off[3].enabled = false;
+        off[4].channel = ChannelMode::Left;
+        off.reverse();
+        assert_eq!(standard_set_size(&off), Some(10));
+        let mut extra = set(&GRAPHIC_10_FREQS, GRAPHIC_10_Q);
+        extra.push(BandParams::new(FilterType::Peak, 3000.0, 0.0, 1.0));
+        assert_eq!(standard_set_size(&extra), None);
+        assert!(detect(&extra).is_some());
+        let mut moved = set(&GRAPHIC_10_FREQS, GRAPHIC_10_Q);
+        moved[2].freq = 140.0;
+        assert_eq!(standard_set_size(&moved), None);
+        let mut shelf = set(&GRAPHIC_10_FREQS, GRAPHIC_10_Q);
+        shelf[0].kind = FilterType::LowShelf;
+        assert_eq!(standard_set_size(&shelf), None);
+        let mut tone = set(&GRAPHIC_10_FREQS, GRAPHIC_10_Q);
+        tone[5].role = BandRole::Mid;
+        assert_eq!(standard_set_size(&tone), None);
+        assert_eq!(standard_set_size(&[]), None);
+    }
 
     struct Rng(u64);
 

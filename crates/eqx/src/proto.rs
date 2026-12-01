@@ -7,6 +7,16 @@ use std::time::Duration;
 use eqx_dsp::{Correction, EqSettings};
 use serde::{Deserialize, Serialize};
 
+pub use crate::eqmodel::{EqSlots, EqType};
+
+/// The wire protocol a daemon speaks, sent as `proto` in status and state frames. Bump it when
+/// a client of the previous number would misread the daemon or send it something wrong (a
+/// changed meaning of a field or request), not for additions old clients can ignore. Clients
+/// that see a different number (or none: an older daemon) ask for a restart.
+/// 2: EQ types. `bands` is the active type's slot; `eq_type`, `eq_slots`, `set_eq_type`,
+/// `copy_to_parametric`; Simple tone bands no longer stack on other bands.
+pub const PROTO_VERSION: u32 = 2;
+
 #[cfg(test)]
 thread_local! {
     pub static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
@@ -104,6 +114,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bypass: Option<bool>,
     },
+    SetEqType {
+        #[serde(rename = "type")]
+        eq_type: EqType,
+    },
+    CopyToParametric,
 }
 
 pub const NO_PERMISSION_HINT: &str = "Allow eqx in System Settings › Privacy & Security › Screen & System Audio Recording";
@@ -244,6 +259,13 @@ pub struct StateEvent {
     /// `settings.bands`, at the engine's sample rate. Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub graphic_gains: Vec<f64>,
+    #[serde(default)]
+    pub proto: u32,
+    /// The type whose slot `settings.bands` is.
+    #[serde(default)]
+    pub eq_type: EqType,
+    #[serde(default)]
+    pub eq_slots: EqSlots,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,6 +356,15 @@ pub struct Status {
     /// `settings.bands`, at the engine's sample rate. Empty otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub graphic_gains: Vec<f64>,
+    /// 0 from a daemon older than protocol numbers.
+    #[serde(default)]
+    pub proto: u32,
+    #[serde(default)]
+    pub eq_type: EqType,
+    /// Every type's bands. Sent in `status` replies and the first subscription frame, not in
+    /// meter frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_slots: Option<EqSlots>,
 }
 
 impl Request {
@@ -490,6 +521,21 @@ mod tests {
         assert_eq!((&v["device_bypass"], &v["device_off"], &v["fallback_preset"]), (&serde_json::json!(false), &serde_json::json!([]), &serde_json::Value::Null));
         let old: StateEvent = serde_json::from_str(r#"{"event":"state","rev":1,"settings":{},"active_preset":"","hold":false,"compare":null,"match_loudness":true,"stored_slots":[]}"#).unwrap();
         assert!(!old.device_bypass && old.device_off.is_empty() && old.fallback_preset.is_none());
+    }
+
+    #[test]
+    fn eq_type_wire_forms_and_old_frames_without_them() {
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_eq_type","type":"graphic31"}"#).unwrap(), Request::SetEqType { eq_type: EqType::Graphic31 }));
+        assert_eq!(serde_json::to_string(&Request::SetEqType { eq_type: EqType::Simple }).unwrap(), r#"{"cmd":"set_eq_type","type":"simple"}"#);
+        assert_eq!(serde_json::to_string(&Request::CopyToParametric).unwrap(), r#"{"cmd":"copy_to_parametric"}"#);
+        let old: Status = serde_json::from_str(r#"{"output_uid":"x","sample_rate":48000,"in_rms":0,"out_rms":0,"callbacks":1,"unsupported":0}"#).unwrap();
+        assert_eq!(old.proto, 0);
+        assert!(old.eq_slots.is_none());
+        let old: StateEvent = serde_json::from_str(r#"{"event":"state","rev":1,"settings":{},"active_preset":"","hold":false,"compare":null,"match_loudness":true,"stored_slots":[]}"#).unwrap();
+        assert_eq!(old.proto, 0);
+        assert_eq!(old.eq_slots, EqSlots::default());
+        let v = serde_json::to_value(Status { proto: PROTO_VERSION, eq_type: EqType::Parametric, ..Default::default() }).unwrap();
+        assert_eq!((&v["proto"], &v["eq_type"]), (&serde_json::json!(2), &serde_json::json!("parametric")));
     }
 
     #[test]
