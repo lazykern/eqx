@@ -71,7 +71,6 @@ final class SocketClient: @unchecked Sendable {
         return try? JSONDecoder().decode(Response.self, from: buf[..<nl])
     }
 
-    /// A transient set is applied but not saved as the daemon's restart state.
     static func callSet(settings: EqSettings, transient: Bool = false) -> Response? {
         struct SetEnvelope: Encodable {
             let cmd = "set"

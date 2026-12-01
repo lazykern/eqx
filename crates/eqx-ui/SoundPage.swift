@@ -461,7 +461,7 @@ struct OutputStageRow: View {
                 .help("Lowers the level just enough that EQ boosts can't clip")
             HStack(spacing: 8) {
                 Text("Preamp").fixedSize()
-                Slider(value: Binding(get: { store.settings.auto_preamp ? eff : store.settings.preamp_db }, set: { v in store.mutate({ $0.preamp_db = (v * 10).rounded() / 10 }, recordUndo: false) }), in: -24...12, onEditingChanged: { if $0 { store.beginUndoGroup() } })
+                Slider(value: Binding(get: { store.settings.auto_preamp ? eff : store.settings.preamp_db }, set: { v in store.mutate({ $0.preamp_db = (v * 10).rounded() / 10 }, recordUndo: false) }), in: -24...24, onEditingChanged: { if $0 { store.beginUndoGroup() } })
                     .frame(minWidth: 100, maxWidth: 180)
                     .disabled(store.settings.auto_preamp)
                 Text(formatDb(store.settings.auto_preamp ? eff : store.settings.preamp_db)).monospacedDigit().foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)

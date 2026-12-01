@@ -119,7 +119,10 @@ pub fn perform(a: &Action) -> Result<String, String> {
             std::process::Command::new("open").arg(&script).status().map_err(|e| e.to_string())?;
             Ok("opened".into())
         }
-        Action::Quit => std::process::exit(0),
+        Action::Quit => {
+            let _ = Client::connect().and_then(|mut c| c.call(&Request::Quit));
+            std::process::exit(0)
+        }
     }
 }
 

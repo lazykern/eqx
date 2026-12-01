@@ -129,7 +129,7 @@ fn apply_edit(app: &mut App, client: &mut impl Api, kind: EditKind, value: f64) 
         EditKind::Preamp => {
             app.undo.push(app.settings.clone());
             app.settings.auto_preamp = false;
-            app.settings.preamp_db = value.clamp(-24.0, 12.0);
+            app.settings.preamp_db = value.clamp(-24.0, 24.0);
             push(client, app);
         }
         EditKind::Limiter => {
@@ -286,7 +286,7 @@ fn execute_command(app: &mut App, client: &mut impl Api, raw: &str) -> bool {
             } else if let Some(v) = parse_value(arg, EditKind::Preamp) {
                 app.undo.push(app.settings.clone());
                 app.settings.auto_preamp = false;
-                app.settings.preamp_db = v.clamp(-24.0, 12.0);
+                app.settings.preamp_db = v.clamp(-24.0, 24.0);
                 push(client, app);
                 app.message = format!("preamp {:+.1} dB", app.settings.preamp_db);
             } else {
@@ -803,14 +803,14 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
         KeyCode::Char('+') | KeyCode::Char('=') => {
             app.undo.push_coalesced(app.settings.clone(), "preamp");
             app.settings.auto_preamp = false;
-            app.settings.preamp_db = (app.settings.preamp_db + 0.5).clamp(-24.0, 12.0);
+            app.settings.preamp_db = (app.settings.preamp_db + 0.5).clamp(-24.0, 24.0);
             push(client, app);
             return false;
         }
         KeyCode::Char('-') => {
             app.undo.push_coalesced(app.settings.clone(), "preamp");
             app.settings.auto_preamp = false;
-            app.settings.preamp_db = (app.settings.preamp_db - 0.5).clamp(-24.0, 12.0);
+            app.settings.preamp_db = (app.settings.preamp_db - 0.5).clamp(-24.0, 24.0);
             push(client, app);
             return false;
         }
