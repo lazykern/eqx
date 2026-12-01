@@ -2,19 +2,42 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-final class GlobalHotKey {
-    nonisolated(unsafe) static var action: (() -> Void)?
-    private var ref: EventHotKeyRef?
+/// System-wide shortcuts. Each key gets a press handler and an optional release handler.
+final class GlobalHotKeys {
+    struct Key {
+        let keyCode: UInt32
+        let modifiers: UInt32
+        let pressed: () -> Void
+        var released: (() -> Void)? = nil
+    }
+
+    nonisolated(unsafe) static var keys: [UInt32: Key] = [:]
+    private var refs: [EventHotKeyRef?] = []
     private var handler: EventHandlerRef?
 
-    init(keyCode: UInt32, modifiers: UInt32) {
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            DispatchQueue.main.async { GlobalHotKey.action?() }
+    init(_ keys: [Key]) {
+        var specs = [
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
+        ]
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var hk = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+            let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            let id = hk.id
+            DispatchQueue.main.async {
+                guard let key = GlobalHotKeys.keys[id] else { return }
+                if pressed { key.pressed() } else { key.released?() }
+            }
             return noErr
-        }, 1, &spec, nil, &handler)
-        let id = EventHotKeyID(signature: OSType(0x4551_5858), id: 1)
-        RegisterEventHotKey(keyCode, modifiers, id, GetApplicationEventTarget(), 0, &ref)
+        }, 2, &specs, nil, &handler)
+        for (i, key) in keys.enumerated() {
+            let id = UInt32(i + 1)
+            GlobalHotKeys.keys[id] = key
+            var ref: EventHotKeyRef?
+            RegisterEventHotKey(key.keyCode, key.modifiers, EventHotKeyID(signature: OSType(0x4551_5858), id: id), GetApplicationEventTarget(), 0, &ref)
+            refs.append(ref)
+        }
     }
 }
 
@@ -27,7 +50,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var statusMenu: StatusMenuController?
     var isAgent = false
     var managed = false
-    var hotKey: GlobalHotKey?
+    var hotKeys: GlobalHotKeys?
     var iconTimer: Timer?
 
     static func main() {
@@ -55,8 +78,13 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if isAgent {
             DaemonLauncher.ownsMenuBar = true
             installStatusItem()
-            GlobalHotKey.action = { [weak self] in self?.store.toggleEnabled() }
-            hotKey = GlobalHotKey(keyCode: UInt32(kVK_ANSI_E), modifiers: UInt32(cmdKey | optionKey | controlKey))
+            let mods = UInt32(cmdKey | optionKey | controlKey)
+            hotKeys = GlobalHotKeys([
+                .init(keyCode: UInt32(kVK_ANSI_E), modifiers: mods, pressed: { [weak self] in self?.store.toggleEnabled() }),
+                .init(keyCode: UInt32(kVK_ANSI_H), modifiers: mods, pressed: { [weak self] in self?.store.setHoldBypass(true) },
+                      released: { [weak self] in self?.store.setHoldBypass(false) }),
+                .init(keyCode: UInt32(kVK_ANSI_B), modifiers: mods, pressed: { [weak self] in self?.store.toggleCompareSlot() }),
+            ])
             if managed {
                 Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
                     if getppid() == 1 { DispatchQueue.main.async { NSApp.terminate(nil) } }

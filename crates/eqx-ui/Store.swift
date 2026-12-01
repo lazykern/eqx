@@ -489,6 +489,11 @@ final class EqxStore {
         sendCompare(["cmd": "compare", "slot": b ? "b" : "a"])
     }
 
+    /// Starts comparing, or switches between A and B when already comparing.
+    func toggleCompareSlot() {
+        if comparing { selectCompareSlot(b: !compareIsB) } else { setComparing(true) }
+    }
+
     func copyCurrentToOtherSlot() {
         guard comparing else { return }
         sendCompare(["cmd": "compare_store", "slot": compareIsB ? "a" : "b"])
