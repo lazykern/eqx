@@ -6,6 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
 crossterm = "0.29.0"
 eqx-dsp = { path = "../eqx-dsp" }
 eqx-engine = { path = "../eqx-engine" }

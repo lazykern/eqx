@@ -1,0 +1,1267 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use eqx_dsp::{BandParams, Coeffs, Correction, EffectSpec, EqSettings, FilterType};
+use serde_json::{Map, Value, json};
+
+use crate::proto::{AutoEqHit, Client, LoadScope, OutputItem, Request, Response};
+use crate::{autoeq, presets};
+
+#[derive(Parser, Debug)]
+#[command(name = "eqx", version, about = "System-wide EQ for macOS", after_help = "Run `eqx <command> --help` for details. The daemon must be running for most commands.")]
+pub struct Cli {
+    /// Print the daemon's raw JSON response instead of text
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub cmd: Cmd,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Cmd {
+    /// Turn the EQ on
+    On,
+    /// Turn the EQ off (bypass)
+    Off,
+    /// Toggle the EQ on or off
+    Toggle,
+    /// Show what the daemon is doing
+    Status,
+    /// Sound presets
+    #[command(subcommand)]
+    Preset(PresetCmd),
+    /// Sound EQ: preamp, balance, bands
+    #[command(subcommand)]
+    Eq(EqCmd),
+    /// Built-in effects
+    #[command(subcommand)]
+    Fx(FxCmd),
+    /// Output devices and per-device presets
+    #[command(subcommand)]
+    Output(OutputCmd),
+    /// Headphone correction (AutoEq or ParametricEQ.txt)
+    #[command(subcommand)]
+    Correction(CorrectionCmd),
+    /// Per-app volume
+    #[command(subcommand)]
+    App(AppCmd),
+    /// AudioUnit effects
+    #[command(subcommand)]
+    Au(AuCmd),
+    /// Run, stop and check the daemon
+    #[command(subcommand)]
+    Daemon(DaemonCmd),
+    /// Terminal UI
+    Tui,
+    /// Open the editor window
+    Ui {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>,
+    },
+    /// Start the daemon at login
+    #[command(subcommand)]
+    Autostart(AutostartCmd),
+    /// Print a shell completion script
+    Completions { shell: clap_complete::Shell },
+    /// Send a raw JSON request to the daemon and print the response
+    Raw {
+        /// e.g. '{"cmd":"status"}'
+        request: String,
+    },
+    #[command(hide = true)]
+    Run {
+        #[arg(long)]
+        no_menubar: bool,
+    },
+    #[command(hide = true)]
+    Doctor,
+    #[command(hide = true)]
+    Selftest,
+    #[command(hide = true)]
+    Apptest,
+    #[command(hide = true, name = "menubar-test")]
+    MenubarTest,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PresetCmd {
+    /// List presets (* = active)
+    List,
+    /// Load a preset (name or unique part of it)
+    Load {
+        #[arg(required = true)]
+        name: Vec<String>,
+        /// Load only the EQ (bands, preamp)
+        #[arg(long, conflicts_with = "fx")]
+        eq: bool,
+        /// Load only the effects
+        #[arg(long)]
+        fx: bool,
+    },
+    /// Save the current sound as a preset
+    Save {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+    /// Delete a user preset
+    #[command(alias = "delete")]
+    Rm {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+    /// Print the current sound (or a saved preset) as ParametricEQ.txt
+    Export { name: Vec<String> },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum EqCmd {
+    /// Show the current EQ
+    Get,
+    /// Change preamp, balance, limiter or bands
+    Set(EqSet),
+    /// Apply a JSON merge-patch to the settings, e.g. '{"preamp_db":-3}'
+    Patch {
+        settings: String,
+        /// Apply live without saving
+        #[arg(long)]
+        transient: bool,
+    },
+    /// Print the EQ response (correction + sound EQ + preamp) in dB at the given frequencies
+    Response {
+        #[arg(required = true, value_parser = parse_hz)]
+        hz: Vec<f64>,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct EqSet {
+    #[command(flatten)]
+    pub change: EqChange,
+    /// Apply live without saving
+    #[arg(long)]
+    pub transient: bool,
+}
+
+#[derive(Args, Debug)]
+#[group(required = true, multiple = true)]
+pub struct EqChange {
+    /// Preamp in dB
+    #[arg(long, allow_negative_numbers = true)]
+    pub preamp: Option<f64>,
+    #[arg(long)]
+    pub auto_preamp: Option<Switch>,
+    /// -1 (left) .. 1 (right)
+    #[arg(long, allow_negative_numbers = true)]
+    pub balance: Option<f64>,
+    /// Limiter ceiling in dB
+    #[arg(long, allow_negative_numbers = true)]
+    pub limiter: Option<f64>,
+    /// Edit band I (1-based; one past the last adds a band):
+    /// I:gain=DB,freq=HZ,q=Q,type=peak|lowshelf|highshelf|lowpass|highpass|bandpass|notch|allpass|tilt,on|off
+    #[arg(long = "band", value_name = "I:KEY=VAL,..", value_parser = parse_band_edit, allow_hyphen_values = true)]
+    pub bands: Vec<BandEdit>,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    On,
+    Off,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FxCmd {
+    /// List effects in the chain and the ones that can be added
+    List,
+    /// Turn an effect on (adds it if missing)
+    On { kind: String },
+    /// Turn an effect off
+    Off { kind: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OutputCmd {
+    /// List output devices (* = default)
+    List,
+    /// Make an output the system default (name, unique part of it, or UID)
+    Use {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+    /// Load a preset whenever an output becomes active (default: current output)
+    Bind {
+        #[arg(required = true)]
+        preset: Vec<String>,
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Remove the preset binding of an output (default: current output)
+    Unbind {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// List output to preset bindings
+    Profiles,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CorrectionCmd {
+    /// Show the correction per output and the saved corrections
+    List,
+    /// Use a saved correction on the current output
+    Use {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+    /// Remove the correction from the current output
+    #[command(alias = "clear")]
+    Off,
+    /// Search AutoEq headphone profiles
+    Search {
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Apply the n-th AutoEq search hit (default 1) to the current output
+    Apply {
+        query: String,
+        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        n: Option<u32>,
+    },
+    /// Import a ParametricEQ.txt as the current output's correction
+    Import {
+        file: PathBuf,
+        /// Name to save it under (default: file name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Save the n-th AutoEq search hit as a sound preset
+    Save {
+        query: String,
+        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+        n: Option<u32>,
+        /// Preset name (default: the headphone model)
+        #[arg(long = "as")]
+        preset: Option<String>,
+    },
+    /// Delete a saved correction
+    Forget {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AppCmd {
+    /// List apps playing audio and apps with a volume set
+    List,
+    /// Set an app's volume: 50% or a gain 0..2 (1 = 100%)
+    Vol {
+        app: String,
+        #[arg(value_parser = parse_gain)]
+        volume: f64,
+    },
+    /// Forget an app's volume
+    Reset { app: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AuCmd {
+    /// List installed effect AudioUnits
+    List,
+    /// Add an AudioUnit to the effect chain
+    Add { subtype: String, manufacturer: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DaemonCmd {
+    /// Run the daemon in the foreground
+    Run {
+        /// Don't start the menu bar app
+        #[arg(long)]
+        no_menubar: bool,
+    },
+    /// Stop the daemon
+    Quit,
+    /// Check that system audio capture works
+    Doctor,
+    /// Play a tone and measure EQ gain (daemon must be stopped)
+    Selftest,
+    /// Check per-app volume with two tones (daemon must be stopped)
+    Apptest,
+    #[command(hide = true, name = "menubar-test")]
+    MenubarTest,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AutostartCmd {
+    /// Install the LaunchAgent and start the daemon now
+    On {
+        /// Path to eqx.app (default: ~/Applications/eqx.app)
+        app: Option<String>,
+    },
+    /// Remove the LaunchAgent
+    Off,
+    Status,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BandEdit {
+    pub index: usize,
+    pub gain: Option<f64>,
+    pub freq: Option<f64>,
+    pub q: Option<f64>,
+    pub kind: Option<FilterType>,
+    pub enabled: Option<bool>,
+}
+
+pub enum Fail {
+    Rejected(String),
+    Unreachable(String),
+    Local(String),
+    Usage(String),
+}
+
+impl Fail {
+    fn code(&self) -> i32 {
+        match self {
+            Fail::Rejected(_) | Fail::Local(_) => 1,
+            Fail::Usage(_) => 2,
+            Fail::Unreachable(_) => 3,
+        }
+    }
+    fn message(&self) -> &str {
+        match self {
+            Fail::Rejected(m) | Fail::Unreachable(m) | Fail::Local(m) | Fail::Usage(m) => m,
+        }
+    }
+}
+
+type Res<T = ()> = Result<T, Fail>;
+
+fn local<T>(r: Result<T, String>) -> Res<T> {
+    r.map_err(Fail::Local)
+}
+
+/// Finder and `open eqx.app` start the bundle's `eqx` with no arguments (or only `-psn_*`); that runs the daemon.
+pub fn is_bundle_launch(args: &[String], exe: &std::path::Path) -> bool {
+    args.iter().skip(1).all(|a| a.starts_with("-psn_")) && exe.to_string_lossy().contains(".app/Contents/MacOS/")
+}
+
+/// Rewrites the pre-clap `eqx ctl ...` and `eqx autoeq ...` forms into the current command tree.
+pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
+    let Some(first) = args.get(1) else { return args };
+    let rest = &args[2..];
+    let tail = rest.get(1..).unwrap_or(&[]).to_vec();
+    let sub = rest.first().map(String::as_str);
+    let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    let mapped: Vec<String> = match first.as_str() {
+        "ctl" => {
+            let new = match sub {
+                Some("status") => v(&["status"]),
+                Some("get") => v(&["eq", "get"]),
+                Some("presets") => v(&["preset", "list"]),
+                Some("apps") => v(&["app", "list"]),
+                Some("outputs") => v(&["output", "list"]),
+                Some("corrections") => v(&["correction", "list"]),
+                Some("quit") => v(&["daemon", "quit"]),
+                Some("output") => [v(&["output", "use"]), tail].concat(),
+                Some("au-list") => v(&["au", "list"]),
+                Some("au-add") => [v(&["au", "add"]), tail].concat(),
+                Some("appvol") => [v(&["app", "vol"]), tail].concat(),
+                Some("appclear") => [v(&["app", "reset"]), tail].concat(),
+                Some("response") => [v(&["eq", "response"]), tail].concat(),
+                Some("load") => [v(&["preset", "load"]), tail].concat(),
+                Some("save") => [v(&["preset", "save"]), tail].concat(),
+                Some("delete-preset") => [v(&["preset", "rm"]), tail].concat(),
+                Some("device-profiles") => v(&["output", "profiles"]),
+                Some("bind-device") if !tail.is_empty() => [v(&["output", "bind", "--output", &tail[0]]), tail[1..].to_vec()].concat(),
+                Some("unbind-device") if !tail.is_empty() => v(&["output", "unbind", "--output", &tail[0]]),
+                Some("export") => v(&["preset", "export"]),
+                Some("set") => [v(&["eq", "patch"]), tail].concat(),
+                _ => return args,
+            };
+            if sub == Some("response") { new } else { [v(&["--json"]), new].concat() }
+        }
+        "autoeq" => match sub {
+            Some("search") => [v(&["correction", "search"]), tail].concat(),
+            Some(m @ ("apply" | "save")) if !tail.is_empty() => {
+                let mut words = tail;
+                let mut save_as = None;
+                if let Some(i) = words.iter().position(|a| a == "--as") {
+                    save_as = words.get(i + 1).cloned();
+                    words.truncate(i);
+                }
+                let pick = match words.last().map(|a| a.parse::<u32>()) {
+                    Some(Ok(n)) if words.len() > 1 => {
+                        words.pop();
+                        Some(n.to_string())
+                    }
+                    _ => None,
+                };
+                let mut out = vec!["correction".to_string(), m.to_string(), words.join(" ")];
+                out.extend(pick);
+                if m == "save"
+                    && let Some(p) = save_as
+                {
+                    out.extend(["--as".to_string(), p]);
+                }
+                out
+            }
+            Some("file") => [v(&["correction", "import"]), tail].concat(),
+            Some("clear") => v(&["correction", "off"]),
+            _ => return args,
+        },
+        _ => return args,
+    };
+    std::iter::once(args[0].clone()).chain(mapped).collect()
+}
+
+fn parse_hz(s: &str) -> Result<f64, String> {
+    match s.trim().parse::<f64>() {
+        Ok(f) if f.is_finite() && f > 0.0 && f <= 24_000.0 => Ok(f),
+        Ok(_) => Err("frequency must be between 0 and 24000 Hz".into()),
+        Err(_) => Err(format!("{s:?} is not a frequency in Hz")),
+    }
+}
+
+pub fn parse_gain(s: &str) -> Result<f64, String> {
+    let t = s.trim();
+    let (num, pct) = match t.strip_suffix('%') {
+        Some(n) => (n.trim(), true),
+        None => (t, false),
+    };
+    let v: f64 = num.parse().map_err(|_| format!("{s:?} is not a volume; use a percent like 50% or a gain like 0.5"))?;
+    let g = if pct { v / 100.0 } else { v };
+    if !g.is_finite() || !(0.0..=2.0).contains(&g) {
+        return Err(if pct { "volume must be 0%..200%".into() } else { "gain must be 0..2 (1 = 100%); add % for a percent, e.g. 50%".into() });
+    }
+    Ok(g)
+}
+
+pub fn parse_filter_type(s: &str) -> Result<FilterType, String> {
+    let n: String = s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    Ok(match n.as_str() {
+        "peak" | "pk" | "bell" => FilterType::Peak,
+        "lowshelf" | "ls" | "lsc" => FilterType::LowShelf,
+        "highshelf" | "hs" | "hsc" => FilterType::HighShelf,
+        "lowpass" | "lp" => FilterType::LowPass,
+        "highpass" | "hp" => FilterType::HighPass,
+        "bandpass" | "bp" => FilterType::BandPass,
+        "notch" | "no" => FilterType::Notch,
+        "allpass" | "ap" => FilterType::AllPass,
+        "tilt" | "tiltshelf" => FilterType::TiltShelf,
+        _ => return Err(format!("unknown filter type {s:?}")),
+    })
+}
+
+pub fn parse_band_edit(s: &str) -> Result<BandEdit, String> {
+    let (idx, rest) = s.split_once(':').unwrap_or((s, ""));
+    let index: usize = idx.trim().parse().map_err(|_| format!("band index {idx:?} is not a number (bands are 1-based)"))?;
+    if index == 0 {
+        return Err("bands are numbered from 1".into());
+    }
+    let mut e = BandEdit { index, ..Default::default() };
+    let num = |k: &str, v: &str| v.trim().parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("{k}={v:?} is not a number"));
+    let positive = |k: &str, v: &str| num(k, v).and_then(|x| if x > 0.0 { Ok(x) } else { Err(format!("{k} must be > 0")) });
+    for part in rest.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('=') {
+            Some(("gain" | "g", v)) => e.gain = Some(num("gain", v)?),
+            Some(("freq" | "f", v)) => e.freq = Some(positive("freq", v)?),
+            Some(("q", v)) => e.q = Some(positive("q", v)?),
+            Some(("type" | "t", v)) => e.kind = Some(parse_filter_type(v)?),
+            None if part == "on" => e.enabled = Some(true),
+            None if part == "off" => e.enabled = Some(false),
+            _ => return Err(format!("unknown band setting {part:?}; use gain=, freq=, q=, type=, on, off")),
+        }
+    }
+    if e == (BandEdit { index, ..Default::default() }) {
+        return Err(format!("nothing to change for band {index}; e.g. {index}:gain=3"));
+    }
+    Ok(e)
+}
+
+pub fn apply_band_edit(bands: &mut Vec<BandParams>, e: &BandEdit) -> Result<(), String> {
+    if e.index > bands.len() + 1 {
+        return Err(format!("band {} out of range: there are {} bands ({} adds one)", e.index, bands.len(), bands.len() + 1));
+    }
+    if e.index == bands.len() + 1 {
+        bands.push(BandParams::new(FilterType::Peak, 1000.0, 0.0, 1.0));
+    }
+    let b = &mut bands[e.index - 1];
+    if let Some(v) = e.gain {
+        b.gain_db = v;
+    }
+    if let Some(v) = e.freq {
+        b.freq = v;
+    }
+    if let Some(v) = e.q {
+        b.q = v;
+    }
+    if let Some(v) = e.kind {
+        b.kind = v;
+    }
+    if let Some(v) = e.enabled {
+        b.enabled = v;
+    }
+    Ok(())
+}
+
+pub fn response_db(s: &EqSettings, hz: f64, sample_rate: f64) -> f64 {
+    if s.bypass {
+        return 0.0;
+    }
+    s.effective_preamp_db(sample_rate) + s.processing_bands().map(|b| Coeffs::design(b, sample_rate).magnitude_db(hz, sample_rate)).sum::<f64>()
+}
+
+/// Case-insensitive lookup: a unique exact match on any key wins, then a unique substring match.
+pub fn find_one<'a, T>(items: &'a [T], query: &str, what: &str, keys: impl Fn(&T) -> Vec<String>, label: impl Fn(&T) -> String) -> Result<&'a T, String> {
+    let q = query.trim().to_lowercase();
+    let exact: Vec<&T> = items.iter().filter(|i| keys(i).iter().any(|k| k.to_lowercase() == q)).collect();
+    let hits = if exact.is_empty() { items.iter().filter(|i| keys(i).iter().any(|k| k.to_lowercase().contains(&q))).collect() } else { exact };
+    match hits.len() {
+        0 => Err(format!("no {what} matches {query:?}")),
+        1 => Ok(hits[0]),
+        _ => Err(format!("{query:?} matches several {what}s: {}", hits.iter().map(|i| label(i)).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+fn print_json(r: &impl serde::Serialize) {
+    println!("{}", serde_json::to_string_pretty(r).unwrap_or_default());
+}
+
+fn fmt_db(v: f64) -> String {
+    format!("{v:+.1} dB")
+}
+
+fn or_dash(s: &str) -> &str {
+    if s.is_empty() { "-" } else { s }
+}
+
+struct Ctx {
+    client: Option<Client>,
+    json: bool,
+}
+
+const SLOW: Duration = Duration::from_secs(20);
+
+impl Ctx {
+    fn exchange(&mut self, req: &Request, timeout: Duration) -> Res<Response> {
+        let c = match &mut self.client {
+            Some(c) => c,
+            None => self.client.insert(Client::connect().map_err(Fail::Unreachable)?),
+        };
+        c.call_with_timeout(req, timeout).map_err(Fail::Unreachable)
+    }
+
+    fn call_t(&mut self, req: &Request, timeout: Duration) -> Res<Response> {
+        let r = self.exchange(req, timeout)?;
+        if r.ok {
+            return Ok(r);
+        }
+        if self.json {
+            print_json(&r);
+        }
+        Err(Fail::Rejected(r.error.unwrap_or_else(|| "request failed".into())))
+    }
+
+    fn call(&mut self, req: &Request) -> Res<Response> {
+        self.call_t(req, Duration::from_millis(1500))
+    }
+
+    fn show(&self, r: &Response, human: impl FnOnce(&Response)) {
+        if self.json { print_json(r) } else { human(r) }
+    }
+
+    fn settings(&mut self) -> Res<EqSettings> {
+        Ok(self.call(&Request::Get)?.settings.unwrap_or_default())
+    }
+
+    fn patch(&mut self, patch: Value, transient: bool, human: impl FnOnce(&Response)) -> Res {
+        let r = self.call(&Request::Set { settings: patch, transient })?;
+        self.show(&r, human);
+        Ok(())
+    }
+
+    fn outputs(&mut self) -> Res<Vec<OutputItem>> {
+        Ok(self.call(&Request::ListOutputs)?.outputs.unwrap_or_default())
+    }
+
+    fn output_name(&mut self, uid: &str) -> String {
+        self.outputs().ok().and_then(|o| o.into_iter().find(|o| o.uid == uid)).map(|o| o.name).unwrap_or_else(|| uid.to_string())
+    }
+
+    fn resolve_output(&mut self, query: Option<&str>) -> Res<String> {
+        let outs = self.outputs()?;
+        match query {
+            Some(q) => match find_one(&outs, q, "output", |o| vec![o.name.clone(), o.uid.clone()], |o| o.name.clone()) {
+                Ok(o) => Ok(o.uid.clone()),
+                Err(_) if !outs.iter().any(|o| o.name.to_lowercase().contains(&q.to_lowercase())) => Ok(q.to_string()),
+                Err(e) => Err(Fail::Local(e)),
+            },
+            None => {
+                let st = self.call(&Request::Status)?.status.unwrap_or_default();
+                if !st.output_uid.is_empty() {
+                    return Ok(st.output_uid);
+                }
+                outs.into_iter().find(|o| o.is_default).map(|o| o.uid).ok_or_else(|| Fail::Local("no current output".into()))
+            }
+        }
+    }
+
+    fn resolve_app(&mut self, query: &str, raw_key_ok: bool) -> Res<(String, String)> {
+        let apps = self.call(&Request::ListApps)?.apps.unwrap_or_default();
+        match find_one(&apps, query, "app", |a| vec![a.display_name.clone(), a.key.clone()], |a| format!("{} ({})", a.display_name, a.key)) {
+            Ok(a) => Ok((a.key.clone(), a.display_name.clone())),
+            Err(_) if raw_key_ok && !apps.iter().any(|a| a.display_name.to_lowercase().contains(&query.to_lowercase()) || a.key.to_lowercase().contains(&query.to_lowercase())) => Ok((query.to_string(), query.to_string())),
+            Err(e) => Err(Fail::Local(e)),
+        }
+    }
+
+    fn library(&mut self) -> Res<Vec<Correction>> {
+        Ok(self.call(&Request::ListCorrections)?.library.unwrap_or_default().into_values().collect())
+    }
+
+    fn autoeq_hits(&mut self, query: &str) -> Res<Vec<AutoEqHit>> {
+        let hits = match self.call_t(&Request::AutoEqSearch { query: query.to_string() }, SLOW) {
+            Ok(r) => r.autoeq_hits.unwrap_or_default(),
+            Err(Fail::Unreachable(_)) => {
+                let entries = local(autoeq::fetch_index_cached())?;
+                autoeq::search(&entries, query).into_iter().map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() }).collect()
+            }
+            Err(e) => return Err(e),
+        };
+        if hits.is_empty() {
+            return Err(Fail::Local(format!("no AutoEq profile matches {query:?}")));
+        }
+        Ok(hits)
+    }
+}
+
+pub fn run(cli: Cli) -> i32 {
+    let json = cli.json;
+    let mut ctx = Ctx { client: None, json };
+    let res = match cli.cmd {
+        Cmd::Run { no_menubar } | Cmd::Daemon(DaemonCmd::Run { no_menubar }) => return crate::daemon::run(no_menubar),
+        Cmd::Doctor | Cmd::Daemon(DaemonCmd::Doctor) => return crate::doctor(),
+        Cmd::Selftest | Cmd::Daemon(DaemonCmd::Selftest) => return crate::selftest(),
+        Cmd::Apptest | Cmd::Daemon(DaemonCmd::Apptest) => return crate::apptest(),
+        Cmd::MenubarTest | Cmd::Daemon(DaemonCmd::MenubarTest) => return crate::menubar_test(),
+        Cmd::Tui => return crate::tui::run(),
+        Cmd::Ui { args } => return crate::launch_ui(&args),
+        Cmd::Autostart(a) => {
+            let args: Vec<String> = match a {
+                AutostartCmd::On { app } => std::iter::once("on".to_string()).chain(app).collect(),
+                AutostartCmd::Off => vec!["off".into()],
+                AutostartCmd::Status => vec!["status".into()],
+            };
+            return crate::autostart(&args);
+        }
+        Cmd::Completions { shell } => {
+            clap_complete::generate(shell, &mut Cli::command(), "eqx", &mut std::io::stdout());
+            return 0;
+        }
+        Cmd::Daemon(DaemonCmd::Quit) => ctx.call(&Request::Quit).map(|r| ctx.show(&r, |_| println!("daemon stopped"))),
+        Cmd::Raw { request } => raw(&mut ctx, &request),
+        Cmd::On => ctx.patch(json!({"bypass": false}), false, |_| println!("eqx on")),
+        Cmd::Off => ctx.patch(json!({"bypass": true}), false, |_| println!("eqx off")),
+        Cmd::Toggle => ctx.settings().and_then(|s| {
+            let on = s.bypass;
+            ctx.patch(json!({"bypass": !on}), false, |_| println!("eqx {}", if on { "on" } else { "off" }))
+        }),
+        Cmd::Status => status(&mut ctx),
+        Cmd::Preset(c) => preset(&mut ctx, c),
+        Cmd::Eq(c) => eq(&mut ctx, c),
+        Cmd::Fx(c) => fx(&mut ctx, c),
+        Cmd::Output(c) => output(&mut ctx, c),
+        Cmd::Correction(c) => correction(&mut ctx, c),
+        Cmd::App(c) => app(&mut ctx, c),
+        Cmd::Au(c) => au(&mut ctx, c),
+    };
+    match res {
+        Ok(()) => 0,
+        Err(f) => {
+            eprintln!("eqx: {}", f.message());
+            f.code()
+        }
+    }
+}
+
+fn raw(ctx: &mut Ctx, request: &str) -> Res {
+    let req: Request = serde_json::from_str(request).map_err(|e| Fail::Usage(format!("bad request json: {e}")))?;
+    let r = ctx.exchange(&req, SLOW)?;
+    print_json(&r);
+    if r.ok { Ok(()) } else { Err(Fail::Rejected(r.error.unwrap_or_else(|| "request failed".into()))) }
+}
+
+fn correction_label(c: &Correction) -> String {
+    format!("{} ({} filters, preamp {})", c.name, c.bands.len(), fmt_db(c.preamp_db))
+}
+
+fn status(ctx: &mut Ctx) -> Res {
+    let r = ctx.call(&Request::Status)?;
+    if ctx.json {
+        print_json(&r);
+        return Ok(());
+    }
+    let st = r.status.unwrap_or_default();
+    let s = ctx.settings()?;
+    println!("eqx         {}", if s.bypass { "off" } else { "on" });
+    println!("preset      {}", or_dash(&st.active_preset));
+    if st.output_uid.is_empty() {
+        println!("output      none (engine not running)");
+    } else {
+        println!("output      {} @ {} Hz", if st.output_name.is_empty() { &st.output_uid } else { &st.output_name }, st.sample_rate);
+    }
+    println!("correction  {}", s.active_correction().map(correction_label).unwrap_or_else(|| "none".into()));
+    println!("preamp      {}{}", fmt_db(s.preamp_db), if s.auto_preamp { " (auto)" } else { "" });
+    let fx: Vec<&str> = s.effects.iter().filter(|e| e.enabled()).map(|e| e.name()).collect();
+    println!("effects     {}", if fx.is_empty() { "none".into() } else { fx.join(", ") });
+    Ok(())
+}
+
+fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
+    match c {
+        PresetCmd::List => {
+            let r = ctx.call(&Request::ListPresets)?;
+            if ctx.json {
+                print_json(&r);
+                return Ok(());
+            }
+            let active = ctx.call(&Request::Status).ok().and_then(|r| r.status).map(|s| s.active_preset).unwrap_or_default();
+            for p in r.presets.unwrap_or_default() {
+                println!("{} {p}", if p == active { "*" } else { " " });
+            }
+            Ok(())
+        }
+        PresetCmd::Load { name, eq, fx } => {
+            let names = ctx.call(&Request::ListPresets)?.presets.unwrap_or_default();
+            let name = local(find_one(&names, &name.join(" "), "preset", |n| vec![n.clone()], Clone::clone))?.clone();
+            let scope = if eq { LoadScope::EqOnly } else if fx { LoadScope::FxOnly } else { LoadScope::All };
+            let r = ctx.call(&Request::LoadPreset { name: name.clone(), scope })?;
+            ctx.show(&r, |_| println!("loaded {name}{}", if eq { " (EQ only)" } else if fx { " (effects only)" } else { "" }));
+            Ok(())
+        }
+        PresetCmd::Save { name } => {
+            let name = name.join(" ");
+            let r = ctx.call(&Request::SavePreset { name: name.clone() })?;
+            ctx.show(&r, |_| println!("saved {name}"));
+            Ok(())
+        }
+        PresetCmd::Rm { name } => {
+            let name = name.join(" ");
+            let r = ctx.call(&Request::DeletePreset { name: name.clone() })?;
+            ctx.show(&r, |_| println!("deleted {name}"));
+            Ok(())
+        }
+        PresetCmd::Export { name } => {
+            let s = if name.is_empty() { ctx.settings()? } else { local(presets::load(&name.join(" ")))? };
+            print!("{}", autoeq::export_parametric(&s));
+            Ok(())
+        }
+    }
+}
+
+fn print_settings(s: &EqSettings) {
+    println!("eqx         {}", if s.bypass { "off" } else { "on" });
+    println!("preamp      {}{}", fmt_db(s.preamp_db), if s.auto_preamp { " (auto preamp on)" } else { "" });
+    println!("balance     {:+.2}", s.balance);
+    println!("limiter     {}", fmt_db(s.limiter_ceiling_db));
+    println!("correction  {}", s.active_correction().map(correction_label).unwrap_or_else(|| "none".into()));
+    if s.bands.is_empty() {
+        println!("bands       none");
+    } else {
+        println!("bands");
+        for (i, b) in s.bands.iter().enumerate() {
+            println!("  {:>2}  {:<10} {:>8.1} Hz  {:>+7.2} dB  Q {:.2}{}", i + 1, format!("{:?}", b.kind), b.freq, b.gain_db, b.q, if b.enabled { "" } else { "  off" });
+        }
+    }
+    let fx: Vec<String> = s.effects.iter().map(|e| format!("{} {}", e.name(), if e.enabled() { "on" } else { "off" })).collect();
+    println!("effects     {}", if fx.is_empty() { "none".into() } else { fx.join(", ") });
+}
+
+fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
+    match c {
+        EqCmd::Get => {
+            let r = ctx.call(&Request::Get)?;
+            ctx.show(&r, |r| print_settings(&r.settings.clone().unwrap_or_default()));
+            Ok(())
+        }
+        EqCmd::Set(EqSet { change, transient }) => {
+            let mut patch = Map::new();
+            if let Some(v) = change.preamp {
+                patch.insert("preamp_db".into(), json!(v));
+            }
+            if let Some(v) = change.auto_preamp {
+                patch.insert("auto_preamp".into(), json!(v == Switch::On));
+            }
+            if let Some(v) = change.balance {
+                patch.insert("balance".into(), json!(v));
+            }
+            if let Some(v) = change.limiter {
+                patch.insert("limiter_ceiling_db".into(), json!(v));
+            }
+            if !change.bands.is_empty() {
+                let mut bands = ctx.settings()?.bands;
+                for e in &change.bands {
+                    local(apply_band_edit(&mut bands, e))?;
+                }
+                patch.insert("bands".into(), json!(bands));
+            }
+            ctx.patch(Value::Object(patch), transient, |r| print_settings(&r.settings.clone().unwrap_or_default()))
+        }
+        EqCmd::Patch { settings, transient } => {
+            let v: Value = serde_json::from_str(&settings).map_err(|e| Fail::Usage(format!("bad settings json: {e}")))?;
+            if !v.is_object() {
+                return Err(Fail::Usage("bad settings json: expected an object".into()));
+            }
+            ctx.patch(v, transient, |r| print_settings(&r.settings.clone().unwrap_or_default()))
+        }
+        EqCmd::Response { hz } => {
+            let s = ctx.settings()?;
+            let sr = ctx.call(&Request::Status)?.status.map(|s| s.sample_rate).filter(|r| *r > 0.0).unwrap_or(48_000.0);
+            if let Some(f) = hz.iter().find(|f| **f >= sr / 2.0) {
+                return Err(Fail::Local(format!("{f} Hz is above Nyquist at {sr} Hz")));
+            }
+            let pts: Vec<(f64, f64)> = hz.iter().map(|f| (*f, response_db(&s, *f, sr))).collect();
+            if ctx.json {
+                print_json(&pts.iter().map(|(f, d)| json!({"hz": f, "db": d})).collect::<Vec<_>>());
+            } else if pts.len() == 1 {
+                println!("{:.2}", pts[0].1);
+            } else {
+                for (f, d) in pts {
+                    println!("{f:>8.1} Hz  {d:+.2} dB");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn fx(ctx: &mut Ctx, c: FxCmd) -> Res {
+    let r = ctx.call(&Request::Get)?;
+    let mut effects = r.settings.clone().unwrap_or_default().effects;
+    let (kind, on) = match c {
+        FxCmd::List => {
+            ctx.show(&r, |_| {
+                for e in &effects {
+                    println!("{:<14} {}", e.name(), if e.enabled() { "on" } else { "off" });
+                }
+                let missing: Vec<&str> = EffectSpec::KINDS.iter().copied().filter(|k| !effects.iter().any(|e| e.name() == *k)).collect();
+                if !missing.is_empty() {
+                    println!("available: {}", missing.join(", "));
+                }
+            });
+            return Ok(());
+        }
+        FxCmd::On { kind } => (kind, true),
+        FxCmd::Off { kind } => (kind, false),
+    };
+    let names: Vec<String> = effects.iter().map(|e| e.name().to_string()).collect();
+    let label = match find_one(&names, &kind, "effect", |n| vec![n.clone()], Clone::clone) {
+        Ok(n) => {
+            let i = names.iter().position(|x| x == n).unwrap_or(0);
+            effects[i].set_enabled(on);
+            n.clone()
+        }
+        Err(_) if on && !names.iter().any(|n| n.to_lowercase().contains(&kind.to_lowercase())) => {
+            let k = local(find_one(&EffectSpec::KINDS, &kind, "effect", |k| vec![k.to_string()], |k| k.to_string()))?;
+            let mut spec = EffectSpec::default_for(k).ok_or_else(|| Fail::Local(format!("unknown effect {k}")))?;
+            spec.set_enabled(true);
+            effects.push(spec);
+            k.to_string()
+        }
+        Err(e) => return Err(Fail::Local(e)),
+    };
+    ctx.patch(json!({"effects": effects}), false, |_| println!("{label} {}", if on { "on" } else { "off" }))
+}
+
+fn output(ctx: &mut Ctx, c: OutputCmd) -> Res {
+    match c {
+        OutputCmd::List => {
+            let r = ctx.call(&Request::ListOutputs)?;
+            ctx.show(&r, |r| {
+                for o in r.outputs.iter().flatten() {
+                    println!("{} {}  ({})", if o.is_default { "*" } else { " " }, o.name, o.uid);
+                }
+            });
+            Ok(())
+        }
+        OutputCmd::Use { name } => {
+            let outs = ctx.outputs()?;
+            let o = local(find_one(&outs, &name.join(" "), "output", |o| vec![o.name.clone(), o.uid.clone()], |o| o.name.clone()))?.clone();
+            let r = ctx.call(&Request::SetOutput { uid: o.uid.clone() })?;
+            ctx.show(&r, |_| println!("output: {}", o.name));
+            Ok(())
+        }
+        OutputCmd::Bind { preset, output } => {
+            let uid = ctx.resolve_output(output.as_deref())?;
+            let names = ctx.call(&Request::ListPresets)?.presets.unwrap_or_default();
+            let preset = local(find_one(&names, &preset.join(" "), "preset", |n| vec![n.clone()], Clone::clone))?.clone();
+            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: Some(preset.clone()) })?;
+            let name = ctx.output_name(&uid);
+            ctx.show(&r, |_| println!("{name} loads {preset}"));
+            Ok(())
+        }
+        OutputCmd::Unbind { output } => {
+            let uid = ctx.resolve_output(output.as_deref())?;
+            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: None })?;
+            let name = ctx.output_name(&uid);
+            ctx.show(&r, |_| println!("{name} no longer loads a preset"));
+            Ok(())
+        }
+        OutputCmd::Profiles => {
+            let r = ctx.call(&Request::ListDeviceProfiles)?;
+            if ctx.json {
+                print_json(&r);
+                return Ok(());
+            }
+            let outs = ctx.outputs().unwrap_or_default();
+            let profiles = r.device_profiles.unwrap_or_default();
+            if profiles.is_empty() {
+                println!("no output has a preset bound");
+            }
+            for (uid, p) in profiles {
+                let name = outs.iter().find(|o| o.uid == uid).map(|o| o.name.as_str()).unwrap_or(&uid);
+                println!("{name}: {p}");
+            }
+            Ok(())
+        }
+    }
+}
+
+fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
+    match c {
+        CorrectionCmd::List => {
+            let r = ctx.call(&Request::ListCorrections)?;
+            if ctx.json {
+                print_json(&r);
+                return Ok(());
+            }
+            let outs = ctx.outputs().unwrap_or_default();
+            let current = ctx.call(&Request::Status).ok().and_then(|r| r.status).map(|s| s.output_uid).unwrap_or_default();
+            let per_output = r.corrections.unwrap_or_default();
+            println!("per output:");
+            if per_output.is_empty() {
+                println!("  none");
+            }
+            for (uid, c) in &per_output {
+                let name = outs.iter().find(|o| o.uid == *uid).map(|o| o.name.as_str()).unwrap_or(uid);
+                println!("{} {name}: {}{}", if *uid == current { "*" } else { " " }, correction_label(c), if c.enabled { "" } else { " (off)" });
+            }
+            println!("saved:");
+            for name in r.library.unwrap_or_default().keys() {
+                println!("  {name}");
+            }
+            Ok(())
+        }
+        CorrectionCmd::Use { name } => {
+            let lib = ctx.library()?;
+            let c = local(find_one(&lib, &name.join(" "), "saved correction", |c| vec![c.name.clone()], |c| c.name.clone()))?.clone();
+            let label = correction_label(&c);
+            let r = ctx.call(&Request::SetCorrection { correction: Some(Correction { enabled: true, ..c }) })?;
+            ctx.show(&r, |_| println!("correction: {label}"));
+            Ok(())
+        }
+        CorrectionCmd::Off => {
+            let r = ctx.call(&Request::SetCorrection { correction: None })?;
+            ctx.show(&r, |_| println!("removed the correction from the current output"));
+            Ok(())
+        }
+        CorrectionCmd::Search { query } => {
+            let hits = ctx.autoeq_hits(&query.join(" "))?;
+            if ctx.json {
+                print_json(&hits);
+            } else {
+                for (i, h) in hits.iter().take(15).enumerate() {
+                    println!("{:>2}. {}  (by {})", i + 1, h.name, h.source);
+                }
+                if hits.len() > 15 {
+                    println!("... {} more; narrow the search", hits.len() - 15);
+                }
+            }
+            Ok(())
+        }
+        CorrectionCmd::Apply { query, n } => {
+            let hits = ctx.autoeq_hits(&query)?;
+            let hit = pick(&hits, n)?.clone();
+            let r = ctx.call_t(&Request::AutoEqApply { path: hit.path.clone(), name: hit.name.clone() }, SLOW)?;
+            let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or_else(|| hit.name.clone());
+            ctx.show(&r, |_| println!("correction: {label} (by {})", hit.source));
+            Ok(())
+        }
+        CorrectionCmd::Import { file, name } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            let name = name.unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().trim_end_matches(" ParametricEQ").to_string()).unwrap_or_default());
+            let r = ctx.call(&Request::ImportCorrection { name: name.clone(), text })?;
+            let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or(name);
+            ctx.show(&r, |_| println!("correction: {label}"));
+            Ok(())
+        }
+        CorrectionCmd::Save { query, n, preset } => {
+            let entries = local(autoeq::fetch_index_cached())?;
+            let hits = autoeq::search(&entries, &query);
+            if hits.is_empty() {
+                return Err(Fail::Local(format!("no AutoEq profile matches {query:?}")));
+            }
+            let entry = *pick(&hits, n)?;
+            let (pre, bands) = local(autoeq::fetch_entry(entry))?;
+            let name = preset.unwrap_or_else(|| entry.name.clone());
+            let count = bands.len();
+            local(presets::save(&name, &autoeq::to_settings(pre, bands, &EqSettings::default())))?;
+            println!("saved preset {name:?} from {} (by {}): {count} filters, preamp {}", entry.name, entry.source, fmt_db(pre));
+            Ok(())
+        }
+        CorrectionCmd::Forget { name } => {
+            let lib = ctx.library()?;
+            let c = local(find_one(&lib, &name.join(" "), "saved correction", |c| vec![c.name.clone()], |c| c.name.clone()))?.name.clone();
+            let r = ctx.call(&Request::ForgetCorrection { name: c.clone() })?;
+            ctx.show(&r, |_| println!("forgot {c}"));
+            Ok(())
+        }
+    }
+}
+
+fn pick<T>(hits: &[T], n: Option<u32>) -> Res<&T> {
+    let n = n.unwrap_or(1) as usize;
+    hits.get(n.saturating_sub(1)).ok_or_else(|| Fail::Local(format!("only {} matches", hits.len())))
+}
+
+fn app(ctx: &mut Ctx, c: AppCmd) -> Res {
+    match c {
+        AppCmd::List => {
+            let r = ctx.call(&Request::ListApps)?;
+            ctx.show(&r, |r| {
+                for a in r.apps.iter().flatten() {
+                    let name = if a.display_name.is_empty() { &a.key } else { &a.display_name };
+                    println!("{:<24} {:>4.0}%  {}{}", name, a.gain * 100.0, a.key, if a.running { "" } else { "  (not playing)" });
+                }
+            });
+            Ok(())
+        }
+        AppCmd::Vol { app, volume } => {
+            let (key, name) = ctx.resolve_app(&app, app.contains('.'))?;
+            let r = ctx.call(&Request::SetAppVolume { key, gain: volume })?;
+            ctx.show(&r, |_| println!("{name}: {:.0}%", volume * 100.0));
+            Ok(())
+        }
+        AppCmd::Reset { app } => {
+            let (key, name) = ctx.resolve_app(&app, true)?;
+            let r = ctx.call(&Request::ClearApp { key })?;
+            ctx.show(&r, |_| println!("{name}: volume reset"));
+            Ok(())
+        }
+    }
+}
+
+fn au(ctx: &mut Ctx, c: AuCmd) -> Res {
+    match c {
+        AuCmd::List => {
+            let r = ctx.call(&Request::ListAudioUnits)?;
+            ctx.show(&r, |r| {
+                for u in r.audio_units.iter().flatten() {
+                    println!("{:<32} {} {}", u.name, u.subtype, u.manufacturer);
+                }
+            });
+            Ok(())
+        }
+        AuCmd::Add { subtype, manufacturer } => {
+            let r = ctx.call(&Request::AddAudioUnit { subtype: subtype.clone(), manufacturer: manufacturer.clone() })?;
+            ctx.show(&r, |_| println!("added {subtype}/{manufacturer}"));
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        let argv: Vec<String> = std::iter::once("eqx").chain(args.iter().copied()).map(String::from).collect();
+        Cli::try_parse_from(rewrite_legacy(argv))
+    }
+
+    fn cmd(args: &[&str]) -> Cmd {
+        parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}")).cmd
+    }
+
+    #[test]
+    fn bundle_launch_detection() {
+        let app = std::path::Path::new("/Users/x/Applications/eqx.app/Contents/MacOS/eqx");
+        let bin = std::path::Path::new("/Users/x/.local/bin/eqx");
+        let a = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_bundle_launch(&a(&["eqx"]), app));
+        assert!(is_bundle_launch(&a(&["eqx", "-psn_0_12345"]), app));
+        assert!(!is_bundle_launch(&a(&["eqx", "status"]), app));
+        assert!(!is_bundle_launch(&a(&["eqx", "run", "--no-menubar"]), app));
+        assert!(!is_bundle_launch(&a(&["eqx"]), bin));
+    }
+
+    #[test]
+    fn cli_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn top_level_commands() {
+        assert!(matches!(cmd(&["on"]), Cmd::On));
+        assert!(matches!(cmd(&["toggle"]), Cmd::Toggle));
+        assert!(parse(&["status", "--json"]).unwrap().json);
+        assert!(matches!(cmd(&["completions", "fish"]), Cmd::Completions { shell: clap_complete::Shell::Fish }));
+        assert!(matches!(cmd(&["raw", r#"{"cmd":"status"}"#]), Cmd::Raw { .. }));
+        assert!(matches!(cmd(&["autostart", "on"]), Cmd::Autostart(AutostartCmd::On { app: None })));
+        assert!(parse(&["bogus"]).is_err());
+    }
+
+    #[test]
+    fn hidden_daemon_aliases_keep_working() {
+        assert!(matches!(cmd(&["run"]), Cmd::Run { no_menubar: false }));
+        assert!(matches!(cmd(&["run", "--no-menubar"]), Cmd::Run { no_menubar: true }));
+        assert!(matches!(cmd(&["daemon", "run", "--no-menubar"]), Cmd::Daemon(DaemonCmd::Run { no_menubar: true })));
+        assert!(matches!(cmd(&["doctor"]), Cmd::Doctor));
+        assert!(matches!(cmd(&["selftest"]), Cmd::Selftest));
+        assert!(matches!(cmd(&["menubar-test"]), Cmd::MenubarTest));
+        let help = Cli::command().render_help().to_string();
+        assert!(!help.contains("selftest") && !help.contains("menubar-test") && help.contains("daemon"));
+    }
+
+    #[test]
+    fn preset_and_output_names_join_words() {
+        match cmd(&["preset", "load", "Bass", "boost", "--eq"]) {
+            Cmd::Preset(PresetCmd::Load { name, eq, fx }) => assert_eq!((name.join(" "), eq, fx), ("Bass boost".into(), true, false)),
+            c => panic!("{c:?}"),
+        }
+        assert!(parse(&["preset", "load", "x", "--eq", "--fx"]).is_err());
+        match cmd(&["output", "use", "airpods", "pro"]) {
+            Cmd::Output(OutputCmd::Use { name }) => assert_eq!(name, ["airpods", "pro"]),
+            c => panic!("{c:?}"),
+        }
+    }
+
+    #[test]
+    fn eq_set_needs_a_change_and_accepts_negative_numbers() {
+        assert!(parse(&["eq", "set"]).is_err());
+        assert!(parse(&["eq", "set", "--transient"]).is_err());
+        match cmd(&["eq", "set", "--preamp", "-3", "--balance", "-0.5", "--auto-preamp", "off", "--band", "2:gain=-4,freq=100,type=ls", "--band", "3:off"]) {
+            Cmd::Eq(EqCmd::Set(EqSet { change, transient: false })) => {
+                assert_eq!(change.preamp, Some(-3.0));
+                assert_eq!(change.balance, Some(-0.5));
+                assert_eq!(change.auto_preamp, Some(Switch::Off));
+                assert_eq!(change.bands[0], BandEdit { index: 2, gain: Some(-4.0), freq: Some(100.0), kind: Some(FilterType::LowShelf), ..Default::default() });
+                assert_eq!(change.bands[1], BandEdit { index: 3, enabled: Some(false), ..Default::default() });
+            }
+            c => panic!("{c:?}"),
+        }
+    }
+
+    #[test]
+    fn eq_response_rejects_non_numeric() {
+        assert!(parse(&["eq", "response", "abc"]).is_err());
+        assert!(parse(&["eq", "response", "0"]).is_err());
+        assert!(parse(&["eq", "response"]).is_err());
+        assert!(matches!(cmd(&["eq", "response", "60", "1000"]), Cmd::Eq(EqCmd::Response { hz }) if hz == [60.0, 1000.0]));
+    }
+
+    #[test]
+    fn app_volume_parsing() {
+        assert!(matches!(cmd(&["app", "vol", "spotify", "50%"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
+        assert_eq!(parse_gain("1.5"), Ok(1.5));
+        assert_eq!(parse_gain("0"), Ok(0.0));
+        assert_eq!(parse_gain("200%"), Ok(2.0));
+        assert!(parse_gain("50").is_err());
+        assert!(parse_gain("250%").is_err());
+        assert!(parse_gain("loud").is_err());
+    }
+
+    #[test]
+    fn correction_apply_takes_optional_pick() {
+        assert!(matches!(cmd(&["correction", "apply", "HD 600", "2"]), Cmd::Correction(CorrectionCmd::Apply { query, n: Some(2) }) if query == "HD 600"));
+        assert!(parse(&["correction", "apply", "HD 600", "0"]).is_err());
+        assert!(matches!(cmd(&["correction", "save", "hd650", "--as", "Mine"]), Cmd::Correction(CorrectionCmd::Save { n: None, preset: Some(p), .. }) if p == "Mine"));
+    }
+
+    #[test]
+    fn legacy_ctl_forms_map_to_new_commands_with_json() {
+        let p = parse(&["ctl", "status"]).unwrap();
+        assert!(p.json && matches!(p.cmd, Cmd::Status));
+        assert!(matches!(cmd(&["ctl", "get"]), Cmd::Eq(EqCmd::Get)));
+        assert!(matches!(cmd(&["ctl", "presets"]), Cmd::Preset(PresetCmd::List)));
+        assert!(matches!(cmd(&["ctl", "quit"]), Cmd::Daemon(DaemonCmd::Quit)));
+        assert!(matches!(cmd(&["ctl", "au-add", "abcd", "appl"]), Cmd::Au(AuCmd::Add { .. })));
+        assert!(matches!(cmd(&["ctl", "appvol", "com.spotify.client", "0.5"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
+        assert!(matches!(cmd(&["ctl", "appclear", "com.spotify.client"]), Cmd::App(AppCmd::Reset { .. })));
+        let p = parse(&["ctl", "response", "1000"]).unwrap();
+        assert!(!p.json && matches!(p.cmd, Cmd::Eq(EqCmd::Response { .. })));
+        assert!(matches!(cmd(&["ctl", "load", "Bass", "boost", "--fx"]), Cmd::Preset(PresetCmd::Load { fx: true, .. })));
+        assert!(matches!(cmd(&["ctl", "delete-preset", "Mine"]), Cmd::Preset(PresetCmd::Rm { .. })));
+        assert!(matches!(cmd(&["ctl", "set", r#"{"preamp_db":3}"#]), Cmd::Eq(EqCmd::Patch { transient: false, .. })));
+        assert!(matches!(cmd(&["ctl", "export"]), Cmd::Preset(PresetCmd::Export { name }) if name.is_empty()));
+        assert!(matches!(cmd(&["ctl", "device-profiles"]), Cmd::Output(OutputCmd::Profiles)));
+        match cmd(&["ctl", "bind-device", "BuiltInSpeakerDevice", "Bass", "boost"]) {
+            Cmd::Output(OutputCmd::Bind { preset, output }) => assert_eq!((preset.join(" "), output.as_deref()), ("Bass boost".into(), Some("BuiltInSpeakerDevice"))),
+            c => panic!("{c:?}"),
+        }
+        assert!(matches!(cmd(&["ctl", "unbind-device", "X"]), Cmd::Output(OutputCmd::Unbind { output: Some(_) })));
+        assert!(parse(&["ctl"]).is_err());
+        assert!(parse(&["ctl", "nope"]).is_err());
+    }
+
+    #[test]
+    fn legacy_autoeq_forms() {
+        let p = parse(&["autoeq", "apply", "Sennheiser", "HD650", "2"]).unwrap();
+        assert!(!p.json);
+        assert!(matches!(p.cmd, Cmd::Correction(CorrectionCmd::Apply { query, n: Some(2) }) if query == "Sennheiser HD650"));
+        assert!(matches!(cmd(&["autoeq", "save", "hd650", "--as", "Mine"]), Cmd::Correction(CorrectionCmd::Save { query, n: None, preset: Some(p) }) if query == "hd650" && p == "Mine"));
+        assert!(matches!(cmd(&["autoeq", "search", "hd", "650"]), Cmd::Correction(CorrectionCmd::Search { query }) if query == ["hd", "650"]));
+        assert!(matches!(cmd(&["autoeq", "file", "x.txt"]), Cmd::Correction(CorrectionCmd::Import { .. })));
+        assert!(matches!(cmd(&["autoeq", "clear"]), Cmd::Correction(CorrectionCmd::Off)));
+    }
+
+    #[test]
+    fn band_edits() {
+        assert!(parse_band_edit("0:gain=1").is_err());
+        assert!(parse_band_edit("1").is_err());
+        assert!(parse_band_edit("1:gain=x").is_err());
+        assert!(parse_band_edit("1:freq=-5").is_err());
+        assert!(parse_band_edit("1:wat=1").is_err());
+        let mut bands = vec![BandParams::new(FilterType::Peak, 100.0, 0.0, 1.0)];
+        apply_band_edit(&mut bands, &parse_band_edit("1:gain=3,q=2").unwrap()).unwrap();
+        assert_eq!((bands[0].gain_db, bands[0].q, bands[0].freq), (3.0, 2.0, 100.0));
+        apply_band_edit(&mut bands, &parse_band_edit("2:freq=8000,type=highshelf").unwrap()).unwrap();
+        assert_eq!(bands.len(), 2);
+        assert_eq!(bands[1].kind, FilterType::HighShelf);
+        assert!(apply_band_edit(&mut bands, &parse_band_edit("4:gain=1").unwrap()).is_err());
+    }
+
+    #[test]
+    fn filter_type_names() {
+        assert_eq!(parse_filter_type("Low_Shelf"), Ok(FilterType::LowShelf));
+        assert_eq!(parse_filter_type("PK"), Ok(FilterType::Peak));
+        assert_eq!(parse_filter_type("tilt"), Ok(FilterType::TiltShelf));
+        assert!(parse_filter_type("wobble").is_err());
+    }
+
+    #[test]
+    fn name_matching() {
+        let items = vec!["AirPods".to_string(), "AirPods Pro".to_string(), "MacBook Pro Speakers".to_string()];
+        let f = |q: &str| find_one(&items, q, "output", |s| vec![s.clone()], Clone::clone).cloned();
+        assert_eq!(f("airpods").unwrap(), "AirPods");
+        assert_eq!(f("macbook").unwrap(), "MacBook Pro Speakers");
+        let err = f("pro").unwrap_err();
+        assert!(err.contains("AirPods Pro") && err.contains("MacBook Pro Speakers"));
+        assert!(f("sonos").is_err());
+    }
+
+    #[test]
+    fn response_includes_correction_and_its_preamp() {
+        let sr = 48_000.0;
+        let mut s = EqSettings { bands: vec![BandParams::new(FilterType::Peak, 1000.0, 6.0, 1.0)], preamp_db: -2.0, ..Default::default() };
+        assert!((response_db(&s, 1000.0, sr) - 4.0).abs() < 0.01);
+        s.correction = Some(Correction { name: "c".into(), enabled: true, preamp_db: -1.0, bands: vec![BandParams::new(FilterType::Peak, 1000.0, -3.0, 1.0)] });
+        assert!((response_db(&s, 1000.0, sr) - 0.0).abs() < 0.01);
+        s.correction.as_mut().unwrap().enabled = false;
+        assert!((response_db(&s, 1000.0, sr) - 4.0).abs() < 0.01);
+        s.bypass = true;
+        assert_eq!(response_db(&s, 1000.0, sr), 0.0);
+    }
+}
