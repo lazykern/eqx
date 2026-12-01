@@ -70,14 +70,13 @@ impl Ring {
 #[derive(Clone, Copy)]
 struct HalfBand<const M: usize> {
     g: [f32; M],
-    a: Ring,
-    b: Ring,
+    hist: Ring,
 }
 
 impl<const M: usize> HalfBand<M> {
     fn new() -> Self {
         const { assert!(2 * M <= RING) };
-        Self { g: half_band::<M>(), a: Ring::new(), b: Ring::new() }
+        Self { g: half_band::<M>(), hist: Ring::new() }
     }
 
     #[inline]
@@ -91,14 +90,26 @@ impl<const M: usize> HalfBand<M> {
 
     #[inline]
     fn up(&mut self, x: f32) -> [f32; 2] {
-        let s = self.a.push(x);
+        let s = self.hist.push(x);
         [2.0 * Self::fold(&self.g, s), s[M - 1]]
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Decimator<const M: usize> {
+    even: HalfBand<M>,
+    odd: Ring,
+}
+
+impl<const M: usize> Decimator<M> {
+    fn new() -> Self {
+        Self { even: HalfBand::new(), odd: Ring::new() }
     }
 
     #[inline]
     fn down(&mut self, w: [f32; 2]) -> f32 {
-        let odd = self.b.push(w[1])[M];
-        0.5 * odd + Self::fold(&self.g, self.a.push(w[0]))
+        let odd = self.odd.push(w[1])[M];
+        0.5 * odd + HalfBand::fold(&self.even.g, self.even.hist.push(w[0]))
     }
 }
 
@@ -107,9 +118,9 @@ impl<const M: usize> HalfBand<M> {
 pub struct Oversampler {
     factor: Factor,
     up1: HalfBand<M1>,
-    down1: HalfBand<M1>,
+    down1: Decimator<M1>,
     up2: HalfBand<M2>,
-    down2: HalfBand<M2>,
+    down2: Decimator<M2>,
     pad: f32,
     dry: Ring,
 }
@@ -119,9 +130,9 @@ impl Oversampler {
         Self {
             factor,
             up1: HalfBand::new(),
-            down1: HalfBand::new(),
+            down1: Decimator::new(),
             up2: HalfBand::new(),
-            down2: HalfBand::new(),
+            down2: Decimator::new(),
             pad: 0.0,
             dry: Ring::new(),
         }

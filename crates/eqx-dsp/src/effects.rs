@@ -334,12 +334,12 @@ pub struct ExciterState {
     t_hp: Coeffs,
     sm: f64,
     amount: f64,
-    os: Box<[Oversampler; 2]>,
+    os: [Oversampler; 2],
 }
 
 pub struct TubeState {
     p: TubeParams,
-    os: Box<[Oversampler; 2]>,
+    os: [Oversampler; 2],
     dc_x: [f32; 2],
     dc_y: [f32; 2],
     sm: f64,
@@ -403,8 +403,8 @@ fn coef(ms: f64, sr: f64) -> f64 {
     (-1.0 / (ms.max(0.01) * 0.001 * sr)).exp()
 }
 
-fn oversamplers(factor: Factor) -> Box<[Oversampler; 2]> {
-    Box::new([Oversampler::new(factor), Oversampler::new(factor)])
+fn oversamplers(factor: Factor) -> [Oversampler; 2] {
+    [Oversampler::new(factor), Oversampler::new(factor)]
 }
 
 impl EffectState {
