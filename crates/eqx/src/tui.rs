@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use eqx_dsp::{BandParams, Coeffs, EffectSpec, EqSettings, FilterType};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -26,6 +26,31 @@ impl Api for Client {
     fn call_slow(&mut self, req: &Request) -> Result<Response, String> {
         self.call_with_timeout(req, Duration::from_secs(8))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum EditKind {
+    Freq,
+    Gain,
+    Q,
+    Param,
+    Vol,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edit {
+    pub kind: EditKind,
+    pub buf: String,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Hit {
+    pub bands: Rect,
+    pub effects: Rect,
+    pub apps: Rect,
+    pub bands_off: usize,
+    pub effects_off: usize,
+    pub apps_off: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,12 +79,14 @@ pub struct App {
     pub confirm: Option<char>,
     pub prev_gain: HashMap<String, f64>,
     pub last_edit: Instant,
+    pub edit: Option<Edit>,
+    pub hit: std::cell::Cell<Hit>,
 }
 
 impl App {
     pub fn new(settings: EqSettings) -> Self {
         let settings_copy = settings.clone();
-        Self { focus: Focus::Bands, eff_sel: 0, param_sel: 0, apps: Vec::new(), app_sel: 0, au_menu: None, settings, selected: 0, status: None, message: String::new(), prompt: None, preset_names: Vec::new(), preset_idx: 0, sample_rate: 48_000.0, confirmed: settings_copy, confirm: None, prev_gain: HashMap::new(), last_edit: Instant::now() - Duration::from_secs(10) }
+        Self { focus: Focus::Bands, eff_sel: 0, param_sel: 0, apps: Vec::new(), app_sel: 0, au_menu: None, settings, selected: 0, status: None, message: String::new(), prompt: None, preset_names: Vec::new(), preset_idx: 0, sample_rate: 48_000.0, confirmed: settings_copy, confirm: None, prev_gain: HashMap::new(), last_edit: Instant::now() - Duration::from_secs(10), edit: None, hit: std::cell::Cell::new(Hit::default()) }
     }
 }
 
@@ -109,10 +136,30 @@ fn help_text(app: &App) -> String {
     if let Some(p) = &app.prompt {
         return format!(" save preset as: {p}_  (Enter save, Esc cancel)");
     }
+    if let Some(e) = &app.edit {
+        let tab = if app.focus == Focus::Bands { "  Tab next field" } else { "" };
+        return format!(" set {}: {}_   Enter apply  Esc cancel{tab}", edit_label(app, e.kind), e.buf);
+    }
     match app.focus {
-        Focus::Bands => " Esc quit  Tab→effects  ↑↓ band  ←→ gain  PgUp/Dn ±3  f/F freq  q/Q Q  t type  space on/off  a add  d del  p/P preamp  </> balance  b bypass  n/N preset  s save  r reset".to_string(),
-        Focus::Apps => " Esc quit  Tab→bands  ↑↓ app  ←→ volume ±5%  m mute/unmute  0 reset to 100%  d stop controlling".to_string(),
-        Focus::Effects => " Esc quit  Tab→apps  ↑↓ effect  [ ] param  ←→ value  space on/off  1 comp 2 bass 3 crossfeed 4 widener 5 room  u AudioUnit  p room preset  d del  { } move  b bypass".to_string(),
+        Focus::Bands => " Esc quit  Tab→effects  ↑↓ band  ←→ gain  Enter type value  click/scroll  PgUp/Dn ±3  f/F freq  q/Q Q  t type  space on/off  a add  d del  p/P preamp  </> balance  b bypass  n/N preset  s save  r reset".to_string(),
+        Focus::Apps => " Esc quit  Tab→bands  ↑↓ app  ←→ volume ±5%  Enter type %  m mute/unmute  0 reset to 100%  d stop controlling".to_string(),
+        Focus::Effects => " Esc quit  Tab→apps  ↑↓ effect  [ ] param  ←→ value  Enter type value  space on/off  1 comp 2 bass 3 crossfeed 4 widener 5 room  u AudioUnit  p room preset  d del  { } move  b bypass".to_string(),
+    }
+}
+
+fn edit_label(app: &App, kind: EditKind) -> String {
+    let b = app.settings.bands.get(app.selected);
+    match kind {
+        EditKind::Freq => format!("freq Hz (now {:.0}; 2k = 2000)", b.map(|b| b.freq).unwrap_or(0.0)),
+        EditKind::Gain => format!("gain dB (now {:+.1})", b.map(|b| b.gain_db).unwrap_or(0.0)),
+        EditKind::Q => format!("Q (now {:.2})", b.map(|b| b.q).unwrap_or(0.0)),
+        EditKind::Param => app
+            .settings
+            .effects
+            .get(app.eff_sel)
+            .and_then(|e| e.params().get(app.param_sel.min(max_param(app, app.eff_sel))).map(|p| format!("{} (now {:.2}, {}..{})", p.name, p.value, p.min, p.max)))
+            .unwrap_or_default(),
+        EditKind::Vol => format!("volume % (now {:.0})", app.apps.get(app.app_sel).map(|a| a.gain * 100.0).unwrap_or(100.0)),
     }
 }
 
@@ -263,6 +310,10 @@ fn draw_bands(f: &mut Frame, area: Rect, app: &App) {
         .block(Block::default().borders(Borders::ALL).title(title));
     let mut state = TableState::default().with_selected(Some(app.selected.min(app.settings.bands.len().saturating_sub(1))));
     f.render_stateful_widget(table, area, &mut state);
+    let mut h = app.hit.get();
+    h.bands = area;
+    h.bands_off = state.offset();
+    app.hit.set(h);
 }
 
 fn draw_spectrum(f: &mut Frame, area: Rect, app: &App) {
@@ -309,6 +360,10 @@ fn draw_effects(f: &mut Frame, area: Rect, app: &App) {
     let table = Table::new(rows, [Constraint::Length(3), Constraint::Length(3), Constraint::Length(26), Constraint::Min(20)]).block(Block::default().borders(Borders::ALL).title(title));
     let mut state = TableState::default().with_selected(Some(app.eff_sel.min(app.settings.effects.len().saturating_sub(1))));
     f.render_stateful_widget(table, area, &mut state);
+    let mut h = app.hit.get();
+    h.effects = area;
+    h.effects_off = state.offset();
+    app.hit.set(h);
 }
 
 fn draw_apps(f: &mut Frame, area: Rect, app: &App) {
@@ -328,6 +383,10 @@ fn draw_apps(f: &mut Frame, area: Rect, app: &App) {
     let table = Table::new(rows, [Constraint::Min(30), Constraint::Length(8), Constraint::Length(6)]).block(Block::default().borders(Borders::ALL).title(title));
     let mut state = TableState::default().with_selected(Some(app.app_sel.min(app.apps.len().saturating_sub(1))));
     f.render_stateful_widget(table, area, &mut state);
+    let mut h = app.hit.get();
+    h.apps = area;
+    h.apps_off = state.offset();
+    app.hit.set(h);
 }
 
 pub fn handle_apps_key(app: &mut App, code: KeyCode) -> Option<Request> {
@@ -534,6 +593,174 @@ pub fn handle_effects_key(app: &mut App, code: KeyCode) -> bool {
     false
 }
 
+pub fn parse_value(text: &str, kind: EditKind) -> Option<f64> {
+    let t = text.trim().to_ascii_lowercase();
+    let t = t.trim_end_matches("hz").trim_end_matches("db").trim_end_matches('%').trim();
+    let (num, mult) = match t.strip_suffix('k') {
+        Some(n) => (n.trim(), 1000.0),
+        None => (t, 1.0),
+    };
+    let v: f64 = num.parse().ok()?;
+    let v = if kind == EditKind::Freq { v * mult } else if mult != 1.0 { return None } else { v };
+    v.is_finite().then_some(v)
+}
+
+fn start_edit(app: &mut App, kind: EditKind) {
+    app.edit = Some(Edit { kind, buf: String::new() });
+}
+
+fn apply_edit(app: &mut App, client: &mut impl Api, kind: EditKind, value: f64) {
+    let sel = app.selected.min(app.settings.bands.len().saturating_sub(1));
+    match kind {
+        EditKind::Freq | EditKind::Gain | EditKind::Q => {
+            let Some(b) = app.settings.bands.get_mut(sel) else { return };
+            match kind {
+                EditKind::Freq => b.freq = value.clamp(20.0, 20_000.0),
+                EditKind::Gain => b.gain_db = value.clamp(-24.0, 24.0),
+                _ => b.q = value.clamp(0.1, 18.0),
+            }
+            push(client, app);
+        }
+        EditKind::Param => {
+            let esel = app.eff_sel.min(app.settings.effects.len().saturating_sub(1));
+            let idx = app.param_sel.min(max_param(app, esel));
+            if let Some(e) = app.settings.effects.get_mut(esel) {
+                e.set_param(idx, value);
+                push(client, app);
+            }
+        }
+        EditKind::Vol => {
+            let asel = app.app_sel.min(app.apps.len().saturating_sub(1));
+            if let Some(a) = app.apps.get_mut(asel) {
+                a.gain = (value / 100.0).clamp(0.0, 2.0);
+                a.controlled = true;
+                let req = Request::SetAppVolume { key: a.key.clone(), gain: a.gain };
+                let r = client.call(&req);
+                report(app, r);
+            }
+        }
+    }
+}
+
+fn handle_edit_key(app: &mut App, client: &mut impl Api, code: KeyCode, mods: KeyModifiers) {
+    let Some(edit) = app.edit.clone() else { return };
+    match code {
+        KeyCode::Esc => app.edit = None,
+        KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => app.edit = None,
+        KeyCode::Backspace => {
+            if let Some(e) = app.edit.as_mut() {
+                e.buf.pop();
+            }
+        }
+        KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) && (c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'k' | 'K' | 'h' | 'z' | 'H' | 'Z' | 'd' | 'b' | 'B' | '%')) => {
+            if let Some(e) = app.edit.as_mut()
+                && e.buf.len() < 16 {
+                    e.buf.push(c);
+            }
+        }
+        KeyCode::Enter | KeyCode::Tab => {
+            let next = match (app.focus, edit.kind, code) {
+                (Focus::Bands, EditKind::Freq, KeyCode::Tab) => Some(EditKind::Gain),
+                (Focus::Bands, EditKind::Gain, KeyCode::Tab) => Some(EditKind::Q),
+                (Focus::Bands, EditKind::Q, KeyCode::Tab) => Some(EditKind::Freq),
+                _ => None,
+            };
+            if !edit.buf.trim().is_empty() {
+                match parse_value(&edit.buf, edit.kind) {
+                    Some(v) => apply_edit(app, client, edit.kind, v),
+                    None => {
+                        app.message = format!("'{}' is not a number", edit.buf);
+                        return;
+                    }
+                }
+            }
+            app.edit = next.map(|kind| Edit { kind, buf: String::new() });
+        }
+        _ => {}
+    }
+}
+
+const BAND_COLS: [(u16, u16); 6] = [(0, 3), (4, 7), (8, 18), (19, 28), (29, 38), (39, 45)];
+
+pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
+    if app.prompt.is_some() || app.au_menu.is_some() || app.edit.is_some() {
+        return;
+    }
+    app.message.clear();
+    let h = app.hit.get();
+    let inside = |r: Rect| ev.column >= r.x && ev.column < r.x + r.width && ev.row >= r.y && ev.row < r.y + r.height;
+    let panel = if inside(h.bands) {
+        Focus::Bands
+    } else if inside(h.effects) {
+        Focus::Effects
+    } else if inside(h.apps) {
+        Focus::Apps
+    } else {
+        return;
+    };
+    match ev.kind {
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            app.focus = panel;
+            let code = if ev.kind == MouseEventKind::ScrollUp { KeyCode::Up } else { KeyCode::Down };
+            handle_key(app, client, code, KeyModifiers::NONE);
+        }
+        MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+            app.focus = panel;
+            let code = if ev.kind == MouseEventKind::ScrollLeft { KeyCode::Left } else { KeyCode::Right };
+            handle_key(app, client, code, KeyModifiers::NONE);
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            app.focus = panel;
+            let rel_x = ev.column.saturating_sub(h.bands.x + 1);
+            match panel {
+                Focus::Bands => {
+                    let Some(idx) = row_index(ev.row, h.bands, 2, h.bands_off, app.settings.bands.len()) else { return };
+                    app.selected = idx;
+                    let col = BAND_COLS.iter().position(|(a, b)| rel_x >= *a && rel_x <= *b);
+                    match col {
+                        Some(1) => {
+                            app.settings.bands[idx].enabled = !app.settings.bands[idx].enabled;
+                            push(client, app);
+                        }
+                        Some(2) => {
+                            let b = &mut app.settings.bands[idx];
+                            let i = TYPES.iter().position(|t| *t == b.kind).unwrap_or(0);
+                            b.kind = TYPES[(i + 1) % TYPES.len()];
+                            push(client, app);
+                        }
+                        Some(3) => start_edit(app, EditKind::Freq),
+                        Some(4) => start_edit(app, EditKind::Gain),
+                        Some(5) => start_edit(app, EditKind::Q),
+                        _ => {}
+                    }
+                }
+                Focus::Effects => {
+                    let Some(idx) = row_index(ev.row, h.effects, 1, h.effects_off, app.settings.effects.len()) else { return };
+                    app.eff_sel = idx;
+                    app.param_sel = 0;
+                    if (4..7).contains(&rel_x) {
+                        let e = &mut app.settings.effects[idx];
+                        e.set_enabled(!e.enabled());
+                        push(client, app);
+                    }
+                }
+                Focus::Apps => {
+                    if let Some(idx) = row_index(ev.row, h.apps, 1, h.apps_off, app.apps.len()) {
+                        app.app_sel = idx;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn row_index(row: u16, rect: Rect, top: u16, offset: usize, len: usize) -> Option<usize> {
+    let rel = row.checked_sub(rect.y + top)? as usize;
+    let idx = rel + offset;
+    (row + 1 < rect.y + rect.height && idx < len).then_some(idx)
+}
+
 fn is_quit(code: KeyCode, mods: KeyModifiers) -> bool {
     code == KeyCode::Esc || (code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL))
 }
@@ -619,6 +846,19 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
     }
     if app.prompt.is_some() {
         handle_prompt_key(app, client, code, mods);
+        return false;
+    }
+    if app.edit.is_some() {
+        handle_edit_key(app, client, code, mods);
+        return false;
+    }
+    if code == KeyCode::Enter {
+        match app.focus {
+            Focus::Bands if !app.settings.bands.is_empty() => start_edit(app, EditKind::Freq),
+            Focus::Effects if app.settings.effects.get(app.eff_sel).is_some_and(|e| !e.params().is_empty()) => start_edit(app, EditKind::Param),
+            Focus::Apps if !app.apps.is_empty() => start_edit(app, EditKind::Vol),
+            _ => {}
+        }
         return false;
     }
     if app.focus == Focus::Effects && code == KeyCode::Char('u') {
@@ -758,6 +998,12 @@ pub fn run() -> i32 {
     };
     let mut app = App::new(settings);
     let mut terminal = ratatui::init();
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
+        prev_hook(info);
+    }));
+    let _ = crossterm::execute!(std::io::stdout(), EnableMouseCapture);
     let mut last_poll = Instant::now() - Duration::from_secs(1);
     let mut last_apps = Instant::now() - Duration::from_secs(5);
     let mut last_refresh = Instant::now();
@@ -793,12 +1039,15 @@ pub fn run() -> i32 {
         if terminal.draw(|f| draw(f, &app)).is_err() {
             break 1;
         }
-        if event::poll(Duration::from_millis(50)).unwrap_or(false)
-            && let Ok(Event::Key(k)) = event::read()
-                && k.kind == KeyEventKind::Press && handle_key(&mut app, &mut client, k.code, k.modifiers) {
-                    break 0;
-                }
+        if event::poll(Duration::from_millis(50)).unwrap_or(false) {
+            match event::read() {
+                Ok(Event::Key(k)) if k.kind == KeyEventKind::Press && handle_key(&mut app, &mut client, k.code, k.modifiers) => break 0,
+                Ok(Event::Mouse(m)) => handle_mouse(&mut app, &mut client, m),
+                _ => {}
+            }
+        }
     };
+    let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     exit
 }
@@ -808,6 +1057,7 @@ mod tests {
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
     fn render(app: &App) -> String {
         let mut t = Terminal::new(TestBackend::new(120, 40)).unwrap();
@@ -1150,5 +1400,143 @@ mod tests {
         assert!(out.contains("7777"), "selected band scrolled into view");
         let out = render_sized(&app, 70, 30);
         assert!(out.contains("Esc quit") && out.contains("7777"));
+    }
+
+    #[test]
+    fn parse_value_accepts_units_and_rejects_junk() {
+        assert_eq!(parse_value("2k", EditKind::Freq), Some(2000.0));
+        assert_eq!(parse_value("2.5 kHz", EditKind::Freq), Some(2500.0));
+        assert_eq!(parse_value("440hz", EditKind::Freq), Some(440.0));
+        assert_eq!(parse_value("-3.5db", EditKind::Gain), Some(-3.5));
+        assert_eq!(parse_value("50%", EditKind::Vol), Some(50.0));
+        assert_eq!(parse_value("2k", EditKind::Gain), None);
+        assert_eq!(parse_value("abc", EditKind::Freq), None);
+        assert_eq!(parse_value("", EditKind::Freq), None);
+        assert_eq!(parse_value("inf", EditKind::Gain), None);
+    }
+
+    #[test]
+    fn enter_types_exact_band_values_with_tab_between_fields() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        key(&mut app, &mut c, KeyCode::Down);
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(app.edit.is_some());
+        assert!(render(&app).contains("set freq Hz"));
+        for ch in "3.2k".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        key(&mut app, &mut c, KeyCode::Tab);
+        for ch in "-4.5".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        key(&mut app, &mut c, KeyCode::Tab);
+        for ch in "2".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(app.edit.is_none());
+        let b = &app.settings.bands[1];
+        assert_eq!((b.freq, b.gain_db, b.q), (3200.0, -4.5, 2.0));
+    }
+
+    #[test]
+    fn edit_rejects_garbage_and_escape_cancels() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        key(&mut app, &mut c, KeyCode::Enter);
+        for ch in "1.2.3".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(app.edit.is_some() && app.message.contains("not a number"));
+        key(&mut app, &mut c, KeyCode::Esc);
+        assert!(app.edit.is_none());
+        assert_eq!(app.settings.bands[0].freq, 31.0);
+        assert!(c.sent.is_empty());
+    }
+
+    #[test]
+    fn enter_edits_effect_param_and_app_volume() {
+        let mut app = App::new(EqSettings::default());
+        let mut c = Fake::new();
+        app.focus = Focus::Effects;
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(app.edit.is_none());
+        key(&mut app, &mut c, KeyCode::Char('2'));
+        let before = app.settings.effects[0].params()[0].value;
+        key(&mut app, &mut c, KeyCode::Enter);
+        key(&mut app, &mut c, KeyCode::Char('5'));
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert_ne!(app.settings.effects[0].params()[0].value, before);
+        app.focus = Focus::Apps;
+        app.apps = vec![AppInfo { key: "x".into(), pid: 1, running: true, controlled: false, gain: 1.0 }];
+        key(&mut app, &mut c, KeyCode::Enter);
+        for ch in "35".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(matches!(c.sent.last(), Some(Request::SetAppVolume { gain, .. }) if (*gain - 0.35).abs() < 1e-9));
+    }
+
+    fn click(app: &mut App, c: &mut Fake, x: u16, y: u16) {
+        handle_mouse(app, c, MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
+    }
+
+    fn scroll(app: &mut App, c: &mut Fake, kind: MouseEventKind, x: u16, y: u16) {
+        handle_mouse(app, c, MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+    }
+
+    #[test]
+    fn mouse_click_selects_toggles_and_opens_editors() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        render(&app);
+        let h = app.hit.get();
+        let y = h.bands.y + 2 + 3;
+        click(&mut app, &mut c, h.bands.x + 1 + 12, y);
+        assert_eq!(app.selected, 3);
+        assert_eq!(app.settings.bands[3].kind, FilterType::LowShelf);
+        click(&mut app, &mut c, h.bands.x + 1 + 5, y);
+        assert!(!app.settings.bands[3].enabled);
+        click(&mut app, &mut c, h.bands.x + 1 + 30, y);
+        assert!(matches!(app.edit, Some(Edit { kind: EditKind::Gain, .. })));
+        key(&mut app, &mut c, KeyCode::Esc);
+        click(&mut app, &mut c, h.bands.x + 1 + 20, y);
+        assert!(matches!(app.edit, Some(Edit { kind: EditKind::Freq, .. })));
+        key(&mut app, &mut c, KeyCode::Esc);
+        click(&mut app, &mut c, h.bands.x + 1 + 12, h.bands.y + 100);
+        assert_eq!(app.selected, 3);
+        click(&mut app, &mut c, 0, 0);
+        assert_eq!(app.focus, Focus::Bands);
+    }
+
+    #[test]
+    fn mouse_focus_scroll_and_effect_toggle() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        app.focus = Focus::Effects;
+        handle_effects_key(&mut app, KeyCode::Char('1'));
+        handle_effects_key(&mut app, KeyCode::Char('2'));
+        app.apps = vec![
+            AppInfo { key: "a".into(), pid: 1, running: true, controlled: false, gain: 1.0 },
+            AppInfo { key: "b".into(), pid: 2, running: true, controlled: false, gain: 1.0 },
+        ];
+        app.focus = Focus::Bands;
+        render(&app);
+        let h = app.hit.get();
+        click(&mut app, &mut c, h.effects.x + 6, h.effects.y + 1);
+        assert_eq!(app.focus, Focus::Effects);
+        assert_eq!(app.eff_sel, 0);
+        assert!(!app.settings.effects[0].enabled());
+        scroll(&mut app, &mut c, MouseEventKind::ScrollDown, h.effects.x + 10, h.effects.y + 1);
+        assert_eq!(app.eff_sel, 1);
+        scroll(&mut app, &mut c, MouseEventKind::ScrollDown, h.apps.x + 10, h.apps.y + 1);
+        assert_eq!((app.focus, app.app_sel), (Focus::Apps, 1));
+        scroll(&mut app, &mut c, MouseEventKind::ScrollUp, h.bands.x + 10, h.bands.y + 3);
+        assert_eq!(app.focus, Focus::Bands);
+        let g = app.settings.bands[0].gain_db;
+        scroll(&mut app, &mut c, MouseEventKind::ScrollRight, h.bands.x + 10, h.bands.y + 3);
+        assert_eq!(app.settings.bands[0].gain_db, g + 0.5);
     }
 }

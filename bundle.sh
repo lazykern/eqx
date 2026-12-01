@@ -18,6 +18,7 @@ if [ "$1" = "install" ]; then
   rm -rf "$HOME/Applications/eqx.app"
   cp -R "$A" "$HOME/Applications/eqx.app"
   mkdir -p "$HOME/.local/bin"
+  rm -f "$HOME/.local/bin/eqx"
   cp target/release/eqx "$HOME/.local/bin/eqx"
   echo "installed ~/Applications/eqx.app and ~/.local/bin/eqx"
 fi
