@@ -23,6 +23,23 @@ pub enum FilterType {
     TiltShelf,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BandRole {
+    Bass,
+    Mid,
+    Treble,
+    #[default]
+    #[serde(rename = "", other)]
+    None,
+}
+
+impl BandRole {
+    pub fn is_none(&self) -> bool {
+        *self == BandRole::None
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BandParams {
     pub kind: FilterType,
@@ -32,11 +49,13 @@ pub struct BandParams {
     pub enabled: bool,
     #[serde(default)]
     pub channel: ChannelMode,
+    #[serde(default, skip_serializing_if = "BandRole::is_none")]
+    pub role: BandRole,
 }
 
 impl BandParams {
     pub fn new(kind: FilterType, freq: f64, gain_db: f64, q: f64) -> Self {
-        Self { kind, freq, gain_db, q, enabled: true, channel: ChannelMode::Stereo }
+        Self { kind, freq, gain_db, q, enabled: true, channel: ChannelMode::Stereo, role: BandRole::None }
     }
 }
 

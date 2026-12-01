@@ -719,3 +719,21 @@ fn unknown_or_malformed_effects_are_dropped_not_fatal() {
     assert_eq!(s.effects, vec![EffectSpec::Widener(WidenerParams { width: 1.5, ..Default::default() })]);
     assert!(serde_json::from_str::<EqSettings>("{}").unwrap().effects.is_empty());
 }
+
+#[test]
+fn band_role_is_optional_and_lenient() {
+    let old = r#"{"kind":"LowShelf","freq":105.0,"gain_db":4.5,"q":0.7,"enabled":true}"#;
+    let b: BandParams = serde_json::from_str(old).unwrap();
+    assert_eq!(b, BandParams::new(FilterType::LowShelf, 105.0, 4.5, 0.7));
+    assert!(!serde_json::to_string(&b).unwrap().contains("role"));
+
+    let bass = BandParams { role: BandRole::Bass, ..b };
+    let json = serde_json::to_string(&bass).unwrap();
+    assert!(json.contains(r#""role":"bass""#));
+    assert_eq!(serde_json::from_str::<BandParams>(&json).unwrap(), bass);
+
+    for (raw, role) in [("", BandRole::None), ("mid", BandRole::Mid), ("treble", BandRole::Treble), ("sparkle", BandRole::None)] {
+        let j = format!(r#"{{"kind":"Peak","freq":1000.0,"gain_db":0.0,"q":0.7,"enabled":true,"role":"{raw}"}}"#);
+        assert_eq!(serde_json::from_str::<BandParams>(&j).unwrap().role, role, "{raw}");
+    }
+}

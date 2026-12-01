@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use eqx_dsp::{BandParams, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, WidenerParams};
+use eqx_dsp::{BandParams, BandRole, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, WidenerParams};
 
 use crate::proto::config_dir;
 
@@ -192,6 +192,10 @@ fn band(kind: FilterType, freq: f64, gain: f64, q: f64) -> BandParams {
     BandParams::new(kind, freq, gain, q)
 }
 
+fn role(role: BandRole, b: BandParams) -> BandParams {
+    BandParams { role, ..b }
+}
+
 pub fn builtin() -> Vec<(&'static str, EqSettings)> {
     let graphic = |gains: [f64; 10], preamp: f64| {
         let mut s = graphic_10_flat();
@@ -205,7 +209,7 @@ pub fn builtin() -> Vec<(&'static str, EqSettings)> {
         ("Flat", graphic_10_flat()),
         (
             "Basic - bass mids treble",
-            EqSettings { bands: vec![band(FilterType::LowShelf, 100.0, 0.0, 0.71), band(FilterType::Peak, 1000.0, 0.0, 0.71), band(FilterType::HighShelf, 8000.0, 0.0, 0.71)], ..Default::default() },
+            EqSettings { bands: vec![role(BandRole::Bass, band(FilterType::LowShelf, 100.0, 0.0, 0.71)), role(BandRole::Mid, band(FilterType::Peak, 1000.0, 0.0, 0.71)), role(BandRole::Treble, band(FilterType::HighShelf, 8000.0, 0.0, 0.71))], ..Default::default() },
         ),
         ("Bass boost", graphic([6.0, 5.5, 4.5, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], -6.0)),
         ("Treble boost", graphic([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 3.5, 5.0, 5.5], -5.0)),
@@ -316,6 +320,20 @@ mod tests {
         assert_eq!(s.bands.len(), eqx_dsp::MAX_BANDS);
         assert!(s.bands.iter().all(|b| b.freq <= 24_000.0 && b.gain_db <= 24.0 && b.q >= 0.1));
         assert_eq!((s.preamp_db, s.balance, s.limiter_ceiling_db), (24.0, -1.0, 6.0));
+    }
+
+    #[test]
+    fn basic_preset_bands_are_the_tone_bands() {
+        let (_, s) = builtin().into_iter().find(|(n, _)| *n == "Basic - bass mids treble").unwrap();
+        let roles: Vec<_> = s.bands.iter().map(|b| (b.role, b.kind, b.freq, b.gain_db, b.q)).collect();
+        assert_eq!(
+            roles,
+            vec![
+                (BandRole::Bass, FilterType::LowShelf, 100.0, 0.0, 0.71),
+                (BandRole::Mid, FilterType::Peak, 1000.0, 0.0, 0.71),
+                (BandRole::Treble, FilterType::HighShelf, 8000.0, 0.0, 0.71),
+            ]
+        );
     }
 
     #[test]
