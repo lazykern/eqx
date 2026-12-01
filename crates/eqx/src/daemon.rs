@@ -2076,6 +2076,10 @@ mod tests {
         let a = state.corrections["hp-uid"].adjust;
         assert_eq!((a.strength, a.bass_db, a.tilt_db), (100.0, 12.0, -6.0));
 
+        let plain = serde_json::to_value(corr("HD 650")).unwrap();
+        set(&mut state, &serde_json::json!({"cmd":"set","settings":{"preamp_db":-1,"correction":plain}}).to_string());
+        assert_eq!(state.settings.correction.as_ref().unwrap().adjust, a, "set never touches the correction");
+
 
         state.corrections.clear();
         let r = call(&mut state, serde_json::json!({"cmd":"correction_adjust","strength":50}));
