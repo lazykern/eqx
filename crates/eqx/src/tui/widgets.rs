@@ -37,12 +37,13 @@ pub fn curve(settings: &EqSettings, sr: f64, points: usize) -> Vec<(f64, f64)> {
 pub fn draw_hero_canvas(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
     let range = app.db_range;
-    let preset_label = app
-        .status
-        .as_ref()
-        .map(|s| s.active_preset.as_str())
+    let eq_label = app
+        .eq_preset
+        .as_deref()
+        .or_else(|| app.status.as_ref().map(|s| s.active_preset.as_str()))
         .filter(|s| !s.is_empty())
         .unwrap_or("Custom");
+    let fx_label = app.fx_preset.as_deref().filter(|s| !s.is_empty()).map(|s| format!(" + FX: {s}")).unwrap_or_default();
     let auto_tag = if app.settings.auto_preamp { " · AutoPre" } else { "" };
     let solo_tag = match app.settings.solo_band {
         Some(i) if i < app.settings.bands.len() => format!(" · [SOLO #{}]", i + 1),
@@ -58,7 +59,7 @@ pub fn draw_hero_canvas(f: &mut Frame, area: Rect, app: &App) {
         _ => String::new(),
     };
     let fft_tag = if app.spectrum_mode == SpectrumMode::PinkTilt { String::new() } else { format!(" · {}", app.spectrum_mode.label()) };
-    let title = format!(" {preset_label} · {} · ±{:.0} dB{fft_tag}{auto_tag}{solo_tag}{drag_hud} ", app.eq_type_label(), range);
+    let title = format!(" {eq_label}{fx_label} · {} · ±{:.0} dB{fft_tag}{auto_tag}{solo_tag}{drag_hud} ", app.eq_type_label(), range);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(th.border_type)

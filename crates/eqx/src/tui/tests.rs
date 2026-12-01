@@ -8,7 +8,7 @@ use ratatui::backend::TestBackend;
 use crate::presets;
 use crate::eqmodel::default_bands;
 use crate::proto::{AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, EqType, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
-use crate::tui::input::{apply_state, apply_status, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, refresh, refresh_tab_data, tab_chain};
+use crate::tui::input::{apply_state, apply_status, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, picker, refresh, refresh_tab_data, tab_chain};
 use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
 use crate::tui::theme::ThemeKind;
@@ -25,11 +25,12 @@ struct Fake {
     stale: bool,
     off: Vec<String>,
     fallback: Option<String>,
+    fallback_fx: Option<String>,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { sent: vec![], fail: false, remote: None, corr: None, library: BTreeMap::new(), rev: 0, stale: false, off: vec![], fallback: None }
+        Self { sent: vec![], fail: false, remote: None, corr: None, library: BTreeMap::new(), rev: 0, stale: false, off: vec![], fallback: None, fallback_fx: None }
     }
 
     fn corrections(&self) -> BTreeMap<String, Correction> {
@@ -90,7 +91,12 @@ impl Fake {
                 let flat = EqSettings { auto_preamp: true, ..presets::graphic_10_flat() };
                 r.settings = Some(if *scope == ResetScope::Effects { EqSettings { effects: vec![], ..presets::graphic_10_flat() } } else { flat });
             }
-            Request::ListPresets => r.presets = Some(vec!["Flat".into(), "Bass boost".into()]),
+            Request::ListPresets => {
+                let eq = vec!["Flat".into(), "Bass boost".into()];
+                r.presets = Some(eq.clone());
+                r.eq_presets = Some(eq);
+                r.fx_presets = Some(vec!["Headphones - crossfeed".into(), "Night - quiet loud parts".into()]);
+            }
             Request::LoadPreset { name, kind } => {
                 match kind {
                     PresetKind::Eq => {
@@ -113,8 +119,10 @@ impl Fake {
             }
             Request::ListDeviceProfiles => {
                 r.device_profiles = Some(BTreeMap::from([("hp".into(), "Bass boost".into())]));
+                r.device_fx_profiles = Some(BTreeMap::new());
                 r.device_off = Some(self.off.clone());
                 r.fallback_preset = self.fallback.clone();
+                r.fallback_fx_preset = self.fallback_fx.clone();
             }
             Request::SetDeviceOff { uid, off } => {
                 self.off.retain(|u| u != uid);
@@ -122,8 +130,10 @@ impl Fake {
                     self.off.push(uid.clone());
                 }
                 r.device_profiles = Some(BTreeMap::new());
+                r.device_fx_profiles = Some(BTreeMap::new());
                 r.device_off = Some(self.off.clone());
                 r.fallback_preset = self.fallback.clone();
+                r.fallback_fx_preset = self.fallback_fx.clone();
             }
             Request::SetFallbackPreset { preset, kind } => {
                 let err = match kind {
@@ -133,17 +143,25 @@ impl Fake {
                 if err {
                     return Ok(Response::err("no such preset"));
                 }
-                self.fallback = preset.clone();
+                match kind {
+                    PresetKind::Eq => self.fallback = preset.clone(),
+                    PresetKind::Fx => self.fallback_fx = preset.clone(),
+                }
                 r.device_profiles = Some(BTreeMap::new());
+                r.device_fx_profiles = Some(BTreeMap::new());
                 r.device_off = Some(self.off.clone());
                 r.fallback_preset = self.fallback.clone();
+                r.fallback_fx_preset = self.fallback_fx.clone();
             }
-            Request::SetDeviceProfile { uid, preset, .. } => {
+            Request::SetDeviceProfile { uid, preset, kind } => {
                 let mut m = BTreeMap::new();
                 if let Some(p) = preset {
                     m.insert(uid.clone(), p.clone());
                 }
-                r.device_profiles = Some(m);
+                match kind {
+                    PresetKind::Eq => r.device_profiles = Some(m),
+                    PresetKind::Fx => r.device_fx_profiles = Some(m),
+                }
             }
             Request::AutoEqSearch { .. } => {
                 r.autoeq_hits = Some(vec![AutoEqHit { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "oratory1990/HD650".into() }]);
@@ -398,7 +416,7 @@ fn state_frames_replace_polling_and_stale_frames_are_ignored() {
     assert!(app.events_live);
     assert_eq!(app.rev, 5);
     assert_eq!(app.settings.bands[0].gain_db, 3.0);
-    assert_eq!(app.preset_names, ["Mine"]);
+    assert_eq!(app.eq_presets, ["Mine"]);
     assert!(app.library.contains_key("HD 650"));
     assert_eq!(app.device_profiles.get("hp").map(String::as_str), Some("Mine"));
     assert!(app.apps[0].controlled && app.apps[0].gain == 0.5);
@@ -579,9 +597,14 @@ fn modals_help_presets_outputs_and_bind() {
     key(&mut app, &mut c, KeyCode::Char('/'));
     assert!(matches!(app.modal, Some(Modal::QuickPreset { .. })));
     key(&mut app, &mut c, KeyCode::Esc);
-    key(&mut app, &mut c, KeyCode::Char('F'));
-    assert!(app.lock_fx);
-    key(&mut app, &mut c, KeyCode::Char('e'));
+    assert_eq!(app.preset_kind, PresetKind::Eq);
+    key(&mut app, &mut c, KeyCode::Char('l'));
+    assert_eq!(app.preset_kind, PresetKind::Fx);
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::LoadPreset { kind: PresetKind::Fx, .. })));
+    key(&mut app, &mut c, KeyCode::Char('h'));
+    assert_eq!(app.preset_kind, PresetKind::Eq);
+    key(&mut app, &mut c, KeyCode::Enter);
     assert!(matches!(c.sent.last(), Some(Request::LoadPreset { kind: PresetKind::Eq, .. })));
 }
 
@@ -1158,4 +1181,77 @@ fn eq_type_follows_the_daemon_and_an_old_daemon_is_classified_locally() {
     apply_status(&mut app, Status::default());
     assert_eq!(app.proto, 0);
     assert_eq!(app.eq_type_label(), "Graphic 10", "no proto: the bands decide");
+}
+
+#[test]
+fn dual_preset_pickers_save_kinds_and_fx_fallback() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+
+    // Presets tab shows both EQ and Effect presets panes
+    key(&mut app, &mut c, KeyCode::Char('4'));
+    let out = render(&app);
+    assert!(out.contains("EQ Presets") && out.contains("Effect Presets"), "{out}");
+
+    // Save on FX tab saves an FX preset; save on EQ tab saves an EQ preset
+    key(&mut app, &mut c, KeyCode::Char('2'));
+    key(&mut app, &mut c, KeyCode::Char('s'));
+    assert!(matches!(app.modal, Some(Modal::SavePreset { kind: PresetKind::Fx, .. })));
+    assert!(render(&app).contains("Save effect preset"));
+    key(&mut app, &mut c, KeyCode::Esc);
+
+    key(&mut app, &mut c, KeyCode::Char('1'));
+    key(&mut app, &mut c, KeyCode::Char('s'));
+    assert!(matches!(app.modal, Some(Modal::SavePreset { kind: PresetKind::Eq, .. })));
+    assert!(render(&app).contains("Save EQ preset"));
+    key(&mut app, &mut c, KeyCode::Esc);
+
+    // QuickPreset Tab switches between EQ and FX lists
+    key(&mut app, &mut c, KeyCode::Char('p'));
+    assert_eq!(picker(&app).unwrap().items.len(), 2);
+    assert!(picker(&app).unwrap().items.iter().any(|(l, _)| l == "Bass boost"));
+    key(&mut app, &mut c, KeyCode::Tab);
+    assert!(matches!(app.modal, Some(Modal::QuickPreset { kind: PresetKind::Fx, .. })));
+    assert!(picker(&app).unwrap().items.iter().any(|(l, _)| l == "Headphones - crossfeed"));
+    key(&mut app, &mut c, KeyCode::Esc);
+
+    // Outputs tab BindDevice Tab toggles EQ/FX binding, and :fallback fx works
+    key(&mut app, &mut c, KeyCode::Char('5'));
+    key(&mut app, &mut c, KeyCode::Char('B'));
+    assert!(matches!(app.modal, Some(Modal::BindDevice { kind: PresetKind::Eq, .. })));
+    key(&mut app, &mut c, KeyCode::Tab);
+    assert!(matches!(app.modal, Some(Modal::BindDevice { kind: PresetKind::Fx, .. })));
+    key(&mut app, &mut c, KeyCode::Down);
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::SetDeviceProfile { kind: PresetKind::Fx, preset: Some(_), .. })));
+
+    palette(&mut app, &mut c, "fallback fx Headphones");
+    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { kind: PresetKind::Fx, preset: Some(p) }) if p == "Headphones - crossfeed"));
+    assert_eq!(app.fallback_fx_preset.as_deref(), Some("Headphones - crossfeed"));
+    palette(&mut app, &mut c, "fallback fx none");
+    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { kind: PresetKind::Fx, preset: None })));
+    assert!(app.fallback_fx_preset.is_none());
+}
+
+#[test]
+fn undo_after_preset_load_restores_preamps_and_preset_names() {
+    let mut app = App::new(EqSettings { preamp_db: -1.5, auto_preamp: false, ..presets::load_eq_preset("Vocal").unwrap().to_settings() });
+    app.eq_preset = Some("Vocal".into());
+    app.fx_preset = Some("Night - quiet loud parts".into());
+    let mut c = Fake::new();
+
+    key(&mut app, &mut c, KeyCode::Char('4'));
+    key(&mut app, &mut c, KeyCode::Down); // Bass boost
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert_eq!(app.eq_preset.as_deref(), Some("Bass boost"));
+    assert_eq!(app.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+
+    key(&mut app, &mut c, KeyCode::Char('u'));
+    assert_eq!(app.eq_preset.as_deref(), Some("Vocal"));
+    assert_eq!(app.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+    assert_eq!(app.settings.preamp_db, -1.5);
+    let Some(Request::Set { settings, .. }) = c.sent.last() else { panic!("{:?}", c.sent.last()) };
+    assert_eq!(settings["eq_preset"], "Vocal");
+    assert_eq!(settings["fx_preset"], "Night - quiet loud parts");
+    assert_eq!(settings["eq_preamps"]["graphic10"]["preamp_db"], -1.5);
 }

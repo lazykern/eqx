@@ -7,7 +7,8 @@ use ratatui::layout::Rect;
 
 use eqx_dsp::Correction;
 
-use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, EqSlots, EqType, OutputItem, PresetKind, Request, Response, Slot, Status};
+use crate::eqmodel::PreampSlot;
+use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, EqPreamps, EqSlots, EqType, OutputItem, PresetKind, Request, Response, Slot, Status};
 use crate::tui::keymap::Key;
 use crate::tui::theme::{Theme, ThemeKind};
 
@@ -119,13 +120,13 @@ pub struct Edit {
 #[derive(Clone, Debug)]
 pub enum Modal {
     Help,
-    SavePreset(String),
+    SavePreset { buf: String, kind: PresetKind },
     Command(String),
     Edit(Edit),
     AddEffect { sel: usize, filter: String },
     QuickPreset { filter: String, sel: usize, kind: PresetKind },
     QuickOutput { items: Vec<OutputItem>, sel: usize, filter: String },
-    BindDevice { uid: String, name: String, sel: usize, filter: String },
+    BindDevice { uid: String, name: String, kind: PresetKind, sel: usize, filter: String },
     Library { sel: usize, filter: String },
     AutoEq { query: String, sel: usize },
     Import(String),
@@ -152,6 +153,8 @@ pub struct Hit {
     pub apps_off: usize,
     pub presets_rect: Rect,
     pub presets_off: usize,
+    pub fx_presets_rect: Rect,
+    pub fx_presets_off: usize,
     pub outputs_rect: Rect,
     pub outputs_off: usize,
     pub correction_rect: Rect,
@@ -160,13 +163,15 @@ pub struct Hit {
     pub master_limiter: Rect,
 }
 
-/// An undo step: the settings with the EQ type and every type's bands, so undoing a type
-/// switch brings the previous type back with its bands.
+/// An undo step: the settings with the EQ type, every type's bands/preamps, and preset names.
 #[derive(Clone, Debug)]
 pub struct Snap {
     pub settings: EqSettings,
     pub eq_type: EqType,
     pub eq_slots: EqSlots,
+    pub eq_preamps: EqPreamps,
+    pub eq_preset: Option<String>,
+    pub fx_preset: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -280,6 +285,7 @@ pub struct App {
     pub proto: u32,
     pub eq_type: EqType,
     pub eq_slots: EqSlots,
+    pub eq_preamps: EqPreamps,
     pub undo: UndoStack,
     pub rev: u64,
     pub events_live: bool,
@@ -299,12 +305,18 @@ pub struct App {
     pub outputs: Vec<OutputItem>,
     pub out_sel: usize,
     pub device_profiles: BTreeMap<String, String>,
+    pub device_fx_profiles: BTreeMap<String, String>,
     pub device_off: Vec<String>,
     pub device_bypass: bool,
     pub fallback_preset: Option<String>,
-    pub preset_names: Vec<String>,
+    pub fallback_fx_preset: Option<String>,
+    pub eq_presets: Vec<String>,
+    pub fx_presets: Vec<String>,
+    pub preset_kind: PresetKind,
     pub preset_sel: usize,
-    pub lock_fx: bool,
+    pub fx_preset_sel: usize,
+    pub eq_preset: Option<String>,
+    pub fx_preset: Option<String>,
     pub corrections: BTreeMap<String, Correction>,
     pub library: BTreeMap<String, Correction>,
     pub autoeq_query: String,
@@ -343,12 +355,21 @@ impl App {
     pub fn snap(&self) -> Snap {
         let mut eq_slots = self.eq_slots.clone();
         *eq_slots.get_mut(self.eq_type) = self.settings.bands.clone();
-        Snap { settings: self.settings.clone(), eq_type: self.eq_type, eq_slots }
+        let mut eq_preamps = self.eq_preamps.clone();
+        *eq_preamps.get_mut(self.eq_type) = PreampSlot { preamp_db: self.settings.preamp_db, auto_preamp: self.settings.auto_preamp };
+        Snap {
+            settings: self.settings.clone(),
+            eq_type: self.eq_type,
+            eq_slots,
+            eq_preamps,
+            eq_preset: self.eq_preset.clone(),
+            fx_preset: self.fx_preset.clone(),
+        }
     }
 
     pub fn new(settings: EqSettings) -> Self {
         let confirmed = settings.clone();
-        let eq = crate::eqmodel::EqModel::from_bands(&settings.bands);
+        let eq = crate::eqmodel::EqModel::from_settings(&settings.bands, settings.preamp_db, settings.auto_preamp);
         Self {
             tab: Tab::Eq,
             eq_view: EqViewMode::Parametric,
@@ -360,6 +381,7 @@ impl App {
             proto: 0,
             eq_type: eq.active,
             eq_slots: eq.slots,
+            eq_preamps: eq.preamps,
             undo: UndoStack::default(),
             rev: 0,
             events_live: false,
@@ -379,12 +401,18 @@ impl App {
             outputs: Vec::new(),
             out_sel: 0,
             device_profiles: BTreeMap::new(),
+            device_fx_profiles: BTreeMap::new(),
             device_off: Vec::new(),
             device_bypass: false,
             fallback_preset: None,
-            preset_names: Vec::new(),
+            fallback_fx_preset: None,
+            eq_presets: Vec::new(),
+            fx_presets: Vec::new(),
+            preset_kind: PresetKind::Eq,
             preset_sel: 0,
-            lock_fx: false,
+            fx_preset_sel: 0,
+            eq_preset: None,
+            fx_preset: None,
             corrections: BTreeMap::new(),
             library: BTreeMap::new(),
             autoeq_query: String::new(),

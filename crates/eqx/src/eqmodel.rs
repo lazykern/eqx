@@ -193,6 +193,7 @@ pub struct EqModel {
 impl EqModel {
     /// A model whose active slot is `bands`, in the slot they classify as. Empty bands start
     /// in Parametric so nothing is added to the sound.
+    #[cfg(test)]
     pub fn from_bands(bands: &[BandParams]) -> Self {
         Self::from_settings(bands, 0.0, false)
     }

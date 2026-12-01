@@ -4,8 +4,9 @@ use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEven
 use eqx_dsp::{BandParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, FilterType};
 use ratatui::layout::Rect;
 
+use crate::eqmodel::PreampSlot;
 use crate::presets;
-use crate::proto::{AutoEqHit, EqSlots, EqType, OutputItem, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::proto::{AutoEqHit, EqPreamps, EqSlots, EqType, OutputItem, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::keymap::{self, Action, Bind, Cmd, Ctx, Key, Lookup, key_of, lookup, show_seq};
 use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, Edit, EditKind, EqViewMode, Modal, Snap, TYPES, Tab, x_to_freq};
 use crate::tui::theme::save_theme;
@@ -71,12 +72,21 @@ fn push_with(client: &mut impl Api, app: &mut App, eq: Option<serde_json::Value>
     }
 }
 
-/// Undo and redo restore the whole EQ model: the settings plus the type and every slot.
+/// Undo and redo restore the whole EQ model: settings, type, slots, preamps, and preset names.
 fn restore(client: &mut impl Api, app: &mut App, snap: Snap) {
     app.settings = snap.settings;
     app.eq_type = snap.eq_type;
     app.eq_slots = snap.eq_slots;
-    let eq = serde_json::json!({"eq_type": app.eq_type, "eq_slots": app.eq_slots});
+    app.eq_preamps = snap.eq_preamps;
+    app.eq_preset = snap.eq_preset.clone();
+    app.fx_preset = snap.fx_preset.clone();
+    let eq = serde_json::json!({
+        "eq_type": app.eq_type,
+        "eq_slots": app.eq_slots,
+        "eq_preamps": app.eq_preamps,
+        "eq_preset": app.eq_preset,
+        "fx_preset": app.fx_preset,
+    });
     push_with(client, app, Some(eq));
 }
 
@@ -85,23 +95,31 @@ fn switch_eq(app: &mut App, client: &mut impl Api, req: Request) {
     let Some(r) = report(app, client.call(&req)) else { return };
     app.undo.push(prev.clone());
     *app.eq_slots.get_mut(app.eq_type) = prev.settings.bands;
+    *app.eq_preamps.get_mut(app.eq_type) = PreampSlot { preamp_db: prev.settings.preamp_db, auto_preamp: prev.settings.auto_preamp };
     app.eq_type = match req {
         Request::SetEqType { eq_type } => eq_type,
         _ => EqType::Parametric,
     };
     adopt_resp(app, &r);
     *app.eq_slots.get_mut(app.eq_type) = app.settings.bands.clone();
+    *app.eq_preamps.get_mut(app.eq_type) = PreampSlot { preamp_db: app.settings.preamp_db, auto_preamp: app.settings.auto_preamp };
+    if app.eq_type != prev.eq_type {
+        app.eq_preset = None;
+    }
     app.selected = 0;
     app.eq_view = if app.eq_type.graphic_count().is_some() { EqViewMode::Graphic } else { EqViewMode::Parametric };
     app.message = format!("EQ: {}", app.eq_type.label());
 }
 
-fn adopt_eq(app: &mut App, proto: u32, eq_type: EqType, eq_slots: Option<EqSlots>) {
+fn adopt_eq(app: &mut App, proto: u32, eq_type: EqType, eq_slots: Option<EqSlots>, eq_preamps: Option<EqPreamps>) {
     app.proto = proto;
     if proto > 0 {
         app.eq_type = eq_type;
         if let Some(s) = eq_slots {
             app.eq_slots = s;
+        }
+        if let Some(p) = eq_preamps {
+            app.eq_preamps = p;
         }
     }
 }
@@ -113,7 +131,9 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
         if !same(&ev.settings, &app.confirmed) {
             adopt(app, ev.settings);
         }
-        adopt_eq(app, ev.proto, ev.eq_type, Some(ev.eq_slots));
+        adopt_eq(app, ev.proto, ev.eq_type, Some(ev.eq_slots), Some(ev.eq_preamps));
+        app.eq_preset = ev.eq_preset.clone().or_else(|| (!ev.active_preset.is_empty()).then(|| ev.active_preset.clone()));
+        app.fx_preset = ev.fx_preset.clone();
     }
     app.hold = ev.hold;
     app.compare = ev.compare;
@@ -124,10 +144,16 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
     app.calls = ev.calls;
     if let Some(st) = app.status.as_mut() {
         st.active_preset = ev.active_preset;
+        st.eq_preset = ev.eq_preset;
+        st.fx_preset = ev.fx_preset;
     }
-    if let Some(p) = ev.presets {
-        app.preset_names = p;
-        app.preset_sel = app.preset_sel.min(app.preset_names.len().saturating_sub(1));
+    if let Some(p) = ev.eq_presets.or(ev.presets) {
+        app.eq_presets = p;
+        app.preset_sel = app.preset_sel.min(app.eq_presets.len().saturating_sub(1));
+    }
+    if let Some(p) = ev.fx_presets {
+        app.fx_presets = p;
+        app.fx_preset_sel = app.fx_preset_sel.min(app.fx_presets.len().saturating_sub(1));
     }
     if let Some(c) = ev.corrections {
         app.corrections = c;
@@ -138,9 +164,13 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
     if let Some(d) = ev.device_profiles {
         app.device_profiles = d;
     }
+    if let Some(d) = ev.device_fx_profiles {
+        app.device_fx_profiles = d;
+    }
     app.device_bypass = ev.device_bypass;
     app.device_off = ev.device_off;
     app.fallback_preset = ev.fallback_preset;
+    app.fallback_fx_preset = ev.fallback_fx_preset;
     if let Some(v) = ev.app_volumes {
         for a in &mut app.apps {
             a.controlled = v.contains_key(&a.key);
@@ -155,7 +185,9 @@ pub fn apply_status(app: &mut App, st: Status) {
     }
     app.peaks.update(&st);
     if st.rev >= app.rev {
-        adopt_eq(app, st.proto, st.eq_type, st.eq_slots.clone());
+        adopt_eq(app, st.proto, st.eq_type, st.eq_slots.clone(), st.eq_preamps.clone());
+        app.eq_preset = st.eq_preset.clone().or_else(|| (!st.active_preset.is_empty()).then(|| st.active_preset.clone()));
+        app.fx_preset = st.fx_preset.clone();
     } else {
         app.proto = st.proto;
     }
@@ -339,7 +371,7 @@ fn type_key(app: &mut App, k: Key) {
     let Some(modal) = app.modal.as_mut() else { return };
     let (buf, max, ok): (&mut String, usize, fn(char) -> bool) = match modal {
         Modal::Help => return,
-        Modal::SavePreset(b) => (b, 64, |c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')),
+        Modal::SavePreset { buf, .. } => (buf, 64, |c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')),
         Modal::Command(b) => (b, 96, any),
         Modal::Edit(e) => (&mut e.buf, 16, |c| c.is_ascii_digit() || ".-+kKhHzZdbB%".contains(c)),
         Modal::AddEffect { filter, sel }
@@ -538,11 +570,12 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             }
         }
         Action::Preset => {
+            let kind = default_kind(app);
             if arg.is_empty() {
                 refresh_presets(app, client);
-                app.modal = Some(Modal::QuickPreset { filter: String::new(), sel: 0, kind: default_kind() });
+                app.modal = Some(Modal::QuickPreset { filter: String::new(), sel: 0, kind });
             } else {
-                let list = preset_list(app);
+                let list = preset_list(app, kind);
                 let low = arg.to_ascii_lowercase();
                 let chosen = list
                     .iter()
@@ -551,23 +584,24 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                     .or_else(|| list.iter().find(|p| p.to_ascii_lowercase().contains(&low)))
                     .cloned()
                     .unwrap_or_else(|| arg.to_string());
-                load_preset(app, client, chosen, default_kind());
+                load_preset(app, client, chosen, kind);
             }
         }
         Action::Save => {
+            let kind = default_kind(app);
             if arg.is_empty() {
-                app.modal = Some(Modal::SavePreset(String::new()));
+                app.modal = Some(Modal::SavePreset { buf: String::new(), kind });
             } else {
-                save_preset(app, client, arg);
+                save_preset(app, client, arg, kind);
             }
         }
         Action::NextPreset | Action::PrevPreset => {
             refresh_presets(app, client);
-            let len = app.preset_names.len();
+            let len = app.eq_presets.len();
             if len > 0 {
                 app.preset_sel = if action == Action::NextPreset { (app.preset_sel + 1) % len } else { (app.preset_sel + len - 1) % len };
-                let name = app.preset_names[app.preset_sel].clone();
-                load_preset(app, client, name, default_kind());
+                let name = app.eq_presets[app.preset_sel].clone();
+                load_preset(app, client, name, PresetKind::Eq);
             }
         }
         Action::Output => {
@@ -695,6 +729,9 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                     let max = max_param(app, app.eff_sel) as isize;
                     app.param_sel = (app.param_sel.min(max as usize) as isize + d).clamp(0, max) as usize;
                 }
+                Tab::Presets => {
+                    app.preset_kind = if app.preset_kind == PresetKind::Eq { PresetKind::Fx } else { PresetKind::Eq };
+                }
                 _ => {}
             }
         }
@@ -798,8 +835,13 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         }
         Action::Apply => match app.tab {
             Tab::Presets => {
-                if let Some(name) = app.preset_names.get(app.preset_sel).cloned() {
-                    load_preset(app, client, name, default_kind());
+                let kind = app.preset_kind;
+                let (names, sel) = match kind {
+                    PresetKind::Eq => (&app.eq_presets, app.preset_sel),
+                    PresetKind::Fx => (&app.fx_presets, app.fx_preset_sel),
+                };
+                if let Some(name) = names.get(sel).cloned() {
+                    load_preset(app, client, name, kind);
                 }
             }
             Tab::Outputs => {
@@ -809,15 +851,6 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             }
             _ => {}
         },
-        Action::LoadEq | Action::LoadFx => {
-            if let Some(name) = app.preset_names.get(app.preset_sel).cloned() {
-                load_preset(app, client, name, if action == Action::LoadEq { PresetKind::Eq } else { PresetKind::Fx });
-            }
-        }
-        Action::LockFx => {
-            app.lock_fx = !app.lock_fx;
-            app.message = if app.lock_fx { "FX locked: presets only replace the EQ".into() } else { "FX unlocked: presets replace EQ and FX".into() };
-        }
         Action::Pick => {
             refresh_corrections(app, client);
             let cur = app.settings.correction.as_ref().map(|c| c.name.clone());
@@ -827,8 +860,8 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         Action::Bind => {
             if let Some(o) = app.outputs.get(app.out_sel).cloned() {
                 refresh_presets(app, client);
-                let sel = app.device_profiles.get(&o.uid).and_then(|bound| app.preset_names.iter().position(|p| p == bound)).map_or(0, |i| i + 1);
-                app.modal = Some(Modal::BindDevice { uid: o.uid, name: o.name, sel, filter: String::new() });
+                let sel = app.device_profiles.get(&o.uid).and_then(|bound| app.eq_presets.iter().position(|p| p == bound)).map_or(0, |i| i + 1);
+                app.modal = Some(Modal::BindDevice { uid: o.uid, name: o.name, kind: PresetKind::Eq, sel, filter: String::new() });
             }
         }
         Action::Strength => set_adjust_value(app, client, arg, ":strength <0-100>", |a, v| a.strength = v),
@@ -860,11 +893,15 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
 fn adopt_device_options(app: &mut App, r: Response) {
     if let Some(d) = r.device_profiles {
         app.device_profiles = d;
-        app.fallback_preset = r.fallback_preset;
+    }
+    if let Some(d) = r.device_fx_profiles {
+        app.device_fx_profiles = d;
     }
     if let Some(off) = r.device_off {
         app.device_off = off;
     }
+    app.fallback_preset = r.fallback_preset;
+    app.fallback_fx_preset = r.fallback_fx_preset;
 }
 
 /// On the Headphones tab this acts on the selected output, elsewhere (the palette) on the current one.
@@ -892,21 +929,38 @@ fn output_off(app: &mut App, client: &mut impl Api, arg: &str) {
 
 fn fallback(app: &mut App, client: &mut impl Api, arg: &str) {
     if arg.is_empty() {
-        app.message = format!("fallback preset: {} (:fallback <preset|none>)", app.fallback_preset.as_deref().unwrap_or("none"));
+        app.message = format!(
+            "fallback EQ: {}, FX: {} (:fallback [fx] <preset|none>)",
+            app.fallback_preset.as_deref().unwrap_or("none"),
+            app.fallback_fx_preset.as_deref().unwrap_or("none")
+        );
         return;
     }
-    let preset = if arg.eq_ignore_ascii_case("none") {
+    let (kind, rest) = if let Some(r) = arg.strip_prefix("fx").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
+        (PresetKind::Fx, r.trim())
+    } else if let Some(r) = arg.strip_prefix("eq").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)) {
+        (PresetKind::Eq, r.trim())
+    } else {
+        (PresetKind::Eq, arg)
+    };
+    if rest.is_empty() {
+        app.message = "usage: :fallback [fx] <preset|none>".into();
+        return;
+    }
+    let preset = if rest.eq_ignore_ascii_case("none") {
         None
     } else {
         refresh_presets(app, client);
-        let low = arg.to_ascii_lowercase();
-        Some(app.preset_names.iter().find(|p| p.to_ascii_lowercase() == low).or_else(|| app.preset_names.iter().find(|p| p.to_ascii_lowercase().starts_with(&low))).cloned().unwrap_or_else(|| arg.to_string()))
+        let list = preset_list(app, kind);
+        let low = rest.to_ascii_lowercase();
+        Some(list.iter().find(|p| p.to_ascii_lowercase() == low).or_else(|| list.iter().find(|p| p.to_ascii_lowercase().starts_with(&low))).cloned().unwrap_or_else(|| rest.to_string()))
     };
-    if let Some(r) = report(app, client.call(&Request::SetFallbackPreset { preset: preset.clone(), kind: PresetKind::Eq })) {
+    let kind_lbl = if kind == PresetKind::Fx { "FX" } else { "EQ" };
+    if let Some(r) = report(app, client.call(&Request::SetFallbackPreset { preset: preset.clone(), kind })) {
         adopt_device_options(app, r);
         app.message = match preset {
-            Some(p) => format!("outputs without a bound preset load {p}"),
-            None => "no fallback preset".into(),
+            Some(p) => format!("outputs without a bound {kind_lbl} preset load {p}"),
+            None => format!("no fallback {kind_lbl} preset"),
         };
     }
 }
@@ -923,7 +977,10 @@ fn move_sel(app: &mut App, delta: isize) {
             (&mut app.eff_sel, app.settings.effects.len())
         }
         Tab::Apps => (&mut app.app_sel, app.apps.len()),
-        Tab::Presets => (&mut app.preset_sel, app.preset_names.len()),
+        Tab::Presets => match app.preset_kind {
+            PresetKind::Eq => (&mut app.preset_sel, app.eq_presets.len()),
+            PresetKind::Fx => (&mut app.fx_preset_sel, app.fx_presets.len()),
+        },
         Tab::Outputs => (&mut app.out_sel, app.outputs.len()),
     };
     let max = len.saturating_sub(1) as isize;
@@ -937,7 +994,7 @@ fn page(app: &App) -> isize {
         Tab::Eq => h.bands,
         Tab::Effects => h.effects,
         Tab::Apps => h.apps,
-        Tab::Presets => h.presets_rect,
+        Tab::Presets => if app.preset_kind == PresetKind::Eq { h.presets_rect } else { h.fx_presets_rect },
         Tab::Outputs => h.outputs_rect,
     };
     if r.height < 4 { 5 } else { (r.height.saturating_sub(3) / 2).max(1) as isize }
@@ -1038,8 +1095,13 @@ fn delete(app: &mut App, client: &mut impl Api) {
             }
         }
         Tab::Presets => {
-            if let Some(name) = app.preset_names.get(app.preset_sel).cloned()
-                && report(app, client.call(&Request::DeletePreset { name: name.clone(), kind: PresetKind::Eq })).is_some()
+            let kind = app.preset_kind;
+            let name = match kind {
+                PresetKind::Eq => app.eq_presets.get(app.preset_sel).cloned(),
+                PresetKind::Fx => app.fx_presets.get(app.fx_preset_sel).cloned(),
+            };
+            if let Some(name) = name
+                && report(app, client.call(&Request::DeletePreset { name: name.clone(), kind })).is_some()
             {
                 app.message = format!("deleted preset {name}");
                 refresh_tab_data(app, client);
@@ -1089,40 +1151,67 @@ fn paste(app: &mut App, client: &mut impl Api) {
     }
 }
 
-fn default_kind() -> PresetKind {
-    PresetKind::Eq
+fn default_kind(app: &App) -> PresetKind {
+    match app.tab {
+        Tab::Effects => PresetKind::Fx,
+        Tab::Presets => app.preset_kind,
+        _ => PresetKind::Eq,
+    }
 }
 
-fn preset_list(app: &App) -> Vec<String> {
-    if app.preset_names.is_empty() { presets::list_eq() } else { app.preset_names.clone() }
+fn preset_list(app: &App, kind: PresetKind) -> Vec<String> {
+    match kind {
+        PresetKind::Eq => if app.eq_presets.is_empty() { presets::list_eq() } else { app.eq_presets.clone() },
+        PresetKind::Fx => if app.fx_presets.is_empty() { presets::list_fx() } else { app.fx_presets.clone() },
+    }
 }
 
 fn refresh_presets(app: &mut App, client: &mut impl Api) {
     if app.events_live {
         return;
     }
-    if let Ok(r) = client.call(&Request::ListPresets)
-        && let Some(list) = r.eq_presets.or(r.presets)
-    {
-        app.preset_names = list;
-        app.preset_sel = app.preset_sel.min(app.preset_names.len().saturating_sub(1));
+    if let Ok(r) = client.call(&Request::ListPresets) {
+        if let Some(list) = r.eq_presets.or(r.presets) {
+            app.eq_presets = list;
+            app.preset_sel = app.preset_sel.min(app.eq_presets.len().saturating_sub(1));
+        }
+        if let Some(list) = r.fx_presets {
+            app.fx_presets = list;
+            app.fx_preset_sel = app.fx_preset_sel.min(app.fx_presets.len().saturating_sub(1));
+        }
     }
 }
 
 fn load_preset(app: &mut App, client: &mut impl Api, name: String, kind: PresetKind) {
+    let prev = app.snap();
     if let Some(r) = report(app, client.call(&Request::LoadPreset { name: name.clone(), kind })) {
-        app.undo.push(app.snap());
+        app.undo.push(prev);
         adopt_resp(app, &r);
-        app.message = match kind {
-            PresetKind::Eq => format!("loaded {name} (EQ)"),
-            PresetKind::Fx => format!("loaded {name} (FX)"),
-        };
+        match kind {
+            PresetKind::Eq => {
+                if let Some(t) = crate::eqmodel::classify(&app.settings.bands) {
+                    app.eq_type = t;
+                    *app.eq_slots.get_mut(t) = app.settings.bands.clone();
+                    *app.eq_preamps.get_mut(t) = PreampSlot { preamp_db: app.settings.preamp_db, auto_preamp: app.settings.auto_preamp };
+                }
+                app.eq_preset = Some(name.clone());
+                app.message = format!("loaded {name} (EQ)");
+            }
+            PresetKind::Fx => {
+                app.fx_preset = Some(name.clone());
+                app.message = format!("loaded {name} (FX)");
+            }
+        }
     }
 }
 
-fn save_preset(app: &mut App, client: &mut impl Api, name: &str) {
-    if report(app, client.call(&Request::SavePreset { name: name.to_string(), kind: PresetKind::Eq })).is_some() {
-        app.message = format!("saved preset {name}");
+fn save_preset(app: &mut App, client: &mut impl Api, name: &str, kind: PresetKind) {
+    if report(app, client.call(&Request::SavePreset { name: name.to_string(), kind })).is_some() {
+        match kind {
+            PresetKind::Eq => app.eq_preset = Some(name.to_string()),
+            PresetKind::Fx => app.fx_preset = Some(name.to_string()),
+        }
+        app.message = format!("saved {} preset {name}", if kind == PresetKind::Fx { "effect" } else { "EQ" });
         refresh_presets(app, client);
     }
 }
@@ -1315,7 +1404,7 @@ pub fn picker(app: &App) -> Option<Picker> {
                 PresetKind::Eq => "EQ",
                 PresetKind::Fx => "FX",
             };
-            (format!(" Load {s} preset · Tab switches "), "Filter", filter, named(preset_list(app), filter), *sel)
+            (format!(" Load {s} preset · Tab switches "), "Filter", filter, named(preset_list(app, *kind), filter), *sel)
         }
         Modal::QuickOutput { items, sel, filter } => (
             " Output ".to_string(),
@@ -1324,7 +1413,10 @@ pub fn picker(app: &App) -> Option<Picker> {
             items.iter().filter(|o| hit(filter, &o.name)).map(|o| (format!("{} {}", if o.is_default { "●" } else { " " }, o.name), o.uid.clone())).collect(),
             *sel,
         ),
-        Modal::BindDevice { name, sel, filter, .. } => (format!(" Preset for {name} "), "Filter", filter, with_none("None (unbind)", named(preset_list(app), filter), filter), *sel),
+        Modal::BindDevice { name, kind, sel, filter, .. } => {
+            let s = if *kind == PresetKind::Fx { "FX" } else { "EQ" };
+            (format!(" {s} preset for {name} · Tab switches "), "Filter", filter, with_none("None (unbind)", named(preset_list(app, *kind), filter), filter), *sel)
+        }
         Modal::Library { sel, filter } => (
             format!(" Saved corrections → {} ", current_output_name(app)),
             "Filter",
@@ -1402,12 +1494,19 @@ fn complete(app: &mut App, client: &mut impl Api, modal: Modal) {
             app.cmd_sel = None;
             app.modal = Some(Modal::Command(buf));
         }
-        Modal::QuickPreset { filter, sel, kind } => {
+        Modal::QuickPreset { filter, kind, .. } => {
             let kind = match kind {
                 PresetKind::Eq => PresetKind::Fx,
                 PresetKind::Fx => PresetKind::Eq,
             };
-            app.modal = Some(Modal::QuickPreset { filter, sel, kind });
+            app.modal = Some(Modal::QuickPreset { filter, sel: 0, kind });
+        }
+        Modal::BindDevice { uid, name, kind, filter, .. } => {
+            let kind = if kind == PresetKind::Eq { PresetKind::Fx } else { PresetKind::Eq };
+            let list = preset_list(app, kind);
+            let map = if kind == PresetKind::Eq { &app.device_profiles } else { &app.device_fx_profiles };
+            let sel = map.get(&uid).and_then(|bound| list.iter().position(|p| p == bound)).map_or(0, |i| i + 1);
+            app.modal = Some(Modal::BindDevice { uid, name, kind, sel, filter });
         }
         Modal::Edit(edit) if app.tab == Tab::Eq && BAND_FIELDS.contains(&edit.kind) => {
             if !edit.buf.trim().is_empty() {
@@ -1431,13 +1530,13 @@ fn complete(app: &mut App, client: &mut impl Api, modal: Modal) {
 fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
     match modal {
         Modal::Help => app.modal = None,
-        Modal::SavePreset(buf) => {
+        Modal::SavePreset { buf, kind } => {
             if buf.trim().is_empty() {
                 app.message = "type a preset name first (Esc cancels)".into();
                 return false;
             }
             app.modal = None;
-            save_preset(app, client, buf.trim());
+            save_preset(app, client, buf.trim(), kind);
         }
         Modal::Command(buf) => {
             let matches = palette_matches(&buf);
@@ -1501,13 +1600,14 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
                         use_output(app, client, o);
                     }
                 }
-                Modal::BindDevice { uid, name, .. } => {
+                Modal::BindDevice { uid, name, kind, .. } => {
                     let preset = (!value.is_empty()).then_some(value);
-                    if let Some(r) = report(app, client.call(&Request::SetDeviceProfile { uid, preset: preset.clone(), kind: PresetKind::Eq })) {
-                        app.device_profiles = r.device_profiles.unwrap_or_default();
+                    if let Some(r) = report(app, client.call(&Request::SetDeviceProfile { uid, preset: preset.clone(), kind })) {
+                        adopt_device_options(app, r);
+                        let lbl = if kind == PresetKind::Fx { "FX" } else { "EQ" };
                         app.message = match preset {
-                            Some(p) => format!("{name} loads {p}"),
-                            None => format!("{name} loads no preset"),
+                            Some(p) => format!("{name} loads {p} ({lbl})"),
+                            None => format!("{name} loads no {lbl} preset"),
                         };
                     }
                 }
@@ -1783,11 +1883,16 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                 && let Some(idx) = row_index(ev.row, h.apps, 1, h.apps_off, app.apps.len())
             {
                 app.app_sel = idx;
-            } else if app.tab == Tab::Presets
-                && inside(h.presets_rect, ev.column, ev.row)
-                && let Some(idx) = row_index(ev.row, h.presets_rect, 1, h.presets_off, app.preset_names.len())
-            {
-                app.preset_sel = idx;
+            } else if app.tab == Tab::Presets && inside(h.presets_rect, ev.column, ev.row) {
+                app.preset_kind = PresetKind::Eq;
+                if let Some(idx) = row_index(ev.row, h.presets_rect, 1, h.presets_off, app.eq_presets.len()) {
+                    app.preset_sel = idx;
+                }
+            } else if app.tab == Tab::Presets && inside(h.fx_presets_rect, ev.column, ev.row) {
+                app.preset_kind = PresetKind::Fx;
+                if let Some(idx) = row_index(ev.row, h.fx_presets_rect, 1, h.fx_presets_off, app.fx_presets.len()) {
+                    app.fx_preset_sel = idx;
+                }
             } else if app.tab == Tab::Outputs
                 && inside(h.outputs_rect, ev.column, ev.row)
                 && let Some(idx) = row_index(ev.row, h.outputs_rect, 1, h.outputs_off, app.outputs.len())

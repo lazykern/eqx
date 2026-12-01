@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use crate::proto::EngineState;
+use crate::proto::{EngineState, PresetKind};
 use crate::tui::input::{adjust_label, current_output_name, help_chain, palette_matches, picker, tab_chain};
 use crate::tui::keymap::{self, Action, Ctx, HelpLine};
 use crate::tui::state::{App, EditKind, EqViewMode, Modal, Tab, channel_short, type_name};
@@ -71,13 +71,15 @@ fn draw_compact(f: &mut Frame, area: Rect, app: &App) {
         .split(area);
     draw_header(f, rows[0], app);
     let preset = app
-        .status
-        .as_ref()
-        .map(|s| s.active_preset.as_str())
+        .eq_preset
+        .as_deref()
+        .or_else(|| app.status.as_ref().map(|s| s.active_preset.as_str()))
         .filter(|s| !s.is_empty())
         .unwrap_or("Custom");
+    let fx_tag = app.fx_preset.as_deref().filter(|s| !s.is_empty()).map(|s| format!("+ {s}  ")).unwrap_or_default();
     let info = Line::from(vec![
         Span::styled(format!(" {preset} "), Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(fx_tag, Style::default().fg(th.muted)),
         Span::styled(format!("{}  ", app.eq_type_label()), Style::default().fg(th.accent)),
         Span::styled(
             format!("preamp {:+.1} dB  {}", app.settings.effective_preamp_db(app.sample_rate), if app.device_bypass { "[OFF FOR THIS OUTPUT]" } else if app.settings.bypass { "[BYPASS]" } else { "[ON]" }),
@@ -417,15 +419,24 @@ fn draw_apps_tab(f: &mut Frame, area: Rect, app: &App) {
     app.hit.set(h);
 }
 
-fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
+fn draw_preset_list(f: &mut Frame, area: Rect, app: &App, kind: PresetKind) -> usize {
     let th = app.theme;
-    let rows: Vec<Row> = app
-        .preset_names
+    let (names, sel_idx, active_name, title) = match kind {
+        PresetKind::Eq => (
+            &app.eq_presets,
+            app.preset_sel,
+            app.eq_preset.as_deref().or_else(|| app.status.as_ref().map(|s| s.active_preset.as_str())).filter(|s| !s.is_empty()),
+            " EQ Presets ",
+        ),
+        PresetKind::Fx => (&app.fx_presets, app.fx_preset_sel, app.fx_preset.as_deref().filter(|s| !s.is_empty()), " Effect Presets "),
+    };
+    let focused = app.preset_kind == kind;
+    let rows: Vec<Row> = names
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            let sel = i == app.preset_sel;
-            let is_cur = app.status.as_ref().is_some_and(|s| s.active_preset == *name);
+            let sel = focused && i == sel_idx;
+            let is_cur = active_name == Some(name.as_str());
             let style = if sel {
                 Style::default().bg(th.sel_bg).fg(th.sel_fg)
             } else if is_cur {
@@ -436,15 +447,27 @@ fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
             Row::new([Cell::from(if is_cur { "▶" } else { " " }), Cell::from(name.clone())]).style(style)
         })
         .collect();
-    let title = if app.lock_fx { " Presets · FX locked " } else { " Presets " };
+    let border = if focused { th.border_active } else { th.border_idle };
     let table = Table::new(rows, [Constraint::Length(2), Constraint::Min(15)]).block(
-        Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(title),
+        Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(border)).title(title),
     );
-    let mut state = TableState::default().with_selected(Some(app.preset_sel.min(app.preset_names.len().saturating_sub(1))));
+    let mut state = TableState::default().with_selected(Some(sel_idx.min(names.len().saturating_sub(1))));
     f.render_stateful_widget(table, area, &mut state);
+    state.offset()
+}
+
+fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+    let eq_off = draw_preset_list(f, cols[0], app, PresetKind::Eq);
+    let fx_off = draw_preset_list(f, cols[1], app, PresetKind::Fx);
     let mut h = app.hit.get();
-    h.presets_rect = area;
-    h.presets_off = state.offset();
+    h.presets_rect = cols[0];
+    h.presets_off = eq_off;
+    h.fx_presets_rect = cols[1];
+    h.fx_presets_off = fx_off;
     app.hit.set(h);
 }
 
@@ -466,16 +489,21 @@ fn draw_outputs_tab(f: &mut Frame, area: Rect, app: &App) {
                 Some(c) => format!("{} (off)", c.name),
                 None => "–".into(),
             };
-            let bound = match (app.device_off.contains(&o.uid), app.device_profiles.get(&o.uid)) {
-                (true, _) => "eqx off".to_string(),
-                (false, Some(p)) => format!("⇄ {p}"),
-                (false, None) => String::new(),
+            let bound = if app.device_off.contains(&o.uid) {
+                "eqx off".to_string()
+            } else {
+                match (app.device_profiles.get(&o.uid), app.device_fx_profiles.get(&o.uid)) {
+                    (Some(eq), Some(fx)) => format!("⇄ {eq} / {fx}"),
+                    (Some(eq), None) => format!("⇄ {eq}"),
+                    (None, Some(fx)) => format!("⇄ FX: {fx}"),
+                    (None, None) => String::new(),
+                }
             };
             let style = if sel { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
             Row::new([Cell::from(if o.is_default { "●" } else { " " }), Cell::from(o.name.clone()), Cell::from(corr), Cell::from(bound)]).style(style)
         })
         .collect();
-    let widths = if app.device_profiles.is_empty() && app.device_off.is_empty() {
+    let widths = if app.device_profiles.is_empty() && app.device_fx_profiles.is_empty() && app.device_off.is_empty() {
         vec![Constraint::Length(2), Constraint::Fill(3), Constraint::Fill(2)]
     } else {
         vec![Constraint::Length(2), Constraint::Fill(3), Constraint::Fill(2), Constraint::Fill(2)]
@@ -708,7 +736,10 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 r,
             );
         }
-        Modal::SavePreset(buf) => prompt_box(f, area, app, " Save preset ", format!(" Name: {buf}_"), &ok_cancel),
+        Modal::SavePreset { buf, kind } => {
+            let title = if *kind == PresetKind::Fx { " Save effect preset " } else { " Save EQ preset " };
+            prompt_box(f, area, app, title, format!(" Name: {buf}_"), &ok_cancel);
+        }
         Modal::Import(buf) => prompt_box(f, area, app, format!(" Import ParametricEQ.txt → {} ", current_output_name(app)).as_str(), format!(" Path: {buf}_"), &ok_cancel),
         Modal::Edit(e) => {
             let hint = if app.tab == Tab::Eq && matches!(e.kind, EditKind::Freq | EditKind::Gain | EditKind::Q) {
