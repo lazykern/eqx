@@ -9,11 +9,14 @@ struct SoundPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 18) {
+            PageTopBar {
                 ModeStrip(items: SoundMode.allCases.map { ($0.rawValue, $0.rawValue) }, selection: $modeRaw)
-                Spacer()
+            } trailing: {
                 HoldToBypassButton(store: store)
                 CompareControls(store: store)
+                PresetMenu(store: store)
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 Menu {
                     if mode != .simple {
                         Picker("Graph Range", selection: $dbRange) {
@@ -32,9 +35,6 @@ struct SoundPage: View {
                 .fixedSize()
                 .help("More: graph range, reset to flat (keeps your headphone correction)")
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
             switch mode {
             case .simple: SimpleSound(store: store)
             case .graphic: GraphicSound(store: store, dbRange: dbRange)

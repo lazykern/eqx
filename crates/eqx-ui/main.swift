@@ -95,6 +95,10 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         openWindow()
         NotificationCenter.default.post(name: .eqxSavePreset, object: nil)
     }
+    @objc private func showPalette(_ sender: Any?) {
+        openWindow()
+        NotificationCenter.default.post(name: .eqxCommandPalette, object: nil)
+    }
     @objc private func toggleEnabled(_ sender: Any?) { store.setEnabled(store.settings.bypass) }
     @objc private func quitAll(_ sender: Any?) { store.confirmQuitAll() }
 
@@ -152,6 +156,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         toggle.keyEquivalentModifierMask = [.command, .option, .control]
         toggle.target = self
         ctlMenu.addItem(toggle)
+        let palette = NSMenuItem(title: "Command Palette…", action: #selector(showPalette(_:)), keyEquivalent: "k")
+        palette.target = self
+        ctlMenu.addItem(palette)
         ctlItem.submenu = ctlMenu
         main.addItem(ctlItem)
 

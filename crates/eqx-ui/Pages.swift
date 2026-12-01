@@ -7,46 +7,56 @@ struct EffectsPage: View {
     @Bindable var store: EqxStore
 
     var body: some View {
-        Form {
-            if store.settings.effects.isEmpty {
-                Section {
-                    Text("No effects yet. Add one with Add Effect; effects run after the EQ, in the order shown here.")
+        let chain = store.settings.effects
+        VStack(spacing: 0) {
+            PageTopBar {
+                PixelLabel(text: chain.isEmpty ? "No effects" : "\(chain.count) in chain · after the EQ")
+            } trailing: {
+                PresetMenu(store: store).menuStyle(.borderlessButton).fixedSize()
+                AddEffectMenu(store: store).menuStyle(.borderlessButton).fixedSize()
+            }
+            PageScroll {
+                if chain.isEmpty {
+                    Text("Effects shape the sound after the EQ, in the order shown here. Add one with Add Effect.")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-            }
-            ForEach(Array(store.settings.effects.enumerated()), id: \.element.id) { idx, eff in
-                Section {
-                    if eff.isEnabled {
-                        ForEach(eff.params) { p in
-                            ParamRow(store: store, effectIndex: idx, param: p)
+                ForEach(Array(chain.enumerated()), id: \.element.id) { idx, eff in
+                    PanelStack {
+                        HStack(spacing: 10) {
+                            Image(systemName: eff.kind.symbol)
+                                .frame(width: 18)
+                                .foregroundStyle(eff.isEnabled ? Palette.accent : .secondary)
+                            Text(eff.title).font(.system(size: 13, weight: .semibold))
+                            PixelLabel(text: "\(idx + 1)")
+                            Spacer()
+                            Menu {
+                                Button("Move Up") { store.moveEffect(from: idx, by: -1) }.disabled(idx == 0)
+                                Button("Move Down") { store.moveEffect(from: idx, by: 1) }.disabled(idx == chain.count - 1)
+                                Divider()
+                                Button("Remove", role: .destructive) { store.removeEffect(at: idx) }
+                            } label: { Image(systemName: "ellipsis") }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .accessibilityLabel("Options for \(eff.title)")
+                            Toggle(eff.title, isOn: Binding(get: { eff.isEnabled }, set: { store.setEffectEnabled(at: idx, on: $0) }))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .labelsHidden()
                         }
-                    }
-                } header: {
-                    HStack {
-                        Toggle(isOn: Binding(get: { eff.isEnabled }, set: { v in store.mutate { s in if idx < s.effects.count { s.effects[idx].isEnabled = v } } })) {
-                            Label(eff.title, systemImage: eff.kind.symbol)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                        }
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                        .panelRow()
                         .help(eff.kind.blurb)
-                        Spacer()
-                        Menu {
-                            Button("Move Up") { store.moveEffect(from: idx, by: -1) }.disabled(idx == 0)
-                            Button("Move Down") { store.moveEffect(from: idx, by: 1) }.disabled(idx == store.settings.effects.count - 1)
-                            Divider()
-                            Button("Remove", role: .destructive) { store.removeEffect(at: idx) }
-                        } label: { Image(systemName: "ellipsis.circle") }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .accessibilityLabel("Options for \(eff.title)")
+                        if eff.isEnabled {
+                            ForEach(eff.params) { p in
+                                HairlineDivider()
+                                ParamRow(store: store, effectIndex: idx, param: p).panelRow()
+                            }
+                        }
                     }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
     }
 }
 
@@ -71,15 +81,14 @@ struct ParamRow: View {
     var param: EffectParam
 
     var body: some View {
-        LabeledContent(param.label) {
-            HStack {
-                Slider(value: Binding(get: { param.value }, set: { v in
-                    store.mutate({ s in if effectIndex < s.effects.count { param.apply(&s.effects[effectIndex], v) } }, recordUndo: false)
-                }), in: param.range, onEditingChanged: { if $0 { store.beginUndoGroup() } })
-                .frame(minWidth: 160, maxWidth: 280)
-                Text(param.display(param.value)).monospacedDigit().foregroundStyle(.secondary).frame(width: 76, alignment: .trailing)
-            }
+        HStack(spacing: 12) {
+            Text(param.label).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+            Slider(value: Binding(get: { param.value }, set: { v in
+                store.mutate({ s in if effectIndex < s.effects.count { param.apply(&s.effects[effectIndex], v) } }, recordUndo: false)
+            }), in: param.range, onEditingChanged: { if $0 { store.beginUndoGroup() } })
+            Text(param.display(param.value)).font(.pixel(11)).foregroundStyle(Palette.ink).frame(width: 80, alignment: .trailing)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -92,116 +101,133 @@ struct HeadphonesPage: View {
     @State private var dropTargeted = false
 
     var body: some View {
-        Form {
-            Section {
-                if let c = store.settings.correction {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(c.name).font(.title3.weight(.semibold))
-                            Text("\(c.bands.count) filters · applied before your sound settings")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Toggle("On", isOn: Binding(get: { c.enabled }, set: { store.setCorrectionEnabled($0) }))
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                            .accessibilityLabel("Correction on")
-                    }
-                    MiniCurve(bands: c.bands)
-                        .frame(height: 70)
-                        .opacity(c.enabled ? 1 : 0.4)
-                    HStack {
-                        Button("Remove Correction", role: .destructive) { store.setCorrection(nil) }
-                        Spacer()
-                        Button("Import File…") { importing = true }
-                    }
-                } else {
-                    if let s = store.suggestion {
-                        SuggestionBanner(store: store, suggestion: s)
-                    }
-                    Text("Off for this output. Search for your model below, or import a ParametricEQ.txt file.")
-                        .foregroundStyle(.secondary)
-                    HStack {
-                        Spacer()
-                        Button("Import File…") { importing = true }
-                    }
-                }
-            } header: {
-                HStack {
-                    Text("Headphone Correction · \(store.currentOutputName)")
-                    InfoButton(text: "Every headphone model has its own tuning: some are bassy, some are sharp. A correction uses a lab measurement of your model to even that out, so your headphones sound closer to a neutral reference and sound presets behave the same on any pair.\n\nIt's optional. Results depend on fit (especially for in-ears) and unit-to-unit variation. Hold “Hold to hear original” on the Sound page to compare. Corrections are saved per output and are never changed by loading a preset.")
-                }
+        VStack(spacing: 0) {
+            PageTopBar {
+                PixelLabel(text: "Output · \(store.currentOutputName)")
+            } trailing: {
+                Button { importing = true } label: { Label("Import File…", systemImage: "square.and.arrow.down") }
+                    .buttonStyle(.borderless)
+                    .help("Import an EqualizerAPO / AutoEq ParametricEQ.txt file")
             }
+            PageScroll {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Headphone correction") {
+                        InfoButton(text: "Every headphone model has its own tuning: some are bassy, some are sharp. A correction uses a lab measurement of your model to even that out, so your headphones sound closer to a neutral reference and sound presets behave the same on any pair.\n\nIt's optional. Results depend on fit (especially for in-ears) and unit-to-unit variation. Hold “Hold to hear original” on the Sound page to compare. Corrections are saved per output and are never changed by loading a preset.")
+                    }
+                    if let c = store.settings.correction {
+                        PanelStack {
+                            HStack(alignment: .top, spacing: 16) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(c.name).font(.system(size: 15, weight: .semibold))
+                                    PixelLabel(text: "\(c.bands.count) filters · before your sound")
+                                }
+                                Spacer()
+                                Toggle("On", isOn: Binding(get: { c.enabled }, set: { store.setCorrectionEnabled($0) }))
+                                    .toggleStyle(.switch)
+                                    .labelsHidden()
+                                    .accessibilityLabel("Correction on")
+                            }
+                            .panelRow()
+                            MiniCurve(bands: c.bands)
+                                .frame(height: 70)
+                                .opacity(c.enabled ? 1 : 0.4)
+                                .padding(.horizontal, 14)
+                            HairlineDivider().padding(.top, 10)
+                            HStack {
+                                Button("Remove Correction", role: .destructive) { store.setCorrection(nil) }
+                                    .buttonStyle(.borderless)
+                                Spacer()
+                            }
+                            .panelRow()
+                        }
+                    } else {
+                        if let s = store.suggestion {
+                            SuggestionBanner(store: store, suggestion: s)
+                        }
+                        Text("Off for this output. Search for your model below, or import a ParametricEQ.txt file.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
-            if !store.savedCorrections.isEmpty {
-                Section {
-                    ForEach(store.savedCorrections, id: \.name) { saved in
-                        HStack {
-                            Text(saved.name)
-                            Spacer()
-                            if store.settings.correction?.name == saved.name {
-                                Label("In use", systemImage: "checkmark").foregroundStyle(.secondary)
-                            } else {
-                                Button("Use") { store.useSavedCorrection(saved.name) }
+                if !store.savedCorrections.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        SectionHeader(title: "Your headphones") {
+                            InfoButton(text: "macOS can't tell which wired headphones are plugged in, so when you swap pairs on the same jack or adapter, pick them here or from the menu bar.")
+                        }
+                        PanelStack {
+                            ForEach(Array(store.savedCorrections.enumerated()), id: \.element.name) { i, saved in
+                                if i > 0 { HairlineDivider() }
+                                HStack {
+                                    Text(saved.name)
+                                    Spacer()
+                                    if store.settings.correction?.name == saved.name {
+                                        PixelLabel(text: "In use", color: Palette.accent)
+                                    } else {
+                                        Button("Use") { store.useSavedCorrection(saved.name) }.buttonStyle(.borderless)
+                                    }
+                                }
+                                .panelRow()
+                                .contextMenu {
+                                    Button("Remove from List", role: .destructive) { store.forgetCorrection(saved.name) }
+                                }
                             }
                         }
-                        .contextMenu {
-                            Button("Remove from List", role: .destructive) { store.forgetCorrection(saved.name) }
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("Your Headphones")
-                        InfoButton(text: "macOS can't tell which wired headphones are plugged in, so when you swap pairs on the same jack or adapter, pick them here or from the menu bar.")
                     }
                 }
-            }
 
-            Section("Find a Correction") {
-                HStack {
-                    TextField("Search", text: $query, prompt: Text("Model, e.g. HD 650 or AirPods Pro 2"))
-                        .textFieldStyle(.roundedBorder)
-                        .labelsHidden()
-                        .onSubmit { store.searchAutoEq(query) }
-                    Button("Search") { store.searchAutoEq(query) }
-                        .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if store.autoEqSearching { ProgressView().controlSize(.small) }
-                }
-                ForEach(store.autoEqHits.prefix(30)) { hit in
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader("Find a correction")
                     HStack {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(hit.name)
-                            Text("Measured by \(hit.source)").font(.caption).foregroundStyle(.secondary)
+                        TextField("Search", text: $query, prompt: Text("Model, e.g. HD 650 or AirPods Pro 2"))
+                            .textFieldStyle(.roundedBorder)
+                            .labelsHidden()
+                            .onSubmit { store.searchAutoEq(query) }
+                        Button("Search") { store.searchAutoEq(query) }
+                            .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
+                        if store.autoEqSearching { ProgressView().controlSize(.small) }
+                    }
+                    if !store.autoEqHits.isEmpty {
+                        PanelStack {
+                            ForEach(Array(store.autoEqHits.prefix(30).enumerated()), id: \.element.id) { i, hit in
+                                if i > 0 { HairlineDivider() }
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(hit.name)
+                                        Text("Measured by \(hit.source)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if store.autoEqApplying == hit.path {
+                                        ProgressView().controlSize(.small)
+                                    } else if store.settings.correction?.name == hit.name {
+                                        PixelLabel(text: "In use", color: Palette.accent)
+                                    } else {
+                                        Button("Use") { store.applyAutoEq(hit) }
+                                            .buttonStyle(.borderless)
+                                            .disabled(store.autoEqApplying != nil)
+                                    }
+                                }
+                                .panelRow()
+                            }
                         }
-                        Spacer()
-                        if store.autoEqApplying == hit.path {
-                            ProgressView().controlSize(.small)
-                        } else if store.settings.correction?.name == hit.name {
-                            Label("In use", systemImage: "checkmark").foregroundStyle(.secondary)
-                        } else {
-                            Button("Use") { store.applyAutoEq(hit) }
-                                .disabled(store.autoEqApplying != nil)
-                        }
+                    } else if !store.autoEqSearching && !query.isEmpty {
+                        Text("Press Return to search the AutoEq database (about 5,000 headphones).").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if !store.autoEqSearching && store.autoEqHits.isEmpty && !query.isEmpty {
-                    Text("Press Return to search the AutoEq database (about 5,000 headphones).").font(.caption).foregroundStyle(.secondary)
-                }
-            }
 
-            Section {
-                ForEach(store.outputs) { out in
-                    OutputRow(store: store, output: out)
-                }
-            } header: {
-                HStack {
-                    Text("Outputs")
-                    InfoButton(text: "Click an output to play through it. The menu next to each one picks a sound preset to load whenever that output becomes active.")
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Outputs") {
+                        InfoButton(text: "Click an output to play through it. The menu next to each one picks a sound preset to load whenever that output becomes active.")
+                    }
+                    PanelStack {
+                        ForEach(Array(store.outputs.enumerated()), id: \.element.id) { i, out in
+                            if i > 0 { HairlineDivider() }
+                            OutputRow(store: store, output: out).panelRow()
+                        }
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
             if case .success(let url) = result {
                 let ok = url.startAccessingSecurityScopedResource()
@@ -216,9 +242,9 @@ struct HeadphonesPage: View {
         } isTargeted: { dropTargeted = $0 }
         .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 10)
+                RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(Palette.accent, style: StrokeStyle(lineWidth: 2, dash: [6]))
-                    .overlay(Text("Drop a ParametricEQ.txt file").font(.headline).padding(8).background(.regularMaterial, in: Capsule()))
+                    .overlay(Text("Drop a ParametricEQ.txt file").font(.headline).padding(8).background(Palette.panel, in: RoundedRectangle(cornerRadius: 4)))
                     .padding(8)
                     .allowsHitTesting(false)
             }
@@ -271,23 +297,25 @@ struct AppsPage: View {
     @Bindable var store: EqxStore
 
     var body: some View {
-        Form {
-            Section {
+        VStack(spacing: 0) {
+            PageTopBar {
+                PixelLabel(text: "Playing now")
+            } trailing: {
+                InfoButton(text: "Volume is relative to the system volume. Up to 8 apps can be adjusted; above 100% is boosted and protected by the limiter.")
+            }
+            PageScroll {
                 if store.apps.isEmpty {
-                    Text("Apps appear here while they play sound.").foregroundStyle(.secondary)
-                }
-                ForEach(store.apps) { app in
-                    AppVolumeRow(store: store, app: app, compact: false)
-                }
-            } header: {
-                HStack {
-                    Text("Playing Now")
-                    InfoButton(text: "Volume is relative to the system volume. Up to 8 apps can be adjusted; above 100% is boosted and protected by the limiter.")
+                    Text("Apps appear here while they play sound.").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    PanelStack {
+                        ForEach(Array(store.apps.enumerated()), id: \.element.id) { i, app in
+                            if i > 0 { HairlineDivider() }
+                            AppVolumeRow(store: store, app: app, compact: false).panelRow()
+                        }
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
     }
 }
 
@@ -322,7 +350,7 @@ struct AppVolumeRow: View {
             }), in: 0...2)
             .accessibilityLabel("\(app.display_name) volume")
             Text("\(Int((app.gain * 100).rounded()))%")
-                .monospacedDigit()
+                .font(.pixel(11))
                 .foregroundStyle(app.gain > 1 ? Palette.warning : .secondary)
                 .frame(width: 44, alignment: .trailing)
         }
@@ -340,39 +368,55 @@ struct SettingsPage: View {
 
     var body: some View {
         let prefs = UiPrefs.shared
-        Form {
-            Section {
-                HStack(alignment: .top, spacing: 16) {
-                    AccentSwatch(label: "macOS accent", color: Color(nsColor: .controlAccentColor), selected: !prefs.isCustom) {
-                        prefs.setAccent("system")
-                    }
-                    AccentSwatch(label: "Custom", color: custom, selected: prefs.isCustom) {
-                        prefs.setAccent(custom.hexString)
-                        ColorPanelBridge.shared.open(initial: custom) { c in
-                            custom = c
-                            prefs.setAccent(c.hexString)
-                        }
-                    }
-                    .help("Pick a custom colour")
-                    Spacer()
-                }
-            } header: {
-                HStack {
-                    Text("Accent")
-                    InfoButton(text: "Used only for what is live: the EQ curve, switches, the selected band and meter peaks. Follows your macOS accent unless you pick a custom colour. The terminal UI shares it (:accent).")
-                }
+        VStack(spacing: 0) {
+            PageTopBar {
+                PixelLabel(text: "Settings")
+            } trailing: {
+                EmptyView()
             }
-            Section("General") {
-                SwitchRow(isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) })) {
-                    Text("Start at Login")
+            PageScroll {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Accent") {
+                        InfoButton(text: "Used only for what is live: the EQ curve, switches, the selected band and meter peaks. Follows your macOS accent unless you pick a custom colour. The terminal UI shares it (:accent).")
+                    }
+                    HStack(alignment: .top, spacing: 16) {
+                        AccentSwatch(label: "macOS accent", color: Color(nsColor: .controlAccentColor), selected: !prefs.isCustom) {
+                            prefs.setAccent("system")
+                        }
+                        AccentSwatch(label: "Custom", color: custom, selected: prefs.isCustom) {
+                            prefs.setAccent(custom.hexString)
+                            ColorPanelBridge.shared.open(initial: custom) { c in
+                                custom = c
+                                prefs.setAccent(c.hexString)
+                            }
+                        }
+                        .help("Pick a custom colour")
+                    }
                 }
-                Button("Show Setup Assistant…") {
-                    NotificationCenter.default.post(name: .eqxShowOnboarding, object: nil)
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader("General")
+                    PanelStack {
+                        SwitchRow(isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) })) {
+                            Text("Start at Login")
+                        }
+                        .panelRow()
+                        HairlineDivider()
+                        HStack {
+                            Text("Command palette")
+                            Spacer()
+                            PixelLabel(text: "⌘K")
+                        }
+                        .panelRow()
+                        HairlineDivider()
+                        Button("Show Setup Assistant…") {
+                            NotificationCenter.default.post(name: .eqxShowOnboarding, object: nil)
+                        }
+                        .buttonStyle(.borderless)
+                        .panelRow()
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .onAppear { store.refreshLogin() }
     }
 }

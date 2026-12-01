@@ -114,7 +114,7 @@ struct MessageBanner: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
             .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-            .padding(.top, 60)
+            .padding(.top, 16)
             .transition(.move(edge: .top).combined(with: .opacity))
             .task(id: store.message) {
                 try? await Task.sleep(for: .seconds(6))
