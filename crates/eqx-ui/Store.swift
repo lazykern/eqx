@@ -125,6 +125,42 @@ final class EqxStore {
     private let appQueue = DispatchQueue(label: "eqx.apps", qos: .userInitiated)
 
     var activePreset: String { eqPreset ?? (activePresetName.isEmpty ? "Custom" : activePresetName) }
+    var eqPresetLabel: String { connected ? (eqPreset ?? "Custom") : "None" }
+    var fxPresetLabel: String { connected ? (fxPreset ?? "Custom") : "None" }
+    var currentEqTypeLabel: String { eqType.label }
+
+    func currentPresetName(for kind: PresetKind) -> String? {
+        kind == .fx ? fxPreset : eqPreset
+    }
+
+    func presetLabel(for kind: PresetKind) -> String {
+        kind == .fx ? fxPresetLabel : eqPresetLabel
+    }
+
+    func presetsList(for kind: PresetKind) -> [String] {
+        kind == .fx ? fxPresets : eqPresets
+    }
+
+    func userPresetsList(for kind: PresetKind) -> [String] {
+        kind == .fx ? userFxPresets : userEqPresets
+    }
+
+    func builtinPresetsList(for kind: PresetKind) -> [String] {
+        let builtins = kind == .fx ? BuiltinPresets.fxBuiltins : BuiltinPresets.eqBuiltins
+        let available = Set(presetsList(for: kind))
+        return builtins.filter { available.contains($0) }
+    }
+
+    func isUserPreset(_ name: String, kind: PresetKind) -> Bool {
+        let builtins = kind == .fx ? BuiltinPresets.fxBuiltins : BuiltinPresets.eqBuiltins
+        return !builtins.contains(name)
+    }
+
+    var pinRevision = 0
+    func togglePin(_ name: String, kind: PresetKind) {
+        PinnedPresets.toggle(name, kind: kind)
+        pinRevision &+= 1
+    }
 
     var currentOutput: OutputItem? { outputs.first(where: { $0.is_default }) }
 
@@ -134,6 +170,7 @@ final class EqxStore {
     }
 
     var currentOutputUid: String { status?.output_uid.isEmpty == false ? status!.output_uid : (currentOutput?.uid ?? "") }
+    var sampleRate: Double { status?.sample_rate ?? 48_000 }
 
     /// True while a window or the menu is visible: meters, spectrum and the apps/outputs lists update.
     var isLive: Bool { meters != nil }
@@ -726,6 +763,24 @@ final class EqxStore {
         mutate { $0.graphic_compensation = on }
     }
 
+    func addBand(_ band: BandParams) {
+        guard settings.bands.count < 64 else { return }
+        mutate { s in s.bands.append(band) }
+        selectedBandIndex = settings.bands.count - 1
+    }
+
+    func removeBand(at idx: Int) {
+        mutate { s in
+            guard idx < s.bands.count else { return }
+            s.bands.remove(at: idx)
+            if let solo = s.solo_band {
+                s.solo_band = solo == idx ? nil : (solo > idx ? solo - 1 : solo)
+            }
+        }
+        let n = settings.bands.count
+        selectedBandIndex = n == 0 ? nil : min(idx, n - 1)
+    }
+
     private func sendEqChange(_ payload: [String: Any], to t: EqType) {
         enqueue(payload) { [weak self] r in
             guard let self else { return }
@@ -819,6 +874,131 @@ final class EqxStore {
     var userEqPresets: [String] { eqPresets.filter { !BuiltinPresets.eqBuiltins.contains($0) } }
     var userFxPresets: [String] { fxPresets.filter { !BuiltinPresets.fxBuiltins.contains($0) } }
     var userPresets: [String] { userEqPresets }
+
+    func stepPreset(delta: Int, kind: PresetKind) {
+        let list = presetsList(for: kind)
+        guard !list.isEmpty else { return }
+        let cur = currentPresetName(for: kind)
+        let i = cur.flatMap { list.firstIndex(of: $0) } ?? (delta >= 0 ? -1 : 0)
+        let n = list.count
+        let next = list[((i + delta) % n + n) % n]
+        loadPreset(next, kind: kind)
+    }
+
+    func uniquePresetName(base: String, kind: PresetKind) -> String {
+        let list = Set(presetsList(for: kind))
+        var i = 2
+        while list.contains("\(base) \(i)") { i += 1 }
+        return "\(base) \(i)"
+    }
+
+    func presetNote(_ name: String, kind: PresetKind) -> String {
+        if let desc = BuiltinPresets.typeNote(name, kind: kind) { return desc }
+        if isUserPreset(name, kind: kind), let fileNote = Self.readPresetFileNote(name: name, kind: kind) {
+            return fileNote
+        }
+        return kind == .fx ? "Effects" : "EQ"
+    }
+
+    private nonisolated static func readPresetFileNote(name: String, kind: PresetKind) -> String? {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let sub = kind == .fx ? "fx" : "eq"
+        let url = URL(fileURLWithPath: home).appendingPathComponent(".config/eqx/presets/\(sub)/\(name).json")
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if kind == .fx {
+            let n = (obj["effects"] as? [Any])?.count ?? 0
+            return "\(n) effect\(n == 1 ? "" : "s")"
+        }
+        if let raw = obj["eq_type"] as? String, let t = EqType(rawValue: raw) {
+            return t.label
+        }
+        return nil
+    }
+
+    func exportParametricText() -> (text: String, count: Int) {
+        let codeMap: [FilterType: String] = [
+            .Peak: "PK", .LowShelf: "LSC", .HighShelf: "HSC",
+            .LowPass: "LPQ", .HighPass: "HPQ", .Notch: "NO",
+            .BandPass: "BP", .AllPass: "AP", .TiltShelf: "PK"
+        ]
+        var lines = [String(format: "Preamp: %.1f dB", settings.preamp_db)]
+        let activeBands: [BandParams]
+        if eqType.graphicCount != nil && settings.graphic_compensation && graphicCompensated && graphicGains.count == settings.bands.count {
+            activeBands = zip(settings.bands, graphicGains).map { b, g in
+                var copy = b
+                copy.gain_db = g
+                return copy
+            }
+        } else {
+            activeBands = settings.bands.filter(\.enabled)
+        }
+        for (i, b) in activeBands.enumerated() {
+            let code = codeMap[b.kind] ?? "PK"
+            let hz = Int(b.freq.rounded())
+            if b.kind == .LowPass || b.kind == .HighPass || b.kind == .Notch || b.kind == .BandPass || b.kind == .AllPass {
+                lines.append(String(format: "Filter %d: ON %@ Fc %d Hz Q %.2f", i + 1, code, hz, b.q))
+            } else {
+                lines.append(String(format: "Filter %d: ON %@ Fc %d Hz Gain %.1f dB Q %.2f", i + 1, code, hz, b.gain_db, b.q))
+            }
+        }
+        return (lines.joined(separator: "\n") + "\n", activeBands.count)
+    }
+
+    @discardableResult
+    func copyParametricToClipboard() -> Int {
+        let out = exportParametricText()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(out.text, forType: .string)
+        return out.count
+    }
+
+    struct ApoImportPreview: Equatable {
+        var name: String
+        var fileName: String
+        var text: String
+        var preampDb: Double
+        var filterCount: Int
+        var warnings: [String]
+    }
+
+    func parseParametricPreview(url: URL) -> ApoImportPreview? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let fileName = url.lastPathComponent
+        var base = url.deletingPathExtension().lastPathComponent
+        if base.lowercased().hasSuffix(" parametriceq") {
+            base = String(base.dropLast(" parametriceq".count))
+        }
+        let supported: Set<String> = ["PK", "PEQ", "LSC", "HSC", "LS", "HS", "LP", "LPQ", "HP", "HPQ", "NO", "NOTCH", "BP", "AP"]
+        var preamp = 0.0
+        var count = 0
+        var skipped: [String] = []
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            if line.lowercased().hasPrefix("preamp:") {
+                let parts = line.dropFirst("preamp:".count).trimmingCharacters(in: .whitespaces).split(separator: " ")
+                if let first = parts.first, let v = Double(first) { preamp = v }
+                continue
+            }
+            if line.lowercased().hasPrefix("filter"), let colon = line.firstIndex(of: ":") {
+                let tokens = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    .components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+                guard tokens.count >= 2, tokens[0].uppercased() == "ON" else { continue }
+                let code = tokens[1].uppercased()
+                if supported.contains(code) { count += 1 }
+                else if !skipped.contains(code) { skipped.append(code) }
+            }
+        }
+        var warnings: [String] = []
+        if !skipped.isEmpty {
+            warnings.append("Unsupported filter type ignored: \(skipped.joined(separator: ", "))")
+        }
+        if count == 0 {
+            warnings.append("No supported filters found, so the preset would be flat.")
+        }
+        return ApoImportPreview(name: base.isEmpty ? "Imported preset" : base, fileName: fileName, text: text, preampDb: preamp, filterCount: count, warnings: warnings)
+    }
 
     // MARK: Outputs and corrections
 
@@ -1207,6 +1387,22 @@ enum BuiltinPresets {
         case "Night - quiet loud parts": return "Even volume for late night"
         case "Headphones - crossfeed": return "Less fatiguing on headphones"
         case "Spatial - widen": return "Wider stereo"
+        default: return nil
+        }
+    }
+
+    static func typeNote(_ name: String, kind: PresetKind) -> String? {
+        if kind == .fx {
+            switch name {
+            case "Laptop speakers": return "2 effects"
+            case "Headphones - crossfeed", "Podcast - speech", "Night - quiet loud parts", "Bass enhancer", "Spatial - widen": return "1 effect"
+            default: return nil
+            }
+        }
+        switch name {
+        case "Basic - bass mids treble": return "Simple"
+        case "Flat", "Bass boost", "Treble boost", "Vocal", "Loudness", "V-shape", "Warm", "Electronic", "Acoustic": return "Graphic 10"
+        case "Laptop speakers", "Podcast - speech": return "Parametric"
         default: return nil
         }
     }

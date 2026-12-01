@@ -180,6 +180,47 @@ impl EqPreamps {
     }
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct EqPresetSlots {
+    pub simple: Option<String>,
+    pub graphic10: Option<String>,
+    pub graphic15: Option<String>,
+    pub graphic31: Option<String>,
+    pub parametric: Option<String>,
+}
+
+impl EqPresetSlots {
+    pub fn get(&self, t: EqType) -> Option<&str> {
+        match t {
+            EqType::Simple => self.simple.as_deref(),
+            EqType::Graphic10 => self.graphic10.as_deref(),
+            EqType::Graphic15 => self.graphic15.as_deref(),
+            EqType::Graphic31 => self.graphic31.as_deref(),
+            EqType::Parametric => self.parametric.as_deref(),
+        }
+    }
+
+    pub fn get_mut(&mut self, t: EqType) -> &mut Option<String> {
+        match t {
+            EqType::Simple => &mut self.simple,
+            EqType::Graphic10 => &mut self.graphic10,
+            EqType::Graphic15 => &mut self.graphic15,
+            EqType::Graphic31 => &mut self.graphic31,
+            EqType::Parametric => &mut self.parametric,
+        }
+    }
+
+    pub fn clear_named(&mut self, name: &str) {
+        for t in EqType::ALL {
+            let slot = self.get_mut(t);
+            if slot.as_deref() == Some(name) {
+                *slot = None;
+            }
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct EqModel {
     #[serde(rename = "eq_type", default)]

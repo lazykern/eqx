@@ -351,6 +351,14 @@ pub fn save_eq(m: &crate::eqmodel::EqModel) {
     persist(&config_dir().join("eq_slots.json"), m);
 }
 
+pub fn load_eq_preset_slots() -> crate::eqmodel::EqPresetSlots {
+    load_json(&config_dir().join("eq_preset_slots.json")).unwrap_or_default()
+}
+
+pub fn save_eq_preset_slots(s: &crate::eqmodel::EqPresetSlots) {
+    persist(&config_dir().join("eq_preset_slots.json"), s);
+}
+
 pub fn save_current_preset(name: &str) {
     if let Err(e) = write_atomic(&config_dir().join("current_preset"), name.as_bytes()) {
         eprintln!("cannot save current_preset: {e}");

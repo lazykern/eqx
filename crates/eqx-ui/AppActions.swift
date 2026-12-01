@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Presets shown directly in the menu bar menu. Stored as one newline-joined string so `@AppStorage` can bind to it.
+/// Presets shown directly in the menu bar menu. Stored per kind (EQ vs Effects).
 enum PinnedPresets {
     static let key = "pinnedPresets"
+    static let fxKey = "pinnedFxPresets"
     static let defaults: [String] = []
 
     static func decode(_ raw: String?) -> [String] {
@@ -13,12 +14,21 @@ enum PinnedPresets {
 
     static func encode(_ names: [String]) -> String { names.joined(separator: "\n") }
 
-    static var current: [String] { decode(UserDefaults.standard.string(forKey: key)) }
+    static var current: [String] { pinned(kind: .eq) }
 
-    static func toggle(_ name: String) {
-        var names = current
+    static func pinned(kind: PresetKind) -> [String] {
+        decode(UserDefaults.standard.string(forKey: kind == .fx ? fxKey : key))
+    }
+
+    static func isPinned(_ name: String, kind: PresetKind = .eq) -> Bool {
+        pinned(kind: kind).contains(name)
+    }
+
+    static func toggle(_ name: String, kind: PresetKind = .eq) {
+        let k = kind == .fx ? fxKey : key
+        var names = pinned(kind: kind)
         if let i = names.firstIndex(of: name) { names.remove(at: i) } else { names.append(name) }
-        UserDefaults.standard.set(encode(names), forKey: key)
+        UserDefaults.standard.set(encode(names), forKey: k)
     }
 }
 
