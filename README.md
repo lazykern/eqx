@@ -1,17 +1,22 @@
 # eqx
 
-System-wide equalizer and audio effects for macOS. No kernel extension, no virtual audio driver, no admin rights.
+A free, open-source system-wide equalizer for macOS that doesn't install an audio driver. Headphone correction from AutoEq, kept separate from your sound presets.
 
 > [!WARNING]
 > eqx is unstable. It is a personal project under active development: expect bugs, audio dropouts, and breaking changes to the config files and the socket protocol between versions. There are no prebuilt releases yet; you build it from source.
 
 <p align="center">
-  <img src="docs/images/menu.png" width="300" alt="Menu bar menu">
+  <img src="docs/images/eqx.gif" width="640" alt="eqx editor window with live spectrum">
+  &nbsp;
+  <img src="docs/images/menu.png" width="200" alt="eqx menu bar menu">
 </p>
 
-![Sound page](docs/images/sound.png)
+## Why eqx
 
-![Live spectrum and EQ curve](docs/images/spectrum.gif)
+- **No driver.** Most system-wide EQs on macOS add a virtual audio device. eqx uses the process taps built into macOS 14.2, so your real output stays selected and nothing is installed into the audio system.
+- **Correction and taste are separate.** Headphone correction follows the output; presets change only your sound and never overwrite the correction.
+- **Fair comparisons.** A/B compare matches loudness, so the louder setting doesn't win just for being louder. Hold to hear the original at any time.
+- **Scriptable.** A CLI, a terminal UI and a JSON socket API alongside the menu bar app.
 
 ## What it does
 
