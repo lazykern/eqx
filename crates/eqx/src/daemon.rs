@@ -243,6 +243,7 @@ struct DaemonState {
     active_layout: Layout,
     status: Status,
     last_ui_activity: Instant,
+    current_dirty: bool,
 }
 
 fn resolve_output_name(uid: &str) -> String {
@@ -260,12 +261,19 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
             return Response::err(err);
         }
     }
-    presets::save_current(&s);
+    state.current_dirty = true;
     state.settings = s.clone();
     state.active_preset = preset_name.unwrap_or_else(|| "Custom".into());
-    let _ = std::fs::write(config_dir().join("current_preset"), &state.active_preset);
     state.status.active_preset = state.active_preset.clone();
     Response { ok: true, settings: Some(s), ..Default::default() }
+}
+
+fn flush_current(state: &mut DaemonState) {
+    if state.current_dirty {
+        state.current_dirty = false;
+        presets::save_current(&state.settings);
+        presets::save_current_preset(&state.active_preset);
+    }
 }
 
 fn current_output_uid(state: &DaemonState) -> Option<String> {
@@ -368,6 +376,7 @@ fn run_loop() -> i32 {
         active_layout: layout.clone(),
         status: Status::default(),
         last_ui_activity: Instant::now() - Duration::from_secs(10),
+        current_dirty: false,
     };
 
     let mut watchdog = Watchdog::new(Instant::now());
@@ -382,6 +391,7 @@ fn run_loop() -> i32 {
     let mut analyzer: Option<Analyzer> = None;
     let mut spec_buf: Vec<f32> = Vec::new();
     let mut subscribers: Vec<SyncSender<String>> = Vec::new();
+    let mut last_current_save = Instant::now() - Duration::from_secs(1);
 
     loop {
         if let Some(rx) = &pending {
@@ -422,7 +432,15 @@ fn run_loop() -> i32 {
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                flush_current(&mut state);
+                return 0;
+            }
+        }
+
+        if state.current_dirty && last_current_save.elapsed() >= Duration::from_millis(500) {
+            last_current_save = Instant::now();
+            flush_current(&mut state);
         }
 
         let tick_interval = if ui_active { Duration::from_millis(33) } else { Duration::from_millis(200) };
@@ -686,7 +704,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Ok(()) => {
                 state.active_preset = name;
                 state.status.active_preset = state.active_preset.clone();
-                let _ = std::fs::write(config_dir().join("current_preset"), &state.active_preset);
+                presets::save_current_preset(&state.active_preset);
                 Response::ok()
             }
             Err(e) => Response::err(e),
@@ -748,6 +766,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
         }
         Request::Quit => {
             println!("quit requested");
+            flush_current(state);
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(150));
                 std::process::exit(0);
