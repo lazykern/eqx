@@ -95,6 +95,9 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
     if let Some(d) = ev.device_profiles {
         app.device_profiles = d;
     }
+    app.device_bypass = ev.device_bypass;
+    app.device_off = ev.device_off;
+    app.fallback_preset = ev.fallback_preset;
     if let Some(v) = ev.app_volumes {
         for a in &mut app.apps {
             a.controlled = v.contains_key(&a.key);
@@ -113,6 +116,7 @@ pub fn apply_status(app: &mut App, st: Status) {
     app.engine = st.engine.clone();
     app.calls_bypass = st.calls_bypass;
     app.calls = st.calls.clone();
+    app.device_bypass = st.device_bypass;
     app.status = Some(st);
 }
 
@@ -779,9 +783,65 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             };
             adjust_correction(app, client, |a| a.keep_bass = on.unwrap_or(!a.keep_bass));
         }
+        Action::OutputOff => output_off(app, client, arg),
+        Action::Fallback => fallback(app, client, arg),
         Action::Cancel | Action::Complete => {}
     }
     false
+}
+
+fn adopt_device_options(app: &mut App, r: Response) {
+    if let Some(d) = r.device_profiles {
+        app.device_profiles = d;
+        app.fallback_preset = r.fallback_preset;
+    }
+    if let Some(off) = r.device_off {
+        app.device_off = off;
+    }
+}
+
+/// On the Headphones tab this acts on the selected output, elsewhere (the palette) on the current one.
+fn output_off(app: &mut App, client: &mut impl Api, arg: &str) {
+    let selected = (app.tab == Tab::Outputs).then(|| app.outputs.get(app.out_sel)).flatten().map(|o| (o.uid.clone(), o.name.clone()));
+    let current = app.status.as_ref().filter(|s| !s.output_uid.is_empty()).map(|s| (s.output_uid.clone(), current_output_name(app)));
+    let Some((uid, name)) = selected.or(current) else {
+        app.message = "no output".into();
+        return;
+    };
+    let off = match arg.to_ascii_lowercase().as_str() {
+        "" => !app.device_off.contains(&uid),
+        "off" => true,
+        "on" => false,
+        _ => {
+            app.message = "usage: :outputoff [on|off]".into();
+            return;
+        }
+    };
+    if let Some(r) = report(app, client.call(&Request::SetDeviceOff { uid, off })) {
+        adopt_device_options(app, r);
+        app.message = if off { format!("eqx off for {name}") } else { format!("eqx processes {name}") };
+    }
+}
+
+fn fallback(app: &mut App, client: &mut impl Api, arg: &str) {
+    if arg.is_empty() {
+        app.message = format!("fallback preset: {} (:fallback <preset|none>)", app.fallback_preset.as_deref().unwrap_or("none"));
+        return;
+    }
+    let preset = if arg.eq_ignore_ascii_case("none") {
+        None
+    } else {
+        refresh_presets(app, client);
+        let low = arg.to_ascii_lowercase();
+        Some(app.preset_names.iter().find(|p| p.to_ascii_lowercase() == low).or_else(|| app.preset_names.iter().find(|p| p.to_ascii_lowercase().starts_with(&low))).cloned().unwrap_or_else(|| arg.to_string()))
+    };
+    if let Some(r) = report(app, client.call(&Request::SetFallbackPreset { preset: preset.clone() })) {
+        adopt_device_options(app, r);
+        app.message = match preset {
+            Some(p) => format!("outputs without a bound preset load {p}"),
+            None => "no fallback preset".into(),
+        };
+    }
 }
 
 fn clamp_sel(sel: usize, len: usize) -> Option<usize> {
@@ -1459,9 +1519,9 @@ pub fn refresh_tab_data(app: &mut App, client: &mut impl Api) {
             }
             if !app.events_live
                 && let Ok(r) = client.call(&Request::ListDeviceProfiles)
-                && let Some(map) = r.device_profiles
+                && r.ok
             {
-                app.device_profiles = map;
+                adopt_device_options(app, r);
             }
             refresh_corrections(app, client);
         }

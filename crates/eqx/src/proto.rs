@@ -57,6 +57,8 @@ pub enum Request {
     ClearApp { key: String },
     ListDeviceProfiles,
     SetDeviceProfile { uid: String, preset: Option<String> },
+    SetDeviceOff { uid: String, off: bool },
+    SetFallbackPreset { preset: Option<String> },
     AutoEqSearch { query: String },
     AutoEqApply { path: String, name: String, #[serde(default)] source: String },
     SetCorrection { correction: Option<Correction> },
@@ -187,6 +189,10 @@ pub struct Response {
     pub outputs: Option<Vec<OutputItem>>,
     #[serde(default)]
     pub device_profiles: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_off: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_preset: Option<String>,
     #[serde(default)]
     pub autoeq_hits: Option<Vec<AutoEqHit>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,6 +231,12 @@ pub struct StateEvent {
     pub calls_bypass: bool,
     #[serde(default)]
     pub calls: Vec<CallApp>,
+    #[serde(default)]
+    pub device_bypass: bool,
+    #[serde(default)]
+    pub device_off: Vec<String>,
+    #[serde(default)]
+    pub fallback_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,6 +318,8 @@ pub struct Status {
     pub calls_bypass: bool,
     #[serde(default)]
     pub calls: Vec<CallApp>,
+    #[serde(default)]
+    pub device_bypass: bool,
 }
 
 impl Request {
@@ -447,6 +461,21 @@ mod tests {
             let h: EngineHealth = serde_json::from_value(serde_json::json!({"state": s})).unwrap();
             assert_eq!(serde_json::to_value(h.state).unwrap(), s);
         }
+    }
+
+    #[test]
+    fn device_off_and_fallback_wire_forms() {
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_device_off","uid":"hdmi","off":true}"#).unwrap(), Request::SetDeviceOff { off: true, .. }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_fallback_preset","preset":null}"#).unwrap(), Request::SetFallbackPreset { preset: None }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set_fallback_preset","preset":"Flat"}"#).unwrap(), Request::SetFallbackPreset { preset: Some(_) }));
+        let v = serde_json::to_value(Response::ok()).unwrap();
+        assert!(v.get("device_off").is_none() && v.get("fallback_preset").is_none(), "{v}");
+        let v = serde_json::to_value(Status { device_bypass: true, ..Default::default() }).unwrap();
+        assert_eq!(v["device_bypass"], true);
+        let v = serde_json::to_value(StateEvent::default()).unwrap();
+        assert_eq!((&v["device_bypass"], &v["device_off"], &v["fallback_preset"]), (&serde_json::json!(false), &serde_json::json!([]), &serde_json::Value::Null));
+        let old: StateEvent = serde_json::from_str(r#"{"event":"state","rev":1,"settings":{},"active_preset":"","hold":false,"compare":null,"match_loudness":true,"stored_slots":[]}"#).unwrap();
+        assert!(!old.device_bypass && old.device_off.is_empty() && old.fallback_preset.is_none());
     }
 
     #[test]

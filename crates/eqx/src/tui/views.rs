@@ -79,8 +79,8 @@ fn draw_compact(f: &mut Frame, area: Rect, app: &App) {
     let info = Line::from(vec![
         Span::styled(format!(" {preset} "), Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
         Span::styled(
-            format!("preamp {:+.1} dB  {}", app.settings.effective_preamp_db(app.sample_rate), if app.settings.bypass { "[BYPASS]" } else { "[ON]" }),
-            Style::default().fg(if app.settings.bypass { th.warn } else { th.fg }),
+            format!("preamp {:+.1} dB  {}", app.settings.effective_preamp_db(app.sample_rate), if app.device_bypass { "[OFF FOR THIS OUTPUT]" } else if app.settings.bypass { "[BYPASS]" } else { "[ON]" }),
+            Style::default().fg(if app.settings.bypass || app.device_bypass { th.warn } else { th.fg }),
         ),
     ]);
     f.render_widget(Paragraph::new(info), rows[1]);
@@ -127,7 +127,9 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             if let Some(c) = app.settings.active_correction() {
                 spans.push(Span::styled(format!(" + {}", c.name), Style::default().fg(th.muted)));
             }
-            if app.settings.bypass {
+            if app.device_bypass {
+                spans.push(Span::styled(" · OFF FOR THIS OUTPUT", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
+            } else if app.settings.bypass {
                 spans.push(Span::styled(" · OFF", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
             }
             if let Some(slot) = app.compare {
@@ -463,12 +465,16 @@ fn draw_outputs_tab(f: &mut Frame, area: Rect, app: &App) {
                 Some(c) => format!("{} (off)", c.name),
                 None => "–".into(),
             };
-            let bound = app.device_profiles.get(&o.uid).map(|p| format!("⇄ {p}")).unwrap_or_default();
+            let bound = match (app.device_off.contains(&o.uid), app.device_profiles.get(&o.uid)) {
+                (true, _) => "eqx off".to_string(),
+                (false, Some(p)) => format!("⇄ {p}"),
+                (false, None) => String::new(),
+            };
             let style = if sel { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
             Row::new([Cell::from(if o.is_default { "●" } else { " " }), Cell::from(o.name.clone()), Cell::from(corr), Cell::from(bound)]).style(style)
         })
         .collect();
-    let widths = if app.device_profiles.is_empty() {
+    let widths = if app.device_profiles.is_empty() && app.device_off.is_empty() {
         vec![Constraint::Length(2), Constraint::Fill(3), Constraint::Fill(2)]
     } else {
         vec![Constraint::Length(2), Constraint::Fill(3), Constraint::Fill(2), Constraint::Fill(2)]
@@ -554,8 +560,8 @@ fn draw_master_inspector(f: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             Span::styled("eqx     ", Style::default().fg(th.muted)),
             Span::styled(
-                if app.settings.bypass { "OFF" } else { "ON" },
-                Style::default().fg(if app.settings.bypass { th.warn } else { th.accent }).add_modifier(Modifier::BOLD),
+                if app.device_bypass { "OFF for this output" } else if app.settings.bypass { "OFF" } else { "ON" },
+                Style::default().fg(if app.settings.bypass || app.device_bypass { th.warn } else { th.accent }).add_modifier(Modifier::BOLD),
             ),
         ]),
     ];

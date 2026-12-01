@@ -22,11 +22,13 @@ struct Fake {
     library: BTreeMap<String, Correction>,
     rev: u64,
     stale: bool,
+    off: Vec<String>,
+    fallback: Option<String>,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { sent: vec![], fail: false, remote: None, corr: None, library: BTreeMap::new(), rev: 0, stale: false }
+        Self { sent: vec![], fail: false, remote: None, corr: None, library: BTreeMap::new(), rev: 0, stale: false, off: vec![], fallback: None }
     }
 
     fn corrections(&self) -> BTreeMap<String, Correction> {
@@ -101,6 +103,26 @@ impl Fake {
             }
             Request::ListDeviceProfiles => {
                 r.device_profiles = Some(BTreeMap::from([("hp".into(), "Bass boost".into())]));
+                r.device_off = Some(self.off.clone());
+                r.fallback_preset = self.fallback.clone();
+            }
+            Request::SetDeviceOff { uid, off } => {
+                self.off.retain(|u| u != uid);
+                if *off {
+                    self.off.push(uid.clone());
+                }
+                r.device_profiles = Some(BTreeMap::new());
+                r.device_off = Some(self.off.clone());
+                r.fallback_preset = self.fallback.clone();
+            }
+            Request::SetFallbackPreset { preset } => {
+                if preset.as_deref().is_some_and(|p| presets::load(p).is_err()) {
+                    return Ok(Response::err("no such preset"));
+                }
+                self.fallback = preset.clone();
+                r.device_profiles = Some(BTreeMap::new());
+                r.device_off = Some(self.off.clone());
+                r.fallback_preset = self.fallback.clone();
             }
             Request::SetDeviceProfile { uid, preset } => {
                 let mut m = BTreeMap::new();
@@ -990,4 +1012,54 @@ fn headphones_tab_adjusts_the_correction() {
     key(&mut app, &mut c, KeyCode::Enter);
     assert_eq!(app.message, "usage: :tilt <dB>");
     assert_eq!(c.sent.len(), n);
+}
+
+#[test]
+fn headphones_tab_turns_eqx_off_for_an_output_and_sets_the_fallback() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    key(&mut app, &mut c, KeyCode::Char('5'));
+    assert_eq!(app.outputs.len(), 2);
+    key(&mut app, &mut c, KeyCode::Char('j'));
+    key(&mut app, &mut c, KeyCode::Char('X'));
+    assert!(matches!(c.sent.last(), Some(Request::SetDeviceOff { uid, off: true }) if uid == "hp"), "{:?}", c.sent.last());
+    assert_eq!(app.device_off, vec!["hp".to_string()]);
+    assert!(app.message.contains("off for Headphones"), "{}", app.message);
+    let out = render_sized(&app, 140, 40);
+    assert!(out.contains("eqx off"), "{out}");
+    assert!(!app.device_bypass, "only the daemon decides whether the current output is off");
+    key(&mut app, &mut c, KeyCode::Char('X'));
+    assert!(matches!(c.sent.last(), Some(Request::SetDeviceOff { off: false, .. })));
+    assert!(app.device_off.is_empty());
+
+    apply_status(&mut app, Status { output_uid: "spk".into(), output_name: "Speakers".into(), sample_rate: 48000.0, ..Default::default() });
+    key(&mut app, &mut c, KeyCode::Char('1'));
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "outputoff off");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::SetDeviceOff { uid, off: true }) if uid == "spk"), "the palette acts on the current output");
+
+    let ev = StateEvent { device_bypass: true, device_off: vec!["spk".into()], fallback_preset: Some("Flat".into()), presets: Some(vec!["Flat".into(), "Bass boost".into()]), ..frame(1, app.settings.clone()) };
+    apply_state(&mut app, ev);
+    assert!(app.device_bypass && !app.settings.bypass);
+    assert_eq!(app.fallback_preset.as_deref(), Some("Flat"));
+    let out = render(&app);
+    assert!(out.contains("OFF FOR THIS OUTPUT"), "{out}");
+    apply_status(&mut app, Status { output_uid: "spk".into(), sample_rate: 48000.0, device_bypass: false, ..Default::default() });
+    assert!(!render(&app).contains("OFF FOR THIS OUTPUT"));
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "fallback bass");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { preset: Some(p) }) if p == "Bass boost"));
+    assert_eq!(app.fallback_preset.as_deref(), Some("Bass boost"));
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "fallback none");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { preset: None })));
+    assert!(app.fallback_preset.is_none());
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "fallback nope");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(app.message.contains("no such preset"), "{}", app.message);
 }

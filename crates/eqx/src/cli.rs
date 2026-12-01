@@ -301,8 +301,23 @@ pub enum OutputCmd {
         #[arg(long)]
         output: Option<String>,
     },
-    /// List output to preset bindings
+    /// List output to preset bindings, outputs eqx is off for and the fallback preset
     Profiles,
+    /// Leave an output unprocessed: eqx is off whenever it is active (default: current output)
+    Off {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Process an output again (default: current output)
+    On {
+        #[arg(long)]
+        output: Option<String>,
+    },
+    /// Preset for outputs without a bound preset; `none` clears it
+    Fallback {
+        #[arg(required = true)]
+        preset: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -862,7 +877,7 @@ fn status(ctx: &mut Ctx) -> Res {
     }
     let st = r.status.unwrap_or_default();
     let s = ctx.settings()?;
-    println!("eqx         {}", if s.bypass { "off" } else { "on" });
+    println!("eqx         {}", eqx_label(s.bypass, st.device_bypass));
     println!("engine      {}", engine_label(&st.engine));
     println!("preset      {}", or_dash(&st.active_preset));
     if st.output_uid.is_empty() {
@@ -876,6 +891,14 @@ fn status(ctx: &mut Ctx) -> Res {
     println!("effects     {}", if fx.is_empty() { "none".into() } else { fx.join(", ") });
     println!("calls       {}", calls_label(st.calls_bypass, &st.calls));
     Ok(())
+}
+
+pub fn eqx_label(bypass: bool, device_bypass: bool) -> &'static str {
+    match (device_bypass, bypass) {
+        (true, _) => "off for this output (eqx output on)",
+        (false, true) => "off",
+        (false, false) => "on",
+    }
 }
 
 pub fn engine_label(h: &EngineHealth) -> String {
@@ -1232,17 +1255,46 @@ fn output(ctx: &mut Ctx, c: OutputCmd) -> Res {
                 return Ok(());
             }
             let outs = ctx.outputs().unwrap_or_default();
+            let name_of = |uid: &str| outs.iter().find(|o| o.uid == uid).map(|o| o.name.clone()).unwrap_or_else(|| uid.to_string());
             let profiles = r.device_profiles.unwrap_or_default();
             if profiles.is_empty() {
                 println!("no output has a preset bound");
             }
-            for (uid, p) in profiles {
-                let name = outs.iter().find(|o| o.uid == uid).map(|o| o.name.as_str()).unwrap_or(&uid);
-                println!("{name}: {p}");
+            for (uid, p) in &profiles {
+                println!("{}: {p}", name_of(uid));
             }
+            for uid in r.device_off.unwrap_or_default() {
+                println!("{}: eqx off", name_of(&uid));
+            }
+            println!("fallback: {}", r.fallback_preset.as_deref().unwrap_or("none"));
+            Ok(())
+        }
+        OutputCmd::Off { output } => output_off(ctx, output, true),
+        OutputCmd::On { output } => output_off(ctx, output, false),
+        OutputCmd::Fallback { preset } => {
+            let words = preset.join(" ");
+            let preset = if words.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                let names = ctx.call(&Request::ListPresets)?.presets.unwrap_or_default();
+                Some(local(find_one(&names, &words, "preset", |n| vec![n.clone()], Clone::clone))?.clone())
+            };
+            let r = ctx.call(&Request::SetFallbackPreset { preset: preset.clone() })?;
+            ctx.show(&r, |_| match &preset {
+                Some(p) => println!("outputs without a bound preset load {p}"),
+                None => println!("no fallback preset"),
+            });
             Ok(())
         }
     }
+}
+
+fn output_off(ctx: &mut Ctx, output: Option<String>, off: bool) -> Res {
+    let uid = ctx.resolve_output(output.as_deref())?;
+    let r = ctx.call(&Request::SetDeviceOff { uid: uid.clone(), off })?;
+    let name = ctx.output_name(&uid);
+    ctx.show(&r, |_| println!("{}", if off { format!("eqx is off for {name}") } else { format!("eqx processes {name}") }));
+    Ok(())
 }
 
 fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
@@ -1450,6 +1502,27 @@ mod tests {
         assert!(matches!(cmd(&["raw", r#"{"cmd":"status"}"#]), Cmd::Raw { .. }));
         assert!(matches!(cmd(&["autostart", "on"]), Cmd::Autostart(AutostartCmd::On { app: None })));
         assert!(parse(&["bogus"]).is_err());
+    }
+
+    #[test]
+    fn output_off_on_and_fallback_parse() {
+        assert!(matches!(cmd(&["output", "off"]), Cmd::Output(OutputCmd::Off { output: None })));
+        match cmd(&["output", "on", "--output", "LG TV"]) {
+            Cmd::Output(OutputCmd::On { output }) => assert_eq!(output.as_deref(), Some("LG TV")),
+            c => panic!("{c:?}"),
+        }
+        match cmd(&["output", "fallback", "Bass", "boost"]) {
+            Cmd::Output(OutputCmd::Fallback { preset }) => assert_eq!(preset.join(" "), "Bass boost"),
+            c => panic!("{c:?}"),
+        }
+        assert!(matches!(cmd(&["output", "fallback", "none"]), Cmd::Output(OutputCmd::Fallback { .. })));
+        assert!(parse(&["output", "fallback"]).is_err());
+        assert!(parse(&["output", "off", "hdmi"]).is_err(), "the output goes after --output");
+        assert!(parse(&["output", "profiles", "--json"]).unwrap().json);
+        assert_eq!(eqx_label(false, true), "off for this output (eqx output on)");
+        assert_eq!(eqx_label(true, true), "off for this output (eqx output on)");
+        assert_eq!(eqx_label(true, false), "off");
+        assert_eq!(eqx_label(false, false), "on");
     }
 
     #[test]
