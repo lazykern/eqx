@@ -128,7 +128,7 @@ cargo test --workspace
 
 ## Known limits
 
-- Not possible without a driver: a named virtual device in System Settings, or microphone EQ for other apps.
+- eqx doesn't install an audio driver, so it can't appear as its own output device in System Settings, and it can't EQ your microphone for other apps.
 - Rebuilding the audio graph (an app starts playing, the output changes) causes a short dropout.
 - Dolby Atmos and other object audio reach the tap as stereo. Apple's Spatial Audio head tracking is not available.
 - Reverb is algorithmic, not convolution.
