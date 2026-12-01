@@ -1,30 +1,48 @@
 # eqx
 
-System-wide audio EQ and effects for macOS. Terminal UI, no kernel extension, no virtual driver, no admin rights.
+System-wide equalizer and audio effects for macOS. No kernel extension, no virtual audio driver, no admin rights.
 
-It captures system audio with a Core Audio process tap (macOS 14.2+), runs it through a DSP chain written in Rust, and plays the result to your real output device.
+> [!WARNING]
+> eqx is unstable. It is a personal project under active development: expect bugs, audio dropouts, and breaking changes to the config files and the socket protocol between versions. There are no prebuilt releases yet; you build it from source.
 
-```
-system audio -> process tap (muted at source) -> [preamp, EQ, effects, AudioUnits, balance, limiter] -> output device
-                                                          ^
-                              daemon <- unix socket <- TUI / CLI
-```
+<p align="center">
+  <img src="docs/images/menu.png" width="300" alt="Menu bar menu">
+</p>
+
+![Sound page](docs/images/sound.png)
+
+![Live spectrum and EQ curve](docs/images/spectrum.gif)
+
+## What it does
+
+- EQ for everything your Mac plays: simple presets, a 10-band graphic EQ, or a parametric EQ with up to 64 bands and 8 filter types
+- Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt`, kept separate from your sound presets
+- Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, room reverb, and in-process AudioUnit effects
+- Preamp up to +24 dB with a limiter, balance, per-app volume
+- Live spectrum, level-matched A/B compare, press-and-hold to hear the original
+- A menu bar menu, an editor window, a terminal UI, and a CLI, all talking to one background daemon
+
+## Requirements
+
+- macOS 14.2 or later (Core Audio process taps)
+- Apple Silicon (the Swift app is built for arm64)
+- Rust toolchain and the Xcode command line tools (`swiftc`, `codesign`, `iconutil`)
 
 ## Install
 
-```
-cargo --version                 # Rust toolchain required
-./bundle.sh install             # builds, signs, copies to ~/Applications/eqx.app and ~/.local/bin/eqx
-eqx autostart on                # optional: start at login
-open -n ~/Applications/eqx.app --args run    # or start it now by hand
-eqx tui
+```sh
+git clone https://github.com/lazykern/eqx
+cd eqx
+./bundle.sh install          # builds and copies eqx.app to ~/Applications and the CLI to ~/.local/bin/eqx
+eqx autostart on             # start at login (optional)
+open -n ~/Applications/eqx.app --args run
 ```
 
-First launch asks once for **System Audio Recording** permission. The app is signed with a local certificate named `eqx-dev` if it exists in your login keychain, otherwise ad-hoc. Ad-hoc signatures change on every build, so macOS asks again after each rebuild; a stable certificate avoids that. A release build for other people needs a Developer ID certificate and notarization.
+On first launch macOS asks once for **System Audio Recording** permission.
 
-Create the local certificate (no admin needed):
+The build is signed with a local certificate named `eqx-dev` if your login keychain has one, otherwise ad-hoc. Ad-hoc signatures change on every build, so macOS asks for the permission again after each rebuild. To avoid that, create the certificate once:
 
-```
+```sh
 mkdir -p .sign && cd .sign
 openssl req -x509 -newkey rsa:2048 -keyout k.pem -out c.pem -days 3650 -nodes -subj "/CN=eqx-dev" \
   -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
@@ -33,57 +51,83 @@ security import eqx-dev.p12 -k ~/Library/Keychains/login.keychain-db -P eqx -T /
 cd ..
 ```
 
-## Features
+`.sign/` is git-ignored.
 
-| Feature | How |
-|---|---|
-| Parametric EQ, up to 64 bands, 8 filter types | TUI bands panel |
-| Graphic 10-band and Basic bass/mids/treble | built-in presets |
-| Preamp / volume boost with limiter, balance | `p/P`, `< >` in the TUI |
-| Headphone correction (optional) | Headphones & Outputs page, or `eqx autoeq apply "hd 650"`; stored per output, separate from presets |
-| Spectrum analyzer | TUI |
-| Effects: compressor, bass enhancer, crossfeed, stereo widener, room reverb | TUI effects panel |
-| Hosting AudioUnit effects | `u` in the effects panel, or `eqx ctl au-add <subtype> <manufacturer>` |
-| Per-app volume | TUI apps panel, `eqx ctl appvol <bundle-id> 0.5` |
-| Output device switching | `eqx ctl outputs`, `eqx ctl output <uid>`; the engine follows the system default output |
-| Presets | 19 built-in (flat, genre curves, speech, night mode, bass enhancer, spatial); `s` to save, `n/N` to cycle; also `eqx ctl save|load <name>`; `eqx autoeq save "tin hifi p2" --as "Tin HiFi P2"` stores an AutoEQ profile as a preset without changing what you hear |
-| Menu bar | on/off, output, correction, sound presets, quick effects, app volumes; ⌃⌥⌘E toggles eqx anywhere |
-| Editor window | Sound (Simple / Graphic / Parametric), Effects, Headphones & Outputs, App Volume; level-matched A/B compare, hold to hear original |
+## Using it
 
-The menu bar app (`eqx-ui --popover`) is started by the daemon (`eqx run --no-menubar` to skip it); if the Swift binary is missing, a plain menu is used instead. Start at login: `eqx autostart on|off|status`.
+**Menu bar.** Turn eqx on or off, pick the output, headphone correction and preset, toggle effects, and set app volumes. ⌃⌥⌘E turns eqx on or off from anywhere.
 
-### How the sound is built
+**Editor window** (Open eqx… in the menu):
 
-```
-system audio -> correction (per output) -> sound EQ (preset) -> effects -> preamp, balance, limiter -> output
-```
+- Sound: Simple, Graphic and Parametric views of the same EQ
+- Effects
+- Headphones & Outputs
+- App Volume
 
-The correction evens out a specific headphone model using an AutoEQ measurement or an imported ParametricEQ.txt. It is saved per output in `corrections.json`, switches with the output, and is never touched by loading or saving a preset. It is optional: fit (especially with in-ears) and unit variation affect how well it works, and some people prefer their headphones as they are.
+**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard.
 
-Not possible without a driver: a named virtual device in System Settings, microphone EQ for other apps.
-
-## Commands
+**CLI:**
 
 ```
 eqx run | tui | doctor | selftest | apptest
-eqx ctl status|get|presets|apps|outputs|corrections|quit|output <uid>|au-list|au-add <subtype> <mfr>|appvol <key> <gain>|appclear <key>|response <hz>|load <name>|save <name>|set '<json>'
+eqx ctl status|get|presets|apps|outputs|corrections|quit|output <uid>|load <name>|save <name>|set '<json>'
+eqx ctl au-list|au-add <subtype> <mfr>|appvol <key> <gain>|appclear <key>|response <hz>
 eqx autoeq search <name> | apply <name> [n] | file <ParametricEQ.txt> | clear | save <name> [n] [--as <preset>]
 eqx autostart on|off|status
 ```
 
-`doctor` checks that capture works. `selftest` plays a tone and verifies the measured gain of EQ, preamp and filters. State lives in `~/.config/eqx` (socket, `current.json`, `corrections.json`, `device_profiles.json`, `presets/`, `apps.json`).
+`eqx doctor` checks that capture works. `eqx selftest` plays a tone and measures the gain of the EQ, preamp and filters.
+
+## Headphone correction
+
+Every headphone model colors the sound in its own way. A correction uses a lab measurement of your model to flatten that, so your headphones sound closer to a neutral reference and presets sound similar on any pair. It is optional: fit (especially with in-ears) and unit-to-unit variation change how well it works, and you may prefer your headphones as they are.
+
+Corrections are saved per output and are never changed by loading or saving a preset. macOS reports any wired headphones in the same jack or adapter as the same output, so when you swap pairs, pick the new pair under Headphone Correction in the menu or on the Headphones page.
+
+![Headphones page](docs/images/headphones.png)
+
+## How it works
+
+```
+system audio ─► process tap (source muted) ─► correction ─► sound EQ ─► effects ─► preamp, balance, limiter ─► output device
+                                                    ▲
+                     eqx daemon ◄── unix socket ◄── menu bar app, editor, TUI, CLI
+```
+
+The daemon captures system audio with a Core Audio process tap and a private aggregate device, runs it through the DSP chain in Rust, and plays the result to the real output device. It follows the system default output and switches the correction with it.
+
+| Path | Contents |
+|---|---|
+| `crates/eqx-dsp` | Filters, EQ chain, effects, spectrum |
+| `crates/eqx-engine` | Core Audio tap, aggregate device, AudioUnit hosting |
+| `crates/eqx` | Daemon, socket protocol, CLI, TUI, AutoEq client |
+| `crates/eqx-ui` | SwiftUI menu bar app and editor window |
+| `bundle.sh` | Builds and signs `eqx.app` |
+
+State lives in `~/.config/eqx`: `current.json`, `presets/`, `corrections.json`, `correction_library.json`, `device_profiles.json`, `apps.json`, and the socket.
+
+## Development
+
+```sh
+cargo test --workspace
+./bundle.sh                  # build target/eqx.app without installing
+```
+
+[docs/STATUS.md](docs/STATUS.md) lists what has been tested on real hardware and what has not.
 
 ## Known limits
 
-- Reverb is an algorithmic network, not convolution with recorded rooms.
-- AudioUnits run after the built-in effects and before balance and the limiter; AU windows are not shown, parameters are edited in the TUI. Only in-process effect AUs are supported.
-- The limiter attacks instantly and parameters are not smoothed, so extreme settings can click.
-- Dolby Atmos and other object audio reach the tap as stereo.
-- Rebuilding the audio graph (new app taps, output change) causes a short interruption.
-- If an app keeps an output open while playing only silence, the silent-tap watchdog may rebuild the engine (at most every 30 s, backing off up to 10 min).
-- Per-app volume is limited to 8 apps.
-- No AirPods head tracking.
+- Not possible without a driver: a named virtual device in System Settings, or microphone EQ for other apps.
+- Rebuilding the audio graph (an app starts playing, the output changes) causes a short dropout.
+- Dolby Atmos and other object audio reach the tap as stereo. Apple's Spatial Audio head tracking is not available.
+- Reverb is algorithmic, not convolution.
+- AudioUnits run after the built-in effects. Their windows are not shown; edit parameters in the TUI. Only in-process effect AUs work.
+- The limiter has instant attack and parameters are not smoothed, so extreme settings can click.
+- Per-app volume handles up to 8 apps.
+- If an app holds the output open while playing silence, the watchdog may rebuild the engine (at most every 30 s, backing off to 10 min).
 
-## Turning on bass enhancement and spatial audio
+## License
 
-In the TUI press `Tab` until the effects panel is focused, then press `2` bass enhancer, `3` crossfeed (headphones), `4` stereo widener or `5` room reverb. `Enter` types an exact value for the selected parameter, `space` switches the effect on or off. The menu bar presets "Bass enhancer", "Spatial - widen" and "Spatial - widen and room" turn them on in one click. These are eqx's own effects; Apple's Spatial Audio / head tracking is not available to a Core Audio tap.
+GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+The app icon wordmark uses [Departure Mono](https://departuremono.com), licensed under the SIL Open Font License 1.1 (`crates/eqx-ui/Resources/DepartureMono-LICENSE.txt`). Headphone measurements are downloaded at runtime from the [AutoEq](https://github.com/jaakkopasanen/AutoEq) project.
