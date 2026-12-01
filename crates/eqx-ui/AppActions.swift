@@ -74,24 +74,38 @@ extension EqxStore {
         settings.effects.filter { $0.isEnabled && !EffectKind.quick.contains($0.kind) }.count
     }
 
-    /// Quitting stops all audio processing, so ask first unless the user opted out.
+    /// Asks whether to stop audio processing too or only close the menu bar app, unless a choice was remembered.
     func confirmQuitAll() {
-        let key = "skipQuitConfirmation"
-        if UserDefaults.standard.bool(forKey: key) || !connected {
-            quitAll()
-            return
+        let key = "quitChoice"
+        guard connected else { NSApp.terminate(nil); return }
+        let askAnyway = NSEvent.modifierFlags.contains(.option)
+        switch askAnyway ? nil : UserDefaults.standard.string(forKey: key) {
+        case "all": quitAll(); return
+        case "ui": NSApp.terminate(nil); return
+        default: break
         }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Quit eqx?"
-        alert.informativeText = "EQ, effects and app volume stop for all audio. To keep eqx running, close the window instead (⌘W)."
-        alert.addButton(withTitle: "Quit")
+        alert.informativeText = "Quit Everything stops EQ, effects and app volume, and audio plays unprocessed.\n\nKeep EQ Running closes only the menu bar app. Your sound stays processed; open eqx again to get the menu back."
+        alert.addButton(withTitle: "Quit Everything")
+        alert.addButton(withTitle: "Keep EQ Running")
         alert.addButton(withTitle: "Cancel")
+        alert.buttons[2].keyEquivalent = "\u{1b}"
         alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "Don't ask again"
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if alert.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: key) }
-        quitAll()
+        alert.suppressionButton?.title = "Remember my choice (hold ⌥ while quitting to be asked again)"
+        let r = alert.runModal()
+        let remember = alert.suppressionButton?.state == .on
+        switch r {
+        case .alertFirstButtonReturn:
+            if remember { UserDefaults.standard.set("all", forKey: key) }
+            quitAll()
+        case .alertSecondButtonReturn:
+            if remember { UserDefaults.standard.set("ui", forKey: key) }
+            NSApp.terminate(nil)
+        default:
+            return
+        }
     }
 }
 
