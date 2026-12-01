@@ -6,6 +6,7 @@ struct StudioView: View {
     @AppStorage("onboarded") private var onboarded = false
     @State private var saving = false
     @State private var showOnboarding = false
+    @State private var palette = false
 
     private var page: Page { Page(rawValue: pageRaw) ?? .sound }
 
@@ -14,32 +15,37 @@ struct StudioView: View {
             Sidebar(store: store, pageRaw: $pageRaw)
                 .frame(width: 200)
             Rectangle().fill(Palette.hairline).frame(width: 1)
-            VStack(spacing: 0) {
-                HeaderBar(store: store, title: page.short, onSave: { saving = true }) {
-                    if page == .effects { AddEffectMenu(store: store).menuStyle(.borderlessButton).fixedSize() }
-                }
-                Rectangle().fill(Palette.hairline).frame(height: 1)
-                Group {
-                    if !store.connected {
-                        OfflineView(store: store)
-                    } else {
-                        switch page {
-                        case .sound: SoundPage(store: store)
-                        case .effects: EffectsPage(store: store)
-                        case .headphones: HeadphonesPage(store: store)
-                        case .apps: AppsPage(store: store)
-                        case .settings: SettingsPage(store: store)
-                        }
+            Group {
+                if !store.connected {
+                    OfflineView(store: store)
+                } else {
+                    switch page {
+                    case .sound: SoundPage(store: store)
+                    case .effects: EffectsPage(store: store)
+                    case .headphones: HeadphonesPage(store: store)
+                    case .apps: AppsPage(store: store)
+                    case .settings: SettingsPage(store: store)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) { WindowDragArea().frame(height: 16) }
             .background(Palette.canvas)
             .overlay(alignment: .top) { MessageBanner(store: store).padding(.horizontal, 20) }
             .animation(.easeOut(duration: 0.15), value: store.message.isEmpty)
         }
         .ignoresSafeArea(.container, edges: .top)
         .background(Palette.canvas)
+        .overlay(alignment: .top) {
+            if palette {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { palette = false }
+                    CommandPalette(store: store, commands: store.paletteCommands { pageRaw = $0.rawValue }) { palette = false }
+                        .padding(.top, 90)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxCommandPalette)) { _ in palette.toggle() }
         .toolbar(.hidden, for: .windowToolbar)
         .tint(Palette.accent)
         .sheet(isPresented: $saving) { SavePresetSheet(store: store, isPresented: $saving) }
@@ -62,6 +68,8 @@ struct Sidebar: View {
                 .padding(.leading, 20)
                 .padding(.top, 46)
                 .padding(.bottom, 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(WindowDragArea())
             ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
                 SidebarItem(page: p, selected: p.rawValue == pageRaw) { pageRaw = p.rawValue }
                     .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
@@ -100,29 +108,6 @@ struct SidebarItem: View {
     }
 }
 
-struct HeaderBar<Extra: View>: View {
-    @Bindable var store: EqxStore
-    var title: String
-    var onSave: () -> Void
-    @ViewBuilder var extra: () -> Extra
-
-    var body: some View {
-        HStack(spacing: 18) {
-            Text(title.uppercased()).font(.pixel(22)).foregroundStyle(Palette.ink)
-            Spacer()
-            extra()
-            PresetMenu(store: store, onSave: onSave)
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-            OutputMenu(store: store)
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-        }
-        .padding(.horizontal, 24)
-        .frame(height: 60)
-    }
-}
-
 struct SidebarFooter: View {
     @Bindable var store: EqxStore
 
@@ -142,7 +127,9 @@ struct SidebarFooter: View {
             .help("Turn eqx on or off (⌃⌥⌘E)")
             if store.connected {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(store.currentOutputName).font(.callout).foregroundStyle(Palette.ink).lineLimit(1)
+                    OutputMenu(store: store)
+                        .menuStyle(.borderlessButton)
+                        .tint(Palette.ink)
                     Text(store.settings.activeCorrection?.name ?? "No correction")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -176,7 +163,7 @@ struct OfflineView: View {
 
 struct PresetMenu: View {
     @Bindable var store: EqxStore
-    var onSave: () -> Void
+    var onSave: () -> Void = { NotificationCenter.default.post(name: .eqxSavePreset, object: nil) }
     @AppStorage(PinnedPresets.key) private var pinnedRaw: String?
 
     var body: some View {
@@ -282,9 +269,7 @@ struct OutputMenu: View {
                 }
             }
         } label: {
-            Label(store.currentOutputName, systemImage: "headphones")
-                .labelStyle(.titleAndIcon)
-                .lineLimit(1)
+            Text(store.currentOutputName).font(.callout).lineLimit(1)
         }
         .help("Output device")
     }
