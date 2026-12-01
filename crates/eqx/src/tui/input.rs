@@ -507,66 +507,38 @@ fn handle_modal_key(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
             }
             _ => {}
         },
-        Modal::AddEffect { au_items, mut sel, mut filter, loading } => {
-            #[derive(Clone)]
-            enum Entry {
-                Builtin(&'static str),
-                Au(crate::proto::AuItem),
-            }
-            let mut entries: Vec<(String, Entry)> = EffectSpec::KINDS.iter().map(|k| (format!("Built-in: {k}"), Entry::Builtin(k))).collect();
-            for u in &au_items {
-                entries.push((format!("AU: {}", u.name), Entry::Au(u.clone())));
-            }
-            let filtered: Vec<Entry> = entries
-                .into_iter()
-                .filter(|(label, _)| filter.is_empty() || label.to_ascii_lowercase().contains(&filter.to_ascii_lowercase()))
-                .map(|(_, e)| e)
-                .collect();
+        Modal::AddEffect { mut sel, mut filter } => {
+            let filtered: Vec<&'static str> = EffectSpec::KINDS.into_iter().filter(|k| filter.is_empty() || k.to_ascii_lowercase().contains(&filter.to_ascii_lowercase())).collect();
             let ctrl = mods.contains(KeyModifiers::CONTROL);
             if code == KeyCode::Up || (ctrl && matches!(code, KeyCode::Char('p') | KeyCode::Char('k'))) {
                 sel = sel.saturating_sub(1);
-                app.modal = Some(Modal::AddEffect { au_items, sel, filter, loading });
+                app.modal = Some(Modal::AddEffect { sel, filter });
             } else if code == KeyCode::Down || (ctrl && matches!(code, KeyCode::Char('n') | KeyCode::Char('j'))) {
                 sel = (sel + 1).min(filtered.len().saturating_sub(1));
-                app.modal = Some(Modal::AddEffect { au_items, sel, filter, loading });
+                app.modal = Some(Modal::AddEffect { sel, filter });
             } else {
                 match code {
                     KeyCode::Backspace => {
                         filter.pop();
-                        app.modal = Some(Modal::AddEffect { au_items, sel: 0, filter, loading });
+                        app.modal = Some(Modal::AddEffect { sel: 0, filter });
                     }
                     KeyCode::Enter => {
-                        if let Some(entry) = filtered.get(sel.min(filtered.len().saturating_sub(1))).cloned() {
+                        if let Some(kind) = filtered.get(sel.min(filtered.len().saturating_sub(1))).copied() {
                             app.modal = None;
-                            match entry {
-                                Entry::Builtin(kind) => {
-                                    if app.settings.effects.len() < eqx_dsp::MAX_EFFECTS
-                                        && let Some(e) = EffectSpec::default_for(kind)
-                                    {
-                                        app.undo.push(app.settings.clone());
-                                        app.settings.effects.push(e);
-                                        app.eff_sel = app.settings.effects.len() - 1;
-                                        app.param_sel = 0;
-                                        push(client, app);
-                                    }
-                                }
-                                Entry::Au(it) => {
-                                    let req = Request::AddAudioUnit { subtype: it.subtype, manufacturer: it.manufacturer };
-                                    if let Some(r) = report(app, client.call(&req))
-                                        && let Some(st) = r.settings
-                                    {
-                                        app.undo.push(app.settings.clone());
-                                        adopt(app, st);
-                                        app.eff_sel = app.settings.effects.len().saturating_sub(1);
-                                        app.param_sel = 0;
-                                    }
-                                }
+                            if app.settings.effects.len() < eqx_dsp::MAX_EFFECTS
+                                && let Some(e) = EffectSpec::default_for(kind)
+                            {
+                                app.undo.push(app.settings.clone());
+                                app.settings.effects.push(e);
+                                app.eff_sel = app.settings.effects.len() - 1;
+                                app.param_sel = 0;
+                                push(client, app);
                             }
                         }
                     }
                     KeyCode::Char(c) if !ctrl && !c.is_control() => {
                         filter.push(c);
-                        app.modal = Some(Modal::AddEffect { au_items, sel: 0, filter, loading });
+                        app.modal = Some(Modal::AddEffect { sel: 0, filter });
                     }
                     _ => {}
                 }
@@ -1243,14 +1215,6 @@ pub fn handle_effects_key(app: &mut App, code: KeyCode) -> bool {
             e.set_enabled(!e.enabled());
             return true;
         }
-        KeyCode::Char('e') if n > 0 => {
-            if let EffectSpec::Room(r) = &mut app.settings.effects[sel] {
-                let cur = eqx_dsp::ROOM_PRESETS.iter().position(|(_, p)| p.size == r.size && p.rt60_s == r.rt60_s).map(|i| i + 1).unwrap_or(0);
-                let (_, next) = eqx_dsp::ROOM_PRESETS[cur % eqx_dsp::ROOM_PRESETS.len()];
-                *r = eqx_dsp::RoomParams { enabled: r.enabled, ..next };
-                return true;
-            }
-        }
         KeyCode::Char('d') if n > 0 => {
             if app.confirm != Some('d') {
                 app.confirm = Some('d');
@@ -1286,13 +1250,7 @@ fn handle_effects_tab_key(app: &mut App, client: &mut impl Api, code: KeyCode) {
         return;
     }
     if matches!(code, KeyCode::Char('a') | KeyCode::Char('/')) {
-        if let Some(tx) = &app.async_tx {
-            app.modal = Some(Modal::AddEffect { au_items: Vec::new(), sel: 0, filter: String::new(), loading: true });
-            let _ = tx.send(AsyncReq::ListAudioUnits);
-        } else {
-            let items = client.call_slow(&Request::ListAudioUnits).ok().and_then(|r| r.audio_units).unwrap_or_default();
-            app.modal = Some(Modal::AddEffect { au_items: items, sel: 0, filter: String::new(), loading: false });
-        }
+        app.modal = Some(Modal::AddEffect { sel: 0, filter: String::new() });
         return;
     }
     let snapshot = app.settings.clone();

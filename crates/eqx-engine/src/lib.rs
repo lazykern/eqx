@@ -3,9 +3,8 @@ use std::ptr::{NonNull, null, null_mut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use eqx_dsp::{BlockProcessor, Chain, EqSettings};
+use eqx_dsp::{Chain, EqSettings};
 
-pub mod au;
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -275,8 +274,6 @@ struct Rt {
     chain: Chain,
     rx: rtrb::Consumer<Box<EqSettings>>,
     ret: rtrb::Producer<Box<EqSettings>>,
-    proc_rx: rtrb::Consumer<(usize, Option<Box<dyn BlockProcessor>>)>,
-    proc_ret: rtrb::Producer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
     spec: rtrb::Producer<f32>,
     spectrum_enabled: Arc<AtomicBool>,
@@ -301,8 +298,6 @@ pub struct Engine {
     rt: *mut Rt,
     tx: rtrb::Producer<Box<EqSettings>>,
     reclaim: rtrb::Consumer<Box<EqSettings>>,
-    proc_tx: rtrb::Producer<(usize, Option<Box<dyn BlockProcessor>>)>,
-    proc_reclaim: rtrb::Consumer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
     spec_rx: rtrb::Consumer<f32>,
     spectrum_enabled: Arc<AtomicBool>,
@@ -494,10 +489,6 @@ unsafe extern "C-unwind" fn io_proc(
     client: *mut c_void,
 ) -> i32 {
     let rt = unsafe { &mut *(client as *mut Rt) };
-    while let Ok((slot, p)) = rt.proc_rx.pop() {
-        let old = rt.chain.install_processor(slot, p);
-        let _ = rt.proc_ret.push(old);
-    }
     while let Ok(s) = rt.rx.pop() {
         rt.chain.apply(&s);
         let _ = rt.ret.push(s);
@@ -687,8 +678,6 @@ impl Engine {
 
             let (tx, rx) = rtrb::RingBuffer::<Box<EqSettings>>::new(64);
             let (ret, reclaim) = rtrb::RingBuffer::<Box<EqSettings>>::new(64);
-            let (proc_tx, proc_rx) = rtrb::RingBuffer::<(usize, Option<Box<dyn BlockProcessor>>)>::new(16);
-            let (proc_ret, proc_reclaim) = rtrb::RingBuffer::<Option<Box<dyn BlockProcessor>>>::new(16);
             let meters = Arc::new(Meters::default());
             let gains = Arc::new(AppGains::new());
             let (spec, spec_rx) = rtrb::RingBuffer::<f32>::new(1 << 15);
@@ -697,8 +686,6 @@ impl Engine {
                 chain,
                 rx,
                 ret,
-                proc_rx,
-                proc_ret,
                 meters: meters.clone(),
                 spec,
                 spectrum_enabled: spectrum_enabled.clone(),
@@ -728,17 +715,8 @@ impl Engine {
                 AudioDeviceDestroyIOProcID(agg_id, proc_id);
                 return Err(fail(agg_id, &tap_ids, rt, e));
             }
-            Ok(Engine { tap_ids, gains, app_slots: apps.len(), agg_id, proc_id, rt, tx, reclaim, proc_tx, proc_reclaim, meters, spec_rx, spectrum_enabled, output_uid, sample_rate })
+            Ok(Engine { tap_ids, gains, app_slots: apps.len(), agg_id, proc_id, rt, tx, reclaim, meters, spec_rx, spectrum_enabled, output_uid, sample_rate })
         }
-    }
-
-    pub fn install_processor(&mut self, slot: usize, p: Option<Box<dyn BlockProcessor>>) -> Result<(), String> {
-        while self.proc_reclaim.pop().is_ok() {}
-        self.proc_tx.push((slot, p)).map_err(|_| "processor queue full".to_string())
-    }
-
-    pub fn sample_rate(&self) -> f64 {
-        self.sample_rate
     }
 
     pub fn set_settings(&mut self, s: EqSettings) -> Result<(), String> {

@@ -46,9 +46,6 @@ pub enum Cmd {
     /// Per-app volume
     #[command(subcommand)]
     App(AppCmd),
-    /// AudioUnit effects
-    #[command(subcommand)]
-    Au(AuCmd),
     /// Run, stop and check the daemon
     #[command(subcommand)]
     Daemon(DaemonCmd),
@@ -80,8 +77,6 @@ pub enum Cmd {
     Selftest,
     #[command(hide = true)]
     Apptest,
-    #[command(hide = true, name = "menubar-test")]
-    MenubarTest,
 }
 
 #[derive(Subcommand, Debug)]
@@ -265,14 +260,6 @@ pub enum AppCmd {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum AuCmd {
-    /// List installed effect AudioUnits
-    List,
-    /// Add an AudioUnit to the effect chain
-    Add { subtype: String, manufacturer: String },
-}
-
-#[derive(Subcommand, Debug)]
 pub enum DaemonCmd {
     /// Run the daemon in the foreground
     Run {
@@ -288,8 +275,6 @@ pub enum DaemonCmd {
     Selftest,
     /// Check per-app volume with two tones (daemon must be stopped)
     Apptest,
-    #[command(hide = true, name = "menubar-test")]
-    MenubarTest,
 }
 
 #[derive(Subcommand, Debug)]
@@ -365,8 +350,6 @@ pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
                 Some("corrections") => v(&["correction", "list"]),
                 Some("quit") => v(&["daemon", "quit"]),
                 Some("output") => [v(&["output", "use"]), tail].concat(),
-                Some("au-list") => v(&["au", "list"]),
-                Some("au-add") => [v(&["au", "add"]), tail].concat(),
                 Some("appvol") => [v(&["app", "vol"]), tail].concat(),
                 Some("appclear") => [v(&["app", "reset"]), tail].concat(),
                 Some("response") => [v(&["eq", "response"]), tail].concat(),
@@ -645,7 +628,6 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Doctor | Cmd::Daemon(DaemonCmd::Doctor) => return crate::doctor(),
         Cmd::Selftest | Cmd::Daemon(DaemonCmd::Selftest) => return crate::selftest(),
         Cmd::Apptest | Cmd::Daemon(DaemonCmd::Apptest) => return crate::apptest(),
-        Cmd::MenubarTest | Cmd::Daemon(DaemonCmd::MenubarTest) => return crate::menubar_test(),
         Cmd::Tui => return crate::tui::run(),
         Cmd::Ui { args } => return crate::launch_ui(&args),
         Cmd::Autostart(a) => {
@@ -675,7 +657,6 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Output(c) => output(&mut ctx, c),
         Cmd::Correction(c) => correction(&mut ctx, c),
         Cmd::App(c) => app(&mut ctx, c),
-        Cmd::Au(c) => au(&mut ctx, c),
     };
     match res {
         Ok(()) => 0,
@@ -1053,25 +1034,6 @@ fn app(ctx: &mut Ctx, c: AppCmd) -> Res {
     }
 }
 
-fn au(ctx: &mut Ctx, c: AuCmd) -> Res {
-    match c {
-        AuCmd::List => {
-            let r = ctx.call(&Request::ListAudioUnits)?;
-            ctx.show(&r, |r| {
-                for u in r.audio_units.iter().flatten() {
-                    println!("{:<32} {} {}", u.name, u.subtype, u.manufacturer);
-                }
-            });
-            Ok(())
-        }
-        AuCmd::Add { subtype, manufacturer } => {
-            let r = ctx.call(&Request::AddAudioUnit { subtype: subtype.clone(), manufacturer: manufacturer.clone() })?;
-            ctx.show(&r, |_| println!("added {subtype}/{manufacturer}"));
-            Ok(())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1120,9 +1082,9 @@ mod tests {
         assert!(matches!(cmd(&["daemon", "run", "--no-menubar"]), Cmd::Daemon(DaemonCmd::Run { no_menubar: true })));
         assert!(matches!(cmd(&["doctor"]), Cmd::Doctor));
         assert!(matches!(cmd(&["selftest"]), Cmd::Selftest));
-        assert!(matches!(cmd(&["menubar-test"]), Cmd::MenubarTest));
+        assert!(parse(&["menubar-test"]).is_err());
         let help = Cli::command().render_help().to_string();
-        assert!(!help.contains("selftest") && !help.contains("menubar-test") && help.contains("daemon"));
+        assert!(!help.contains("selftest") && help.contains("daemon"));
     }
 
     #[test]
@@ -1187,7 +1149,7 @@ mod tests {
         assert!(matches!(cmd(&["ctl", "get"]), Cmd::Eq(EqCmd::Get)));
         assert!(matches!(cmd(&["ctl", "presets"]), Cmd::Preset(PresetCmd::List)));
         assert!(matches!(cmd(&["ctl", "quit"]), Cmd::Daemon(DaemonCmd::Quit)));
-        assert!(matches!(cmd(&["ctl", "au-add", "abcd", "appl"]), Cmd::Au(AuCmd::Add { .. })));
+        assert!(parse(&["ctl", "au-add", "abcd", "appl"]).is_err());
         assert!(matches!(cmd(&["ctl", "appvol", "com.spotify.client", "0.5"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
         assert!(matches!(cmd(&["ctl", "appclear", "com.spotify.client"]), Cmd::App(AppCmd::Reset { .. })));
         let p = parse(&["ctl", "response", "1000"]).unwrap();

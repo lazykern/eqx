@@ -6,7 +6,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use crate::presets;
-use crate::proto::{AppInfo, AuItem, AutoEqHit, LoadScope, OutputItem, Request, Response, Status};
+use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, Response, Status};
 use crate::tui::input::{handle_apps_key, handle_effects_key, handle_key, handle_mouse, parse_value};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
 use crate::tui::theme::ThemeKind;
@@ -59,9 +59,6 @@ impl Api for Fake {
             }
             Request::AutoEqSearch { .. } => {
                 r.autoeq_hits = Some(vec![AutoEqHit { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "oratory1990/HD650".into() }]);
-            }
-            Request::ListAudioUnits => {
-                r.audio_units = Some(vec![AuItem { name: "Apple: AUDelay".into(), subtype: "dely".into(), manufacturer: "appl".into() }]);
             }
             _ => {}
         }
@@ -228,13 +225,11 @@ fn effects_add_modal_edit_reorder_delete_and_global_keys_work() {
     assert!(app.settings.effects.is_empty());
 
     key(&mut app, &mut c, KeyCode::Char('a'));
-    for ch in "Room".chars() {
+    for ch in "Tube".chars() {
         key(&mut app, &mut c, KeyCode::Char(ch));
     }
     key(&mut app, &mut c, KeyCode::Enter);
-    let rt_before = app.settings.effects[0].params()[1].value;
-    key(&mut app, &mut c, KeyCode::Char('e'));
-    assert!(app.settings.effects[0].params()[1].value > rt_before);
+    assert_eq!(app.settings.effects[0].name(), "Tube");
 
     assert!(!handle_effects_key(&mut app, KeyCode::Char('d')));
     assert!(handle_effects_key(&mut app, KeyCode::Char('d')));

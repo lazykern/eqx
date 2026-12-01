@@ -17,15 +17,6 @@ struct EffectsPage: View {
             ForEach(Array(store.settings.effects.enumerated()), id: \.element.id) { idx, eff in
                 Section {
                     if eff.isEnabled {
-                        if case .Room(let r) = eff {
-                            Picker("Space", selection: Binding(get: { RoomParams.presets.first(where: { $0.1.size == r.size && $0.1.rt60_s == r.rt60_s })?.0 ?? "Custom" }, set: { name in
-                                guard let p = RoomParams.presets.first(where: { $0.0 == name })?.1 else { return }
-                                store.mutate { s in if idx < s.effects.count { var n = p; n.mix = r.mix; s.effects[idx] = .Room(n) } }
-                            })) {
-                                ForEach(RoomParams.presets, id: \.0) { Text($0.0).tag($0.0) }
-                                Text("Custom").tag("Custom")
-                            }
-                        }
                         ForEach(eff.params) { p in
                             ParamRow(store: store, effectIndex: idx, param: p)
                         }
@@ -67,22 +58,9 @@ struct AddEffectMenu: View {
             ForEach(EffectKind.builtins.filter { store.effectIndex($0) == nil }) { k in
                 Button { store.setEffect(k, on: true) } label: { Label(k.title, systemImage: k.symbol) }
             }
-            Divider()
-            Menu("Audio Units") {
-                if store.audioUnitsLoading {
-                    Text("Loading…")
-                } else if store.audioUnits.isEmpty {
-                    Text("None found")
-                } else {
-                    ForEach(store.audioUnits) { au in
-                        Button(au.name) { store.addAudioUnit(au) }
-                    }
-                }
-            }
         } label: {
             Label("Add Effect", systemImage: "plus")
         }
-        .onAppear { store.loadAudioUnits() }
         .help("Add an effect")
     }
 }

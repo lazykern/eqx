@@ -353,179 +353,6 @@ fn spectrum_silence_is_floor_and_release_decays() {
     assert!(a.compute(1.0).iter().all(|v| v.is_finite()));
 }
 
-fn room_chain(p: RoomParams) -> Chain {
-    let mut chain = Chain::new(SR);
-    chain.apply(&EqSettings { effects: vec![EffectSpec::Room(p)], limiter_ceiling_db: 20.0, ..Default::default() });
-    chain
-}
-
-fn impulse_response(p: RoomParams, secs: f64) -> (Vec<f32>, Vec<f32>) {
-    let mut chain = room_chain(p);
-    let n = (SR * secs) as usize;
-    let mut buf = vec![0.0f32; n * 2];
-    buf[0] = 1.0;
-    buf[1] = 1.0;
-    chain.process_interleaved(&mut buf);
-    (buf.as_chunks::<2>().0.iter().map(|f| f[0]).collect(), buf.as_chunks::<2>().0.iter().map(|f| f[1]).collect())
-}
-
-fn t30_rt60(ir: &[f32]) -> f64 {
-    let mut edc = vec![0.0f64; ir.len()];
-    let mut acc = 0.0;
-    for i in (0..ir.len()).rev() {
-        acc += (ir[i] as f64).powi(2);
-        edc[i] = acc;
-    }
-    let total = edc[0];
-    let db = |i: usize| 10.0 * (edc[i] / total).log10();
-    let t5 = (0..edc.len()).find(|i| db(*i) < -5.0).unwrap();
-    let t35 = (0..edc.len()).find(|i| db(*i) < -35.0).unwrap();
-    (t35 - t5) as f64 / SR * 2.0
-}
-
-#[test]
-fn room_decay_time_matches_rt60_setting() {
-    for rt in [0.5, 1.0, 2.0, 4.0] {
-        let p = RoomParams { enabled: true, size: 1.0, rt60_s: rt, damping: 0.0, predelay_ms: 0.0, mix: 1.0 };
-        let (l, _) = impulse_response(p, rt * 2.5 + 1.0);
-        let measured = t30_rt60(&l[200..]);
-        assert!((measured / rt - 1.0).abs() < 0.25, "rt60 set {rt} measured {measured:.2}");
-    }
-}
-
-#[test]
-fn room_damping_shortens_high_frequency_decay_and_presets_are_ordered() {
-    let base = RoomParams { enabled: true, size: 1.0, rt60_s: 2.0, damping: 0.0, predelay_ms: 0.0, mix: 1.0 };
-    let damped = RoomParams { damping: 0.9, ..base };
-    let (a, _) = impulse_response(base, 4.0);
-    let (b, _) = impulse_response(damped, 4.0);
-    assert!(t30_rt60(&b[200..]) < t30_rt60(&a[200..]));
-    let rts: Vec<f64> = ROOM_PRESETS.iter().map(|(_, p)| p.rt60_s).collect();
-    assert!(rts.windows(2).all(|w| w[0] < w[1]));
-}
-
-#[test]
-fn room_predelay_delays_first_reflection() {
-    let p = RoomParams { enabled: true, size: 1.0, rt60_s: 1.0, damping: 0.2, predelay_ms: 40.0, mix: 1.0 };
-    let (l, _) = impulse_response(p, 1.0);
-    let first = l.iter().position(|x| x.abs() > 1e-6).unwrap();
-    let pre = (0.040 * SR) as usize;
-    assert!(first >= pre, "first energy at {first}, predelay {pre}");
-    assert!(first < pre + 1500, "first energy too late: {first}");
-}
-
-#[test]
-fn room_is_stereo_decorrelated_stable_and_dry_when_mix_zero() {
-    let p = RoomParams { enabled: true, size: 1.0, rt60_s: 1.5, damping: 0.3, predelay_ms: 0.0, mix: 1.0 };
-    let (l, r) = impulse_response(p, 2.0);
-    let diff: f64 = l.iter().zip(&r).map(|(a, b)| ((a - b) as f64).powi(2)).sum();
-    assert!(diff > 1e-6, "channels identical");
-    assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 4.0));
-    let dry = RoomParams { mix: 0.0, ..p };
-    let mut chain = room_chain(dry);
-    let delay = chain.latency_samples() * 2;
-    let orig = sine_stereo(440.0, 0.3, 0.2, 0.2);
-    let mut buf = orig.clone();
-    chain.process_interleaved(&mut buf);
-    assert!(buf[delay..].iter().zip(&orig[..orig.len() - delay]).all(|(a, b)| (a - b).abs() < 1e-6));
-}
-
-#[test]
-fn room_survives_extreme_params_loud_noise_and_toggling() {
-    let extreme = RoomParams { enabled: true, size: 99.0, rt60_s: 9999.0, damping: -5.0, predelay_ms: 1e9, mix: 5.0 };
-    let mut chain = room_chain(extreme);
-    let mut seed = 12345u32;
-    let mut buf: Vec<f32> = (0..96_000)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
-        })
-        .collect();
-    chain.process_interleaved(&mut buf);
-    assert!(buf.iter().all(|x| x.is_finite()));
-    let peak = buf.iter().fold(0f32, |m, x| m.max(x.abs()));
-    assert!(peak < 20.0, "reverb exploded: peak {peak}");
-    let mut off = extreme;
-    off.enabled = false;
-    chain.apply(&EqSettings { effects: vec![EffectSpec::Room(off)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let delay = chain.latency_samples() * 2;
-    let fade = (0.02 * SR) as usize * 2;
-    let mut q = vec![0.0f32; delay + fade + 2000];
-    chain.process_interleaved(&mut q);
-    assert!(q[delay + fade..].iter().all(|x| *x == 0.0));
-}
-
-struct Gain(f32);
-impl BlockProcessor for Gain {
-    fn process(&mut self, buf: &mut [f32]) {
-        buf.iter_mut().for_each(|x| *x *= self.0);
-    }
-}
-
-fn au_spec(enabled: bool) -> EffectSpec {
-    EffectSpec::AudioUnit(AuSpec { enabled, name: "mock".into(), ..Default::default() })
-}
-
-#[test]
-fn audio_unit_slots_run_in_order_after_effects_and_before_limiter() {
-    let mut chain = Chain::new(SR);
-    let delay = chain.latency_samples() * 2;
-    assert!(chain.install_processor(0, Some(Box::new(Gain(0.5)))).is_none());
-    assert!(chain.install_processor(1, Some(Box::new(Gain(4.0)))).is_none());
-    chain.apply(&EqSettings { effects: vec![au_spec(true), au_spec(true)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let mut buf = vec![0.1f32; delay + 8];
-    chain.process_interleaved(&mut buf);
-    assert!(buf[delay..].iter().all(|x| (x - 0.2).abs() < 1e-6));
-    chain.reset();
-    chain.apply(&EqSettings { effects: vec![au_spec(false), au_spec(true)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let mut buf = vec![0.1f32; delay + 8];
-    chain.process_interleaved(&mut buf);
-    assert!(buf[delay..].iter().all(|x| (x - 0.4).abs() < 1e-6));
-    chain.apply(&EqSettings { effects: vec![au_spec(true), au_spec(true)], bypass: true, limiter_ceiling_db: 20.0, ..Default::default() });
-    let fade = (0.02 * SR) as usize * 2;
-    let mut buf = vec![0.1f32; delay + fade + 8];
-    chain.process_interleaved(&mut buf);
-    assert!(buf[delay + fade..].iter().all(|x| (x - 0.1).abs() < 1e-6));
-    chain.reset();
-    chain.apply(&EqSettings { effects: vec![au_spec(true)], limiter_ceiling_db: -6.0, ..Default::default() });
-    let mut buf = vec![0.9f32; delay + 16];
-    chain.process_interleaved(&mut buf);
-    assert!(buf.iter().all(|x| x.abs() <= db_to_lin(-6.0) as f32 + 1e-6));
-}
-
-#[test]
-fn audio_unit_install_returns_previous_and_empty_slot_is_passthrough() {
-    let mut chain = Chain::new(SR);
-    let delay = chain.latency_samples() * 2;
-    chain.apply(&EqSettings { effects: vec![au_spec(true)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let mut buf = vec![0.3f32; delay + 4];
-    chain.process_interleaved(&mut buf);
-    assert!(buf[delay..].iter().all(|x| (*x - 0.3).abs() < 1e-6));
-    chain.install_processor(0, Some(Box::new(Gain(2.0))));
-    let old = chain.install_processor(0, None);
-    assert!(old.is_some());
-    assert!(chain.install_processor(99, None).is_none());
-}
-
-#[test]
-fn audio_unit_spec_json_and_param_editing() {
-    let spec = EffectSpec::AudioUnit(AuSpec {
-        enabled: true,
-        name: "AULowpass".into(),
-        subtype: "lpas".into(),
-        manufacturer: "appl".into(),
-        params: vec![AuParamValue { id: 0, name: "cutoff".into(), min: 10.0, max: 20000.0, value: 6900.0 }],
-    });
-    let s = EqSettings { effects: vec![spec.clone()], ..Default::default() };
-    let back: EqSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-    assert_eq!(back.effects[0], spec);
-    let mut e = spec;
-    e.set_param(0, 1.0e9);
-    assert_eq!(e.params()[0].value, 20000.0);
-    assert_eq!(e.params()[0].name, "cutoff");
-    assert_eq!(e.name(), "AULowpass");
-}
-
 #[test]
 fn tilt_shelf_pivots_around_center_frequency() {
     let center = db(FilterType::TiltShelf, 1000.0, 6.0, 0.707, 1000.0);
@@ -776,7 +603,6 @@ fn effect_toggles_and_level_changes_are_click_free() {
         EffectSpec::Exciter(Default::default()),
         EffectSpec::Loudness(LoudnessParams { amount: 1.0, ..Default::default() }),
         EffectSpec::MagicBoost(MagicBoostParams { amount: 1.0, clarity: 1.0, ..Default::default() }),
-        EffectSpec::Room(RoomParams { mix: 0.6, ..Default::default() }),
     ];
     let mut failures = Vec::new();
     for e in effects {
@@ -787,16 +613,15 @@ fn effect_toggles_and_level_changes_are_click_free() {
         failures.extend(click_failures(&format!("{} toggle", e.name()), &on, &off, 0.2, 0.05));
         failures.extend(click_failures(&format!("{} add/remove", e.name()), &on, &EqSettings::default(), 0.2, 0.05));
     }
-    let level = |makeup: f64, width: f64, mix: f64, room: f64| EqSettings {
+    let level = |makeup: f64, width: f64, mix: f64| EqSettings {
         effects: vec![
             EffectSpec::Compressor(CompressorParams { makeup_db: makeup, ..Default::default() }),
             EffectSpec::Widener(WidenerParams { width, enabled: true }),
             EffectSpec::Tube(TubeParams { drive: 1.0, mix, ..Default::default() }),
-            EffectSpec::Room(RoomParams { mix: room, ..Default::default() }),
         ],
         ..Default::default()
     };
-    failures.extend(click_failures("levels", &level(0.0, 1.0, 0.0, 0.0), &level(12.0, 0.0, 1.0, 0.8), 0.2, 0.05));
+    failures.extend(click_failures("levels", &level(0.0, 1.0, 0.0), &level(12.0, 0.0, 1.0), 0.2, 0.05));
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
@@ -871,7 +696,7 @@ fn removed_bands_and_effects_fade_out_to_exact_passthrough() {
     chain.apply(&EqSettings {
         bands: vec![boost_200(), BandParams { channel: ChannelMode::Side, ..BandParams::new(FilterType::HighShelf, 3000.0, 6.0, 0.7) }],
         correction: Some(correction(-6.0)),
-        effects: vec![EffectSpec::Tube(Default::default()), EffectSpec::Room(Default::default())],
+        effects: vec![EffectSpec::Tube(Default::default()), EffectSpec::Widener(Default::default())],
         limiter_ceiling_db: 20.0,
         ..Default::default()
     });
@@ -885,4 +710,12 @@ fn removed_bands_and_effects_fade_out_to_exact_passthrough() {
     chain.process_interleaved(&mut buf);
     let delay = chain.latency_samples() * 2;
     assert_eq!(&buf[delay..], &orig[..orig.len() - delay]);
+}
+
+#[test]
+fn unknown_or_malformed_effects_are_dropped_not_fatal() {
+    let s: EqSettings = serde_json::from_str(r#"{"preamp_db":-2.0,"effects":[1,"x",{"kind":"Nope"},{"kind":"Widener","width":1.5},{"kind":"Tube","drive":"hot"}]}"#).unwrap();
+    assert_eq!(s.preamp_db, -2.0);
+    assert_eq!(s.effects, vec![EffectSpec::Widener(WidenerParams { width: 1.5, ..Default::default() })]);
+    assert!(serde_json::from_str::<EqSettings>("{}").unwrap().effects.is_empty());
 }

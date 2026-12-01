@@ -1,7 +1,7 @@
 import Foundation
 
 enum EffectKind: String, CaseIterable, Identifiable {
-    case loudness, bass, compressor, crossfeed, widener, room, exciter, tube, magicBoost, audioUnit
+    case loudness, bass, compressor, crossfeed, widener, exciter, tube, magicBoost
     var id: String { rawValue }
 
     var title: String {
@@ -11,11 +11,9 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .compressor: return "Even out volume"
         case .crossfeed: return "Headphone crossfeed"
         case .widener: return "Stereo width"
-        case .room: return "Room"
         case .exciter: return "Clarity"
         case .tube: return "Warmth"
         case .magicBoost: return "Speaker boost"
-        case .audioUnit: return "Audio Unit"
         }
     }
 
@@ -26,11 +24,9 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .compressor: return "Quiet parts louder, loud parts quieter. Good for late night and dialogue."
         case .crossfeed: return "Blends a little of each side into the other, so music sounds less like it is inside your head."
         case .widener: return "Makes the stereo image wider or narrower."
-        case .room: return "Adds the reflections of a room or hall."
         case .exciter: return "Adds high-frequency detail to dull recordings."
         case .tube: return "Gentle analog-style saturation."
         case .magicBoost: return "Louder, clearer sound for laptop and small speakers."
-        case .audioUnit: return "A third-party Audio Unit effect."
         }
     }
 
@@ -41,28 +37,24 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .compressor: return "arrow.down.right.and.arrow.up.left"
         case .crossfeed: return "headphones"
         case .widener: return "arrow.left.and.right"
-        case .room: return "building.columns"
         case .exciter: return "sparkle"
         case .tube: return "flame"
         case .magicBoost: return "laptopcomputer"
-        case .audioUnit: return "puzzlepiece.extension"
         }
     }
 
-    static let builtins: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed, .widener, .room, .exciter, .tube, .magicBoost]
+    static let builtins: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed, .widener, .exciter, .tube, .magicBoost]
 
-    func makeDefault() -> EffectSpec? {
+    func makeDefault() -> EffectSpec {
         switch self {
         case .loudness: return .Loudness(LoudnessParams())
         case .bass: return .BassEnhancer(BassParams())
         case .compressor: return .Compressor(CompressorParams(enabled: true, threshold_db: -24, ratio: 3, attack_ms: 10, release_ms: 200, makeup_db: 4))
         case .crossfeed: return .Crossfeed(CrossfeedParams())
         case .widener: return .Widener(WidenerParams())
-        case .room: return .Room(RoomParams())
         case .exciter: return .Exciter(ExciterParams())
         case .tube: return .Tube(TubeParams())
         case .magicBoost: return .MagicBoost(MagicBoostParams())
-        case .audioUnit: return nil
         }
     }
 }
@@ -83,12 +75,10 @@ private func ms(_ v: Double) -> String { v < 10 ? String(format: "%.1f ms", v) :
 extension EffectSpec {
     var kind: EffectKind {
         switch self {
-        case .AudioUnit: return .audioUnit
         case .Compressor: return .compressor
         case .BassEnhancer: return .bass
         case .Crossfeed: return .crossfeed
         case .Widener: return .widener
-        case .Room: return .room
         case .Exciter: return .exciter
         case .Tube: return .tube
         case .Loudness: return .loudness
@@ -97,8 +87,7 @@ extension EffectSpec {
     }
 
     var title: String {
-        if case .AudioUnit(let a) = self { return a.name.isEmpty ? "Audio Unit" : a.name }
-        return kind.title
+        kind.title
     }
 
     var params: [EffectParam] {
@@ -123,14 +112,6 @@ extension EffectSpec {
             ]
         case .Widener(let p):
             return [EffectParam(label: "Width", value: p.width, range: 0...2, display: pct) { s, v in if case .Widener(var c) = s { c.width = v; s = .Widener(c) } }]
-        case .Room(let p):
-            return [
-                EffectParam(label: "Mix", value: p.mix, range: 0...1, display: pct) { s, v in if case .Room(var c) = s { c.mix = v; s = .Room(c) } },
-                EffectParam(label: "Size", value: p.size, range: 0.3...3, display: { String(format: "%.1f×", $0) }) { s, v in if case .Room(var c) = s { c.size = v; s = .Room(c) } },
-                EffectParam(label: "Decay", value: p.rt60_s, range: 0.1...10, display: { String(format: "%.1f s", $0) }) { s, v in if case .Room(var c) = s { c.rt60_s = v; s = .Room(c) } },
-                EffectParam(label: "Damping", value: p.damping, range: 0...1, display: pct) { s, v in if case .Room(var c) = s { c.damping = v; s = .Room(c) } },
-                EffectParam(label: "Pre-delay", value: p.predelay_ms, range: 0...150, display: ms) { s, v in if case .Room(var c) = s { c.predelay_ms = v; s = .Room(c) } },
-            ]
         case .Exciter(let p):
             return [
                 EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .Exciter(var c) = s { c.amount = v; s = .Exciter(c) } },
@@ -148,12 +129,6 @@ extension EffectSpec {
                 EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .MagicBoost(var c) = s { c.amount = v; s = .MagicBoost(c) } },
                 EffectParam(label: "Clarity", value: p.clarity, range: 0...1, display: pct) { s, v in if case .MagicBoost(var c) = s { c.clarity = v; s = .MagicBoost(c) } },
             ]
-        case .AudioUnit(let a):
-            return a.params.enumerated().map { i, prm in
-                EffectParam(label: prm.name, value: prm.value, range: prm.min...max(prm.max, prm.min + 0.001), display: { String(format: "%.2f", $0) }) { s, v in
-                    if case .AudioUnit(var c) = s, i < c.params.count { c.params[i].value = v; s = .AudioUnit(c) }
-                }
-            }
         }
     }
 }

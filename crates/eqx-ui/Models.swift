@@ -51,22 +51,6 @@ struct BandParams: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct AuParamValue: Codable, Equatable, Identifiable, Sendable {
-    var id: UInt32
-    var name: String
-    var min: Double
-    var max: Double
-    var value: Double
-}
-
-struct AuSpec: Codable, Equatable, Sendable {
-    var enabled: Bool
-    var name: String
-    var subtype: String
-    var manufacturer: String
-    var params: [AuParamValue]
-}
-
 struct CompressorParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var threshold_db: Double = -18.0
@@ -93,23 +77,6 @@ struct WidenerParams: Codable, Equatable, Sendable {
     var width: Double = 1.3
 }
 
-struct RoomParams: Codable, Equatable, Sendable {
-    var enabled: Bool = true
-    var size: Double = 1.0
-    var rt60_s: Double = 0.8
-    var damping: Double = 0.45
-    var predelay_ms: Double = 8.0
-    var mix: Double = 0.2
-
-    static let presets: [(String, RoomParams)] = [
-        ("Small room", RoomParams(enabled: true, size: 0.6, rt60_s: 0.4, damping: 0.5, predelay_ms: 2.0, mix: 0.2)),
-        ("Medium room", RoomParams(enabled: true, size: 1.0, rt60_s: 0.8, damping: 0.45, predelay_ms: 8.0, mix: 0.2)),
-        ("Large hall", RoomParams(enabled: true, size: 1.8, rt60_s: 1.8, damping: 0.35, predelay_ms: 20.0, mix: 0.25)),
-        ("Concert hall", RoomParams(enabled: true, size: 2.4, rt60_s: 2.6, damping: 0.3, predelay_ms: 30.0, mix: 0.3)),
-        ("Cathedral", RoomParams(enabled: true, size: 3.0, rt60_s: 5.5, damping: 0.25, predelay_ms: 45.0, mix: 0.35)),
-    ]
-}
-
 struct ExciterParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var freq: Double = 4500.0
@@ -134,12 +101,10 @@ struct MagicBoostParams: Codable, Equatable, Sendable {
 }
 
 enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
-    case AudioUnit(AuSpec)
     case Compressor(CompressorParams)
     case BassEnhancer(BassParams)
     case Crossfeed(CrossfeedParams)
     case Widener(WidenerParams)
-    case Room(RoomParams)
     case Exciter(ExciterParams)
     case Tube(TubeParams)
     case Loudness(LoudnessParams)
@@ -147,12 +112,10 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
 
     var id: String {
         switch self {
-        case .AudioUnit(let a): return "au-\(a.subtype)-\(a.manufacturer)-\(a.name)"
         case .Compressor: return "comp"
         case .BassEnhancer: return "bass"
         case .Crossfeed: return "crossfeed"
         case .Widener: return "widener"
-        case .Room: return "room"
         case .Exciter: return "exciter"
         case .Tube: return "tube"
         case .Loudness: return "loudness"
@@ -163,12 +126,10 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     var isEnabled: Bool {
         get {
             switch self {
-            case .AudioUnit(let a): return a.enabled
             case .Compressor(let c): return c.enabled
             case .BassEnhancer(let b): return b.enabled
             case .Crossfeed(let c): return c.enabled
             case .Widener(let w): return w.enabled
-            case .Room(let r): return r.enabled
             case .Exciter(let e): return e.enabled
             case .Tube(let t): return t.enabled
             case .Loudness(let l): return l.enabled
@@ -177,12 +138,10 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         }
         set {
             switch self {
-            case .AudioUnit(var a): a.enabled = newValue; self = .AudioUnit(a)
             case .Compressor(var c): c.enabled = newValue; self = .Compressor(c)
             case .BassEnhancer(var b): b.enabled = newValue; self = .BassEnhancer(b)
             case .Crossfeed(var c): c.enabled = newValue; self = .Crossfeed(c)
             case .Widener(var w): w.enabled = newValue; self = .Widener(w)
-            case .Room(var r): r.enabled = newValue; self = .Room(r)
             case .Exciter(var e): e.enabled = newValue; self = .Exciter(e)
             case .Tube(var t): t.enabled = newValue; self = .Tube(t)
             case .Loudness(var l): l.enabled = newValue; self = .Loudness(l)
@@ -197,12 +156,10 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind)
         switch kind {
-        case "AudioUnit": self = .AudioUnit(try AuSpec(from: decoder))
         case "Compressor": self = .Compressor(try CompressorParams(from: decoder))
         case "BassEnhancer": self = .BassEnhancer(try BassParams(from: decoder))
         case "Crossfeed": self = .Crossfeed(try CrossfeedParams(from: decoder))
         case "Widener": self = .Widener(try WidenerParams(from: decoder))
-        case "Room": self = .Room(try RoomParams(from: decoder))
         case "Exciter": self = .Exciter(try ExciterParams(from: decoder))
         case "Tube": self = .Tube(try TubeParams(from: decoder))
         case "Loudness": self = .Loudness(try LoudnessParams(from: decoder))
@@ -215,9 +172,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .AudioUnit(let a):
-            try c.encode("AudioUnit", forKey: .kind)
-            try a.encode(to: encoder)
         case .Compressor(let p):
             try c.encode("Compressor", forKey: .kind)
             try p.encode(to: encoder)
@@ -229,9 +183,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             try p.encode(to: encoder)
         case .Widener(let p):
             try c.encode("Widener", forKey: .kind)
-            try p.encode(to: encoder)
-        case .Room(let p):
-            try c.encode("Room", forKey: .kind)
             try p.encode(to: encoder)
         case .Exciter(let p):
             try c.encode("Exciter", forKey: .kind)
@@ -247,6 +198,11 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             try p.encode(to: encoder)
         }
     }
+}
+
+private struct LenientEffect: Decodable {
+    let value: EffectSpec?
+    init(from decoder: Decoder) throws { value = try? EffectSpec(from: decoder) }
 }
 
 struct Correction: Codable, Equatable, Sendable {
@@ -310,7 +266,7 @@ struct EqSettings: Codable, Equatable, Sendable {
         balance = (try? c.decode(Double.self, forKey: .balance)) ?? 0.0
         limiter_ceiling_db = (try? c.decode(Double.self, forKey: .limiter_ceiling_db)) ?? -0.3
         bypass = (try? c.decode(Bool.self, forKey: .bypass)) ?? false
-        effects = (try? c.decode([EffectSpec].self, forKey: .effects)) ?? []
+        effects = ((try? c.decode([LenientEffect].self, forKey: .effects)) ?? []).compactMap(\.value)
         solo_band = try? c.decodeIfPresent(Int.self, forKey: .solo_band)
     }
 }
@@ -348,13 +304,6 @@ struct OutputItem: Codable, Identifiable, Equatable, Sendable {
     var is_default: Bool
 }
 
-struct AuItem: Codable, Identifiable, Equatable, Sendable {
-    var id: String { "\(subtype)-\(manufacturer)" }
-    var name: String
-    var subtype: String
-    var manufacturer: String
-}
-
 struct AutoEqHit: Codable, Identifiable, Equatable, Sendable {
     var id: String { path }
     var name: String
@@ -369,7 +318,6 @@ struct Response: Codable, Sendable {
     var presets: [String]?
     var status: Status?
     var apps: [AppInfo]?
-    var audio_units: [AuItem]?
     var outputs: [OutputItem]?
     var device_profiles: [String: String]?
     var autoeq_hits: [AutoEqHit]?

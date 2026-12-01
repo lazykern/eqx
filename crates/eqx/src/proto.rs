@@ -38,8 +38,6 @@ pub enum Request {
     ListApps,
     ListOutputs,
     SetOutput { uid: String },
-    ListAudioUnits,
-    AddAudioUnit { subtype: String, manufacturer: String },
     SetAppVolume { key: String, gain: f64 },
     ClearApp { key: String },
     ListDeviceProfiles,
@@ -69,8 +67,6 @@ pub struct Response {
     #[serde(default)]
     pub apps: Option<Vec<AppInfo>>,
     #[serde(default)]
-    pub audio_units: Option<Vec<AuItem>>,
-    #[serde(default)]
     pub outputs: Option<Vec<OutputItem>>,
     #[serde(default)]
     pub device_profiles: Option<BTreeMap<String, String>>,
@@ -96,13 +92,6 @@ pub struct OutputItem {
     pub uid: String,
     pub name: String,
     pub is_default: bool,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
-pub struct AuItem {
-    pub name: String,
-    pub subtype: String,
-    pub manufacturer: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]

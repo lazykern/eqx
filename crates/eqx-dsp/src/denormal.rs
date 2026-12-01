@@ -1,5 +1,5 @@
 /// Enables flush-to-zero (and denormals-are-zero on x86) for the current thread until dropped,
-/// so decaying filter and reverb tails never fall into slow subnormal arithmetic.
+/// so decaying filter tails never fall into slow subnormal arithmetic.
 pub struct FlushDenormals {
     saved: u64,
 }

@@ -4,14 +4,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use eqx_dsp::{AuParamValue, AuSpec, Correction, EffectSpec, EqSettings, MAX_AUS};
+use eqx_dsp::{Correction, EqSettings};
 use eqx_dsp::spectrum::Analyzer;
-use eqx_engine::au::{AuHandle, create_au, list_effect_units};
 use eqx_engine::{AudioProcess, Engine, MAX_APPS, MeterSnapshot, default_output_uid, friendly_app_name, is_virtual_loopback, list_audio_processes, list_output_devices, set_default_output};
 
 use crate::autoeq;
 use crate::presets;
-use crate::proto::{AppInfo, AuItem, AutoEqHit, LoadScope, OutputItem, Request, Response, Status, config_dir, socket_path};
+use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, Response, Status, config_dir, socket_path};
 
 enum Job {
     Rpc(Request, Sender<Response>),
@@ -137,54 +136,6 @@ pub fn prune_stale_pid_keys(volumes: &mut BTreeMap<String, f64>, procs: &[AudioP
     volumes.len() != before
 }
 
-pub struct AuSlot {
-    subtype: String,
-    manufacturer: String,
-    handle: AuHandle,
-    last: Vec<(u32, f64)>,
-}
-
-pub type AuSlots = Vec<Option<AuSlot>>;
-
-pub fn sync_audio_units(engine: &mut Engine, settings: &EqSettings, slots: &mut AuSlots) {
-    let specs: Vec<&AuSpec> = settings.effects.iter().filter_map(|e| if let EffectSpec::AudioUnit(a) = e { Some(a) } else { None }).take(MAX_AUS).collect();
-    slots.resize_with(MAX_AUS, || None);
-    for (k, slot_opt) in slots.iter_mut().enumerate().take(MAX_AUS) {
-        match specs.get(k) {
-            None => {
-                if slot_opt.take().is_some() {
-                    let _ = engine.install_processor(k, None);
-                }
-            }
-            Some(spec) => {
-                let same = slot_opt.as_ref().map(|s| s.subtype == spec.subtype && s.manufacturer == spec.manufacturer).unwrap_or(false);
-                if !same {
-                    if slot_opt.take().is_some() {
-                        let _ = engine.install_processor(k, None);
-                    }
-                    match create_au(&spec.subtype, &spec.manufacturer, engine.sample_rate()) {
-                        Ok((handle, proc)) => {
-                            if engine.install_processor(k, Some(proc)).is_ok() {
-                                *slot_opt = Some(AuSlot { subtype: spec.subtype.clone(), manufacturer: spec.manufacturer.clone(), handle, last: Vec::new() });
-                            }
-                        }
-                        Err(e) => eprintln!("audio unit {}/{}: {e}", spec.subtype, spec.manufacturer),
-                    }
-                }
-                if let Some(slot) = slot_opt.as_mut() {
-                    for p in &spec.params {
-                        if slot.last.iter().find(|(id, _)| *id == p.id).map(|(_, v)| *v) != Some(p.value) {
-                            slot.handle.set_param(p.id, p.value as f32);
-                            slot.last.retain(|(id, _)| *id != p.id);
-                            slot.last.push((p.id, p.value));
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn desired_layout(volumes: &BTreeMap<String, f64>, procs: &[AudioProcess]) -> Layout {
     let own = std::process::id() as i32;
     volumes
@@ -240,11 +191,7 @@ pub fn run(no_menubar: bool) -> i32 {
     if !no_menubar {
         match crate::ui_binary() {
             Some(bin) => supervise_menubar_ui(&bin),
-            None => {
-                if let Some(mtm) = objc2::MainThreadMarker::new() {
-                    crate::menubar::run_main(mtm);
-                }
-            }
+            None => eprintln!("eqx-ui not found; running without a menu bar"),
         }
     }
     let _ = worker.join();
@@ -282,7 +229,6 @@ struct DaemonState {
     active_preset: String,
     engine: Option<Engine>,
     output_name: String,
-    au_slots: AuSlots,
     volumes: BTreeMap<String, f64>,
     device_profiles: BTreeMap<String, String>,
     corrections: BTreeMap<String, Correction>,
@@ -306,11 +252,10 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
 
 fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool) -> Response {
     let s = presets::sanitize(s);
-    if let Some(e) = state.engine.as_mut() {
-        sync_audio_units(e, &s, &mut state.au_slots);
-        if let Err(err) = e.set_settings(s.clone()) {
-            return Response::err(err);
-        }
+    if let Some(e) = state.engine.as_mut()
+        && let Err(err) = e.set_settings(s.clone())
+    {
+        return Response::err(err);
     }
     if persist {
         state.persisted = s.clone();
@@ -423,7 +368,6 @@ fn run_loop() -> i32 {
         active_preset,
         engine: None,
         output_name: String::new(),
-        au_slots: Vec::new(),
         volumes,
         device_profiles,
         corrections,
@@ -458,8 +402,6 @@ fn run_loop() -> i32 {
                     if let Some(e) = state.engine.as_mut() {
                         state.output_name = resolve_output_name(&e.output_uid);
                         let _ = e.set_settings(state.settings.clone());
-                        state.au_slots.clear();
-                        sync_audio_units(e, &state.settings, &mut state.au_slots);
                         apply_gains(e, &state.active_layout, &state.volumes);
                         last_snap = e.meters();
                     } else {
@@ -724,27 +666,6 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Ok(()) => Response::ok(),
             Err(e) => Response::err(e),
         },
-        Request::ListAudioUnits => {
-            let items = list_effect_units().into_iter().map(|u| AuItem { name: u.name, subtype: u.subtype, manufacturer: u.manufacturer }).collect();
-            Response { ok: true, audio_units: Some(items), ..Default::default() }
-        }
-        Request::AddAudioUnit { subtype, manufacturer } => {
-            let n = state.persisted.effects.iter().filter(|e| matches!(e, EffectSpec::AudioUnit(_))).count();
-            if n >= MAX_AUS {
-                return Response::err(format!("at most {MAX_AUS} AudioUnits"));
-            }
-            let Some(info) = list_effect_units().into_iter().find(|u| u.subtype == subtype && u.manufacturer == manufacturer) else {
-                return Response::err(format!("no effect AudioUnit {subtype}/{manufacturer}"));
-            };
-            let sr = state.engine.as_ref().map(|e| e.sample_rate()).unwrap_or(48_000.0);
-            let params: Vec<AuParamValue> = match create_au(&subtype, &manufacturer, sr) {
-                Ok((h, _)) => h.parameters(),
-                Err(e) => return Response::err(e),
-            };
-            let mut s = state.persisted.clone();
-            s.effects.push(EffectSpec::AudioUnit(AuSpec { enabled: true, name: info.name, subtype, manufacturer, params }));
-            apply_settings(state, s, None)
-        }
         Request::ListApps => {
             let own = std::process::id() as i32;
             let mut apps: Vec<AppInfo> = list_audio_processes()
@@ -1042,7 +963,6 @@ mod tests {
             active_preset: "Custom".into(),
             engine: None,
             output_name: String::new(),
-            au_slots: Vec::new(),
             volumes: BTreeMap::new(),
             device_profiles: BTreeMap::new(),
             corrections: BTreeMap::new(),
