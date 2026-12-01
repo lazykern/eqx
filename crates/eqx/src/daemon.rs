@@ -687,7 +687,7 @@ fn patch_settings(current: &EqSettings, patch: serde_json::Value) -> Result<EqSe
 
 fn handle(req: Request, state: &mut DaemonState) -> Response {
     match req {
-        Request::Get => Response { ok: true, settings: Some(state.settings.clone()), ..Default::default() },
+        Request::Get => Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() },
         Request::Set { settings: patch, transient } => {
             let base = if transient { &state.settings } else { &state.persisted };
             let s = match patch_settings(base, patch) {
@@ -1057,6 +1057,8 @@ mod tests {
         assert!(!state.persisted.bypass);
         assert_eq!(state.persisted.preamp_db, -4.0);
         assert!(!state.current_dirty);
+        let got = handle(Request::Get, &mut state).settings.unwrap();
+        assert!(!got.bypass, "get returns the persisted settings so other clients never adopt a transient state");
 
         let r = handle(Request::LoadPreset { name: "Bass boost".into(), scope: LoadScope::FxOnly }, &mut state);
         assert!(r.ok);
