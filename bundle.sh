@@ -1,15 +1,20 @@
 #!/bin/sh
 set -e
 cd "$(dirname "$0")"
-cargo rustc -p eqx --bin eqx --release -- -C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,crates/eqx/Info.plist
+ARCHS="${EQX_ARCHS:-arm64 x86_64}"
 A=target/eqx.app
-rm -rf "$A"
-mkdir -p "$A/Contents/MacOS"
-cp target/release/eqx "$A/Contents/MacOS/eqx"
-mkdir -p /tmp/eqx-swift-cache
-swiftc -O -parse-as-library -target arm64-apple-macosx14.2 -module-cache-path /tmp/eqx-swift-cache \
-  -framework SwiftUI -framework AppKit -framework Foundation -framework Carbon \
-  -o "$A/Contents/MacOS/eqx-ui" crates/eqx-ui/*.swift
+rm -rf "$A" target/universal
+mkdir -p "$A/Contents/MacOS" target/universal /tmp/eqx-swift-cache
+for arch in $ARCHS; do
+  triple=$([ "$arch" = arm64 ] && echo aarch64-apple-darwin || echo x86_64-apple-darwin)
+  cargo rustc -p eqx --bin eqx --release --target "$triple" -- -C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,crates/eqx/Info.plist
+  cp "target/$triple/release/eqx" "target/universal/eqx-$arch"
+  swiftc -O -parse-as-library -target "$arch-apple-macosx14.2" -module-cache-path /tmp/eqx-swift-cache \
+    -framework SwiftUI -framework AppKit -framework Foundation -framework Carbon \
+    -o "target/universal/eqx-ui-$arch" crates/eqx-ui/*.swift
+done
+lipo -create target/universal/eqx-[!u]* -output "$A/Contents/MacOS/eqx"
+lipo -create target/universal/eqx-ui-* -output "$A/Contents/MacOS/eqx-ui"
 mkdir -p "$A/Contents/Resources"
 cp crates/eqx-ui/Resources/DepartureMono-Regular.otf crates/eqx-ui/Resources/DepartureMono-LICENSE.txt "$A/Contents/Resources/"
 rm -rf /tmp/eqx-icon.iconset
@@ -27,6 +32,6 @@ if [ "$1" = "install" ]; then
   cp -R "$A" "$HOME/Applications/eqx.app"
   mkdir -p "$HOME/.local/bin"
   rm -f "$HOME/.local/bin/eqx"
-  cp target/release/eqx "$HOME/.local/bin/eqx"
+  cp "$A/Contents/MacOS/eqx" "$HOME/.local/bin/eqx"
   echo "installed ~/Applications/eqx.app and ~/.local/bin/eqx"
 fi

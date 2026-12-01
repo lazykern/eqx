@@ -545,9 +545,9 @@ fn draw_master_inspector(f: &mut Frame, area: Rect, app: &App) {
             Span::styled("  (A swap, C copy)", Style::default().fg(th.muted)),
         ]),
         Line::from(vec![
-            Span::styled("Bypass  ", Style::default().fg(th.muted)),
+            Span::styled("eqx     ", Style::default().fg(th.muted)),
             Span::styled(
-                if app.settings.bypass { "BYPASSED" } else { "ACTIVE" },
+                if app.settings.bypass { "OFF" } else { "ON" },
                 Style::default().fg(if app.settings.bypass { th.warn } else { th.meter_low }).add_modifier(Modifier::BOLD),
             ),
             Span::styled("  (b)", Style::default().fg(th.muted)),

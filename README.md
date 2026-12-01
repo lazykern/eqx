@@ -34,8 +34,8 @@
 ## Requirements
 
 - macOS 14.2 or later (Core Audio process taps)
-- Apple Silicon (the Swift app is built for arm64)
-- Rust toolchain and the Xcode command line tools (`swiftc`, `codesign`, `iconutil`)
+- Apple Silicon or Intel (`bundle.sh` builds a universal app; set `EQX_ARCHS=arm64` to build one architecture)
+- Rust toolchain with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets, and the Xcode command line tools (`swiftc`, `codesign`, `iconutil`)
 
 ## Install
 
