@@ -1,6 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::biquad::{BandParams, BiquadState, Coeffs, FilterType};
+use crate::oversample::{Factor, Oversampler};
 
 pub const MAX_EFFECTS: usize = 16;
 
@@ -333,10 +334,12 @@ pub struct ExciterState {
     t_hp: Coeffs,
     sm: f64,
     amount: f64,
+    os: Box<[Oversampler; 2]>,
 }
 
 pub struct TubeState {
     p: TubeParams,
+    os: Box<[Oversampler; 2]>,
     dc_x: [f32; 2],
     dc_y: [f32; 2],
     sm: f64,
@@ -400,8 +403,20 @@ fn coef(ms: f64, sr: f64) -> f64 {
     (-1.0 / (ms.max(0.01) * 0.001 * sr)).exp()
 }
 
+fn oversamplers(factor: Factor) -> Box<[Oversampler; 2]> {
+    Box::new([Oversampler::new(factor), Oversampler::new(factor)])
+}
+
 impl EffectState {
     pub fn new(spec: &EffectSpec, sr: f64) -> EffectState {
+        let factor = match spec {
+            EffectSpec::Exciter(_) | EffectSpec::Tube(_) => Factor::X4,
+            _ => Factor::X1,
+        };
+        Self::with_factor(spec, sr, factor)
+    }
+
+    pub(crate) fn with_factor(spec: &EffectSpec, sr: f64, factor: Factor) -> EffectState {
         let sm = smooth_alpha(sr);
         match spec {
             EffectSpec::Compressor(c) => EffectState::Compressor(CompState {
@@ -448,8 +463,9 @@ impl EffectState {
                 t_hp: hp(c.freq, sr),
                 sm,
                 amount: c.amount,
+                os: oversamplers(factor),
             }),
-            EffectSpec::Tube(c) => EffectState::Tube(TubeState { p: *c, dc_x: [0.0; 2], dc_y: [0.0; 2], sm, drive: c.drive, mix: c.mix }),
+            EffectSpec::Tube(c) => EffectState::Tube(TubeState { p: *c, os: oversamplers(factor), dc_x: [0.0; 2], dc_y: [0.0; 2], sm, drive: c.drive, mix: c.mix }),
             EffectSpec::Loudness(c) => EffectState::Loudness(LoudnessState {
                 p: *c,
                 low: Default::default(),
@@ -537,6 +553,14 @@ impl EffectState {
         }
     }
 
+    /// Delay of this effect's output relative to its input, in samples.
+    pub fn latency_samples(&self) -> usize {
+        match self {
+            EffectState::Exciter(ExciterState { os, .. }) | EffectState::Tube(TubeState { os, .. }) => os[0].latency(),
+            _ => 0,
+        }
+    }
+
     #[inline]
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
         if self.enabled() { self.render(l, r) } else { (l, r) }
@@ -598,9 +622,8 @@ impl EffectState {
                 approach(&mut s.amount, s.p.amount, s.sm);
                 let mut out = [l, r];
                 for ch in 0..2 {
-                    let x = out[ch];
-                    let h = s.hp_in[ch].process(&s.c_hp, x);
-                    let sat = (h * 3.0).tanh() + 0.12 * h * h;
+                    let h = s.hp_in[ch].process(&s.c_hp, out[ch]);
+                    let (sat, x) = s.os[ch].process(h, out[ch], |h| (h * 3.0).tanh() + 0.12 * h * h);
                     let clean = s.hp_out[ch].process(&s.c_hp, sat);
                     out[ch] = x + clean * (s.amount as f32) * 0.6;
                 }
@@ -615,8 +638,7 @@ impl EffectState {
                 let mix = s.mix as f32;
                 let mut out = [l, r];
                 for ch in 0..2 {
-                    let x = out[ch];
-                    let shaped = ((x * g + bias).tanh() - bias_off) / g;
+                    let (shaped, x) = s.os[ch].process(out[ch], out[ch], |x| ((x * g + bias).tanh() - bias_off) / g);
                     let dc = shaped - s.dc_x[ch] + 0.995 * s.dc_y[ch];
                     s.dc_x[ch] = shaped;
                     s.dc_y[ch] = dc;

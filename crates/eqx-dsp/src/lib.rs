@@ -1,6 +1,7 @@
 pub mod biquad;
 pub mod chain;
 mod denormal;
+mod oversample;
 pub mod effects;
 pub mod spectrum;
 
