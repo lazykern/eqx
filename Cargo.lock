@@ -393,6 +393,7 @@ version = "0.1.0"
 dependencies = [
  "eqx-dsp",
  "objc2",
+ "objc2-app-kit",
  "objc2-audio-toolbox",
  "objc2-core-audio",
  "objc2-core-audio-types",

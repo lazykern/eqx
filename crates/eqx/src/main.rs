@@ -568,8 +568,41 @@ fn ctl(args: &[String]) -> i32 {
                 }
             };
         }
-        Some("load") if args.len() > 1 => Request::LoadPreset { name: args[1..].join(" ") },
+        Some("load") if args.len() > 1 => {
+            let mut scope = proto::LoadScope::All;
+            let mut parts: Vec<&str> = Vec::new();
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--eq" => scope = proto::LoadScope::EqOnly,
+                    "--fx" => scope = proto::LoadScope::FxOnly,
+                    _ => parts.push(a.as_str()),
+                }
+            }
+            Request::LoadPreset { name: parts.join(" "), scope }
+        }
         Some("save") if args.len() > 1 => Request::SavePreset { name: args[1..].join(" ") },
+        Some("delete-preset") if args.len() > 1 => Request::DeletePreset { name: args[1..].join(" ") },
+        Some("device-profiles") => Request::ListDeviceProfiles,
+        Some("bind-device") if args.len() > 2 => Request::SetDeviceProfile { uid: args[1].clone(), preset: Some(args[2..].join(" ")) },
+        Some("unbind-device") if args.len() > 1 => Request::SetDeviceProfile { uid: args[1].clone(), preset: None },
+        Some("export") => {
+            return match Client::connect().and_then(|mut c| c.call(&Request::Get)) {
+                Ok(r) if r.ok => {
+                    if let Some(s) = r.settings {
+                        print!("{}", autoeq::export_parametric(&s));
+                    }
+                    0
+                }
+                Ok(r) => {
+                    eprintln!("{}", r.error.unwrap_or_default());
+                    1
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            };
+        }
         Some("set") if args.len() > 1 => match serde_json::from_str(&args[1]) {
             Ok(s) => Request::Set { settings: s },
             Err(e) => {
@@ -578,7 +611,7 @@ fn ctl(args: &[String]) -> i32 {
             }
         },
         _ => {
-            eprintln!("usage: eqx ctl status|get|presets|apps|outputs|output <uid>|au-list|au-add <subtype> <manufacturer>|appvol <key> <gain>|appclear <key>|response <hz>|load <name>|save <name>|set '<json>'");
+            eprintln!("usage: eqx ctl status|get|presets|apps|outputs|output <uid>|au-list|au-add <subtype> <manufacturer>|appvol <key> <gain>|appclear <key>|response <hz>|load <name> [--eq|--fx]|save <name>|delete-preset <name>|device-profiles|bind-device <uid> <preset>|unbind-device <uid>|export|set '<json>'");
             return 2;
         }
     };
@@ -594,6 +627,36 @@ fn ctl(args: &[String]) -> i32 {
     }
 }
 
+pub(crate) fn launch_ui(args: &[String]) -> i32 {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("eqx-ui"));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        candidates.push(std::path::PathBuf::from(&home).join("Applications/eqx.app/Contents/MacOS/eqx-ui"));
+    }
+    candidates.push(std::path::PathBuf::from("/Applications/eqx.app/Contents/MacOS/eqx-ui"));
+    let Some(bin) = candidates.into_iter().find(|p| p.exists()) else {
+        eprintln!("eqx-ui binary not found; build with ./bundle.sh or ./bundle.sh install");
+        return 1;
+    };
+    let mut cmd = Command::new(&bin);
+    if args.is_empty() {
+        cmd.arg("--window");
+    } else {
+        cmd.args(args);
+    }
+    match cmd.spawn() {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("failed to launch {}: {e}", bin.display());
+            1
+        }
+    }
+}
+
 fn main() {
     let code = match std::env::args().nth(1).as_deref() {
         Some("selftest") => selftest(),
@@ -602,11 +665,12 @@ fn main() {
         Some("apptest") => apptest(),
         Some("run") | None => daemon::run(std::env::args().any(|a| a == "--no-menubar")),
         Some("tui") => tui::run(),
+        Some("ui") => launch_ui(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("autostart") => autostart(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("autoeq") => autoeq_cmd(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("ctl") => ctl(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some(other) => {
-            eprintln!("unknown command {other}; use: run | tui | ctl | autoeq | autostart | doctor | selftest");
+            eprintln!("unknown command {other}; use: run | tui | ui | ctl | autoeq | autostart | doctor | selftest");
             2
         }
     };

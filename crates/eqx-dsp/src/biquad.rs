@@ -1,5 +1,15 @@
 use std::f64::consts::PI;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ChannelMode {
+    #[default]
+    Stereo,
+    Left,
+    Right,
+    Mid,
+    Side,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FilterType {
     Peak,
@@ -10,6 +20,7 @@ pub enum FilterType {
     BandPass,
     Notch,
     AllPass,
+    TiltShelf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -19,11 +30,13 @@ pub struct BandParams {
     pub gain_db: f64,
     pub q: f64,
     pub enabled: bool,
+    #[serde(default)]
+    pub channel: ChannelMode,
 }
 
 impl BandParams {
     pub fn new(kind: FilterType, freq: f64, gain_db: f64, q: f64) -> Self {
-        Self { kind, freq, gain_db, q, enabled: true }
+        Self { kind, freq, gain_db, q, enabled: true, channel: ChannelMode::Stereo }
     }
 }
 
@@ -108,6 +121,12 @@ impl Coeffs {
                 -2.0 * cos,
                 1.0 - alpha,
             ),
+            FilterType::TiltShelf => {
+                // First-order symmetric tilt centered at `freq` (0 dB at Fc, +/- gain_db/2 at DC/Nyquist).
+                let t = (w0 * 0.5).tan();
+                let a2 = 10f64.powf(p.gain_db / 40.0);
+                (a2 + t, t - a2, 0.0, 1.0 + a2 * t, a2 * t - 1.0, 0.0)
+            }
         };
 
         Coeffs { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }

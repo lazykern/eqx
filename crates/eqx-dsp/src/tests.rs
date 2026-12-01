@@ -92,9 +92,10 @@ fn measured_gain_matches_analytic_response() {
 fn preamp_applies_gain() {
     let mut chain = Chain::new(SR);
     chain.apply(&EqSettings { preamp_db: -6.0206, limiter_ceiling_db: 20.0, ..Default::default() });
-    let mut buf = vec![0.5f32; 8];
+    let delay = chain.latency_samples() * 2;
+    let mut buf = vec![0.5f32; delay + 8];
     chain.process_interleaved(&mut buf);
-    assert!(buf.iter().all(|x| (*x - 0.25).abs() < 1e-4));
+    assert!(buf[delay..].iter().all(|x| (*x - 0.25).abs() < 1e-4));
 }
 
 #[test]
@@ -131,13 +132,16 @@ fn limiter_never_exceeds_ceiling_even_for_huge_boost() {
 fn limiter_is_transparent_below_ceiling_and_survives_nan() {
     let mut chain = Chain::new(SR);
     chain.apply(&EqSettings { limiter_ceiling_db: -0.3, ..Default::default() });
+    let delay = chain.latency_samples() * 2;
     let mut buf = vec![0.2f32, -0.2, 0.1, 0.1];
-    let orig = buf.clone();
+    buf.resize(4 + delay, 0.0);
+    let orig = buf[..4].to_vec();
     chain.process_interleaved(&mut buf);
-    assert_eq!(buf, orig);
+    assert_eq!(&buf[delay..delay + 4], &orig[..]);
     let mut bad = vec![f32::NAN, f32::INFINITY, 0.1, 0.1];
+    bad.resize(4 + delay, 0.1);
     chain.process_interleaved(&mut bad);
-    assert!(bad[2].is_finite() && bad[3].is_finite());
+    assert!(bad.iter().all(|x| x.is_finite()));
 }
 
 #[test]
@@ -145,10 +149,12 @@ fn bypass_is_transparent_and_settings_roundtrip_json() {
     let mut s = EqSettings {
         bands: vec![BandParams::new(FilterType::Peak, 1000.0, 12.0, 1.0)],
         preamp_db: 6.0,
+        auto_preamp: false,
         balance: 0.5,
         limiter_ceiling_db: 6.0,
         bypass: true,
         effects: vec![],
+        solo_band: None,
     };
     let mut chain = Chain::new(SR);
     chain.apply(&s);
@@ -260,23 +266,25 @@ fn widener_width_zero_is_mono_and_one_is_identity() {
     let mut buf = sine_stereo(440.0, 0.4, 0.1, 0.5);
     let orig = buf.clone();
     run_effect(EffectSpec::Widener(WidenerParams { width: 1.0, ..Default::default() }), &mut buf);
-    assert!(buf.iter().zip(&orig).all(|(a, b)| (a - b).abs() < 1e-6));
-    run_effect(EffectSpec::Widener(WidenerParams { width: 0.0, ..Default::default() }), &mut buf);
-    assert!(buf.as_chunks::<2>().0.iter().all(|f| (f[0] - f[1]).abs() < 1e-6));
+    let delay = Limiter::new(SR, 20.0).lookahead_frames() * 2;
+    assert!(buf[delay..].iter().zip(&orig[..orig.len() - delay]).all(|(a, b)| (a - b).abs() < 1e-6));
+    let mut mono_buf = orig.clone();
+    run_effect(EffectSpec::Widener(WidenerParams { width: 0.0, ..Default::default() }), &mut mono_buf);
+    assert!(mono_buf.as_chunks::<2>().0.iter().all(|f| (f[0] - f[1]).abs() < 1e-6));
     let mut wide = orig.clone();
     run_effect(EffectSpec::Widener(WidenerParams { width: 2.0, ..Default::default() }), &mut wide);
     let side = |b: &[f32]| b.as_chunks::<2>().0.iter().map(|f| ((f[0] - f[1]) as f64).abs()).sum::<f64>();
-    assert!((side(&wide) / side(&orig) - 2.0).abs() < 0.01);
+    assert!((side(&wide) / side(&orig) - 2.0).abs() < 0.02);
 }
 
 #[test]
 fn disabled_effects_and_bypass_are_transparent() {
     let orig = sine_stereo(300.0, 0.3, 0.2, 0.3);
-    let mut c = CompressorParams::default();
-    c.enabled = false;
+    let c = CompressorParams { enabled: false, ..Default::default() };
     let mut buf = orig.clone();
     run_effect(EffectSpec::Compressor(c), &mut buf);
-    assert_eq!(buf, orig);
+    let delay = Limiter::new(SR, 20.0).lookahead_frames() * 2;
+    assert_eq!(&buf[delay..], &orig[..orig.len() - delay]);
     let mut chain = Chain::new(SR);
     chain.apply(&EqSettings { effects: vec![EffectSpec::Widener(WidenerParams { width: 0.0, enabled: true })], bypass: true, limiter_ceiling_db: 20.0, ..Default::default() });
     let mut buf = orig.clone();
@@ -413,10 +421,11 @@ fn room_is_stereo_decorrelated_stable_and_dry_when_mix_zero() {
     assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 4.0));
     let dry = RoomParams { mix: 0.0, ..p };
     let mut chain = room_chain(dry);
+    let delay = chain.latency_samples() * 2;
     let orig = sine_stereo(440.0, 0.3, 0.2, 0.2);
     let mut buf = orig.clone();
     chain.process_interleaved(&mut buf);
-    assert!(buf.iter().zip(&orig).all(|(a, b)| (a - b).abs() < 1e-6));
+    assert!(buf[delay..].iter().zip(&orig[..orig.len() - delay]).all(|(a, b)| (a - b).abs() < 1e-6));
 }
 
 #[test]
@@ -437,10 +446,10 @@ fn room_survives_extreme_params_loud_noise_and_toggling() {
     let mut off = extreme;
     off.enabled = false;
     chain.apply(&EqSettings { effects: vec![EffectSpec::Room(off)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let quiet = vec![0.0f32; 2000];
-    let mut q = quiet.clone();
+    let delay = chain.latency_samples() * 2;
+    let mut q = vec![0.0f32; delay + 2000];
     chain.process_interleaved(&mut q);
-    assert_eq!(q, quiet);
+    assert!(q[delay..].iter().all(|x| *x == 0.0));
 }
 
 struct Gain(f32);
@@ -457,22 +466,25 @@ fn au_spec(enabled: bool) -> EffectSpec {
 #[test]
 fn audio_unit_slots_run_in_order_after_effects_and_before_limiter() {
     let mut chain = Chain::new(SR);
+    let delay = chain.latency_samples() * 2;
     assert!(chain.install_processor(0, Some(Box::new(Gain(0.5)))).is_none());
     assert!(chain.install_processor(1, Some(Box::new(Gain(4.0)))).is_none());
     chain.apply(&EqSettings { effects: vec![au_spec(true), au_spec(true)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let mut buf = vec![0.1f32; 8];
+    let mut buf = vec![0.1f32; delay + 8];
     chain.process_interleaved(&mut buf);
-    assert!(buf.iter().all(|x| (x - 0.2).abs() < 1e-6));
+    assert!(buf[delay..].iter().all(|x| (x - 0.2).abs() < 1e-6));
+    chain.reset();
     chain.apply(&EqSettings { effects: vec![au_spec(false), au_spec(true)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let mut buf = vec![0.1f32; 8];
+    let mut buf = vec![0.1f32; delay + 8];
     chain.process_interleaved(&mut buf);
-    assert!(buf.iter().all(|x| (x - 0.4).abs() < 1e-6));
+    assert!(buf[delay..].iter().all(|x| (x - 0.4).abs() < 1e-6));
     chain.apply(&EqSettings { effects: vec![au_spec(true), au_spec(true)], bypass: true, limiter_ceiling_db: 20.0, ..Default::default() });
     let mut buf = vec![0.1f32; 8];
     chain.process_interleaved(&mut buf);
     assert!(buf.iter().all(|x| (x - 0.1).abs() < 1e-6));
+    chain.reset();
     chain.apply(&EqSettings { effects: vec![au_spec(true)], limiter_ceiling_db: -6.0, ..Default::default() });
-    let mut buf = vec![0.9f32; 8];
+    let mut buf = vec![0.9f32; delay + 16];
     chain.process_interleaved(&mut buf);
     assert!(buf.iter().all(|x| x.abs() <= db_to_lin(-6.0) as f32 + 1e-6));
 }
@@ -480,10 +492,11 @@ fn audio_unit_slots_run_in_order_after_effects_and_before_limiter() {
 #[test]
 fn audio_unit_install_returns_previous_and_empty_slot_is_passthrough() {
     let mut chain = Chain::new(SR);
+    let delay = chain.latency_samples() * 2;
     chain.apply(&EqSettings { effects: vec![au_spec(true)], limiter_ceiling_db: 20.0, ..Default::default() });
-    let mut buf = vec![0.3f32; 4];
+    let mut buf = vec![0.3f32; delay + 4];
     chain.process_interleaved(&mut buf);
-    assert!(buf.iter().all(|x| *x == 0.3));
+    assert!(buf[delay..].iter().all(|x| (*x - 0.3).abs() < 1e-6));
     chain.install_processor(0, Some(Box::new(Gain(2.0))));
     let old = chain.install_processor(0, None);
     assert!(old.is_some());
@@ -507,4 +520,124 @@ fn audio_unit_spec_json_and_param_editing() {
     assert_eq!(e.params()[0].value, 20000.0);
     assert_eq!(e.params()[0].name, "cutoff");
     assert_eq!(e.name(), "AULowpass");
+}
+
+#[test]
+fn tilt_shelf_pivots_around_center_frequency() {
+    let center = db(FilterType::TiltShelf, 1000.0, 6.0, 0.707, 1000.0);
+    let low = db(FilterType::TiltShelf, 1000.0, 6.0, 0.707, 20.0);
+    let high = db(FilterType::TiltShelf, 1000.0, 6.0, 0.707, 20_000.0);
+    assert!(center.abs() < 0.05, "center {center}");
+    assert!((low + 3.0).abs() < 0.2, "low {low}");
+    assert!((high - 3.0).abs() < 0.2, "high {high}");
+}
+
+#[test]
+fn channel_mode_routes_left_right_mid_and_side_independently() {
+    let mut band_l = BandParams::new(FilterType::Peak, 1000.0, -12.0, 1.0);
+    band_l.channel = ChannelMode::Left;
+    let mut chain = Chain::new(SR);
+    chain.apply(&EqSettings { bands: vec![band_l], limiter_ceiling_db: 20.0, ..Default::default() });
+    let mut buf = sine_stereo(1000.0, 0.4, 0.4, 0.5);
+    chain.process_interleaved(&mut buf);
+    let g_l = 20.0 * (tail_rms(&buf, 0) / tail_rms(&sine_stereo(1000.0, 0.4, 0.4, 0.5), 0)).log10();
+    let g_r = 20.0 * (tail_rms(&buf, 1) / tail_rms(&sine_stereo(1000.0, 0.4, 0.4, 0.5), 1)).log10();
+    assert!((g_l + 12.0).abs() < 0.2, "left {g_l}");
+    assert!(g_r.abs() < 0.05, "right {g_r}");
+
+    let mut band_side = BandParams::new(FilterType::HighPass, 2000.0, 0.0, 0.707);
+    band_side.channel = ChannelMode::Side;
+    chain.reset();
+    chain.apply(&EqSettings { bands: vec![band_side], limiter_ceiling_db: 20.0, ..Default::default() });
+    let mut stereo = sine_stereo(100.0, 0.4, -0.4, 0.5); // pure side at 100 Hz
+    chain.process_interleaved(&mut stereo);
+    assert!(tail_rms(&stereo, 0) < 0.02, "side should be high-passed");
+    let mut mono = sine_stereo(100.0, 0.4, 0.4, 0.5); // pure mid at 100 Hz
+    chain.reset();
+    chain.process_interleaved(&mut mono);
+    assert!((tail_rms(&mono, 0) - 0.4 / 2f64.sqrt()).abs() < 0.01, "mid should be untouched");
+}
+
+#[test]
+fn auto_preamp_compensates_peak_boost_and_limiter_reports_gr() {
+    let s = EqSettings {
+        bands: vec![BandParams::new(FilterType::Peak, 1000.0, 7.5, 1.0)],
+        auto_preamp: true,
+        ..Default::default()
+    };
+    let eff = s.effective_preamp_db(SR);
+    assert!((eff + 7.5).abs() < 0.3, "effective preamp {eff}");
+
+    let mut chain = Chain::new(SR);
+    chain.apply(&EqSettings { limiter_ceiling_db: -6.0, ..Default::default() });
+    let mut buf = sine_stereo(500.0, 0.9, 0.9, 0.05);
+    chain.process_interleaved(&mut buf);
+    let gr = chain.take_limiter_gr_db();
+    assert!(gr < -4.0, "expected negative GR dB, got {gr}");
+    let ceiling = db_to_lin(-6.0) as f32;
+    assert!(buf.iter().all(|x| x.abs() <= ceiling + 1e-6));
+}
+
+#[test]
+fn parameter_smoothing_avoids_step_discontinuity() {
+    let mut chain = Chain::new(SR);
+    chain.apply(&EqSettings { preamp_db: 0.0, limiter_ceiling_db: 20.0, ..Default::default() });
+    let mut warmup = vec![0.5f32; 512];
+    chain.process_interleaved(&mut warmup);
+    chain.apply(&EqSettings { preamp_db: -12.0, limiter_ceiling_db: 20.0, ..Default::default() });
+    let mut ramp = vec![0.5f32; 3000];
+    chain.process_interleaved(&mut ramp);
+    let max_step = ramp.as_chunks::<2>().0.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0f32, f32::max);
+    assert!(max_step < 0.01, "step jump {max_step} too large");
+    assert!((*ramp.last().unwrap() - 0.5 * db_to_lin(-12.0) as f32).abs() < 0.01);
+}
+
+#[test]
+fn exciter_tube_loudness_and_magic_boost_enhance_cleanly() {
+    // Exciter generates upper harmonics from 5kHz material (2nd @ 10kHz, 3rd @ 15kHz)
+    let mut hi = sine_stereo(5000.0, 0.35, 0.35, 0.5);
+    run_effect(EffectSpec::Exciter(ExciterParams { freq: 4000.0, amount: 0.8, ..Default::default() }), &mut hi);
+    assert!(hi.iter().all(|x| x.is_finite()));
+    assert!(goertzel(&hi, 0, 10_000.0) > 0.002 || goertzel(&hi, 0, 15_000.0) > 0.01);
+
+    // Tube generates 2nd harmonic warmth
+    let mut tube = sine_stereo(500.0, 0.4, 0.4, 0.5);
+    run_effect(EffectSpec::Tube(TubeParams { drive: 0.8, mix: 1.0, ..Default::default() }), &mut tube);
+    assert!(tube.iter().all(|x| x.is_finite()));
+    assert!(goertzel(&tube, 0, 1000.0) > 0.005);
+
+    // Loudness boosts lows and highs relative to 1kHz midrange
+    let mut low = sine_stereo(60.0, 0.2, 0.2, 0.5);
+    run_effect(EffectSpec::Loudness(LoudnessParams { amount: 1.0, ..Default::default() }), &mut low);
+    assert!(20.0 * (tail_rms(&low, 0) / (0.2 / 2f64.sqrt())).log10() > 4.0);
+
+    // MagicBoost boosts quiet signals smoothly without exploding
+    let mut quiet = sine_stereo(150.0, 0.05, 0.05, 0.5);
+    run_effect(EffectSpec::MagicBoost(MagicBoostParams { amount: 0.8, clarity: 0.5, ..Default::default() }), &mut quiet);
+    assert!(quiet.iter().all(|x| x.is_finite() && x.abs() < 1.0));
+    assert!(tail_rms(&quiet, 0) > 0.05 / 2f64.sqrt());
+}
+
+#[test]
+fn solo_band_isolates_only_selected_band() {
+    let mut chain = Chain::new(SR);
+    chain.apply(&EqSettings {
+        bands: vec![
+            BandParams::new(FilterType::Peak, 200.0, 12.0, 2.0),
+            BandParams::new(FilterType::Peak, 2000.0, -12.0, 2.0),
+        ],
+        solo_band: Some(1),
+        limiter_ceiling_db: 20.0,
+        ..Default::default()
+    });
+    let mut low = sine_stereo(200.0, 0.2, 0.2, 0.4);
+    chain.process_interleaved(&mut low);
+    let g_low = 20.0 * (tail_rms(&low, 0) / (0.2 / 2f64.sqrt())).log10();
+    assert!(g_low.abs() < 0.2, "band 0 should be muted when band 1 is soloed, got {g_low}");
+
+    chain.reset();
+    let mut hi = sine_stereo(2000.0, 0.2, 0.2, 0.4);
+    chain.process_interleaved(&mut hi);
+    let g_hi = 20.0 * (tail_rms(&hi, 0) / (0.2 / 2f64.sqrt())).log10();
+    assert!((g_hi + 12.0).abs() < 0.3, "band 1 should remain active at -12dB, got {g_hi}");
 }

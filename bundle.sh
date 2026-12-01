@@ -6,6 +6,10 @@ A=target/eqx.app
 rm -rf "$A"
 mkdir -p "$A/Contents/MacOS"
 cp target/release/eqx "$A/Contents/MacOS/eqx"
+mkdir -p /tmp/eqx-swift-cache
+swiftc -O -parse-as-library -target arm64-apple-macosx14.2 -module-cache-path /tmp/eqx-swift-cache \
+  -framework SwiftUI -framework AppKit -framework Foundation \
+  -o "$A/Contents/MacOS/eqx-ui" crates/eqx-ui/*.swift
 cp crates/eqx/Info.plist "$A/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string eqx" -c "Add :CFBundlePackageType string APPL" -c "Add :LSUIElement bool true" "$A/Contents/Info.plist"
 if [ -z "$EQX_SIGN_ID" ]; then

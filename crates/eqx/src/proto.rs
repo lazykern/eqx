@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -15,6 +16,15 @@ pub fn socket_path() -> PathBuf {
     config_dir().join("eqx.sock")
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LoadScope {
+    #[default]
+    All,
+    EqOnly,
+    FxOnly,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -22,8 +32,9 @@ pub enum Request {
     Get,
     Set { settings: EqSettings },
     ListPresets,
-    LoadPreset { name: String },
+    LoadPreset { name: String, #[serde(default)] scope: LoadScope },
     SavePreset { name: String },
+    DeletePreset { name: String },
     ListApps,
     ListOutputs,
     SetOutput { uid: String },
@@ -31,6 +42,11 @@ pub enum Request {
     AddAudioUnit { subtype: String, manufacturer: String },
     SetAppVolume { key: String, gain: f64 },
     ClearApp { key: String },
+    ListDeviceProfiles,
+    SetDeviceProfile { uid: String, preset: Option<String> },
+    AutoEqSearch { query: String },
+    AutoEqApply { path: String, name: String },
+    Subscribe,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -50,6 +66,17 @@ pub struct Response {
     pub audio_units: Option<Vec<AuItem>>,
     #[serde(default)]
     pub outputs: Option<Vec<OutputItem>>,
+    #[serde(default)]
+    pub device_profiles: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub autoeq_hits: Option<Vec<AutoEqHit>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct AutoEqHit {
+    pub name: String,
+    pub source: String,
+    pub path: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
@@ -69,6 +96,8 @@ pub struct AuItem {
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 pub struct AppInfo {
     pub key: String,
+    #[serde(default)]
+    pub display_name: String,
     pub pid: i32,
     pub running: bool,
     pub controlled: bool,
@@ -78,9 +107,31 @@ pub struct AppInfo {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Status {
     pub output_uid: String,
+    #[serde(default)]
+    pub output_name: String,
+    #[serde(default)]
+    pub active_preset: String,
     pub sample_rate: f64,
     pub in_rms: f64,
     pub out_rms: f64,
+    #[serde(default)]
+    pub in_l_rms: f64,
+    #[serde(default)]
+    pub in_r_rms: f64,
+    #[serde(default)]
+    pub out_l_rms: f64,
+    #[serde(default)]
+    pub out_r_rms: f64,
+    #[serde(default)]
+    pub in_l_peak: f64,
+    #[serde(default)]
+    pub in_r_peak: f64,
+    #[serde(default)]
+    pub out_l_peak: f64,
+    #[serde(default)]
+    pub out_r_peak: f64,
+    #[serde(default)]
+    pub limiter_gr_db: f64,
     pub callbacks: u64,
     pub unsupported: u64,
     #[serde(default)]
@@ -117,6 +168,15 @@ impl Client {
     pub fn connect_to(path: PathBuf) -> Result<Client, String> {
         let conn = open(&path)?;
         Ok(Client { path, conn: Some(conn) })
+    }
+
+    pub fn subscribe_stream(path: &std::path::Path) -> Result<BufReader<UnixStream>, String> {
+        let (reader, mut writer) = open(path)?;
+        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
+        let mut line = serde_json::to_string(&Request::Subscribe).map_err(|e| e.to_string())?;
+        line.push('\n');
+        writer.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(reader)
     }
 
     #[cfg(test)]

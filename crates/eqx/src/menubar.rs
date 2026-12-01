@@ -14,6 +14,7 @@ pub enum Action {
     LoadPreset(String),
     SetOutput(String),
     ToggleLogin,
+    OpenGui,
     OpenTui,
     Quit,
 }
@@ -59,6 +60,7 @@ pub fn model(s: &State) -> Vec<Entry> {
         Entry::Submenu("Presets".into(), s.presets.iter().map(|p| item(p, false, Some(Action::LoadPreset(p.clone())))).collect()),
         Entry::Submenu("Output device".into(), s.outputs.iter().map(|(uid, name, def)| item(name, *def, Some(Action::SetOutput(uid.clone())))).collect()),
         Entry::Separator,
+        Entry::Item(item("Open Studio UI", false, Some(Action::OpenGui))),
         Entry::Item(item("Open editor in Terminal", false, Some(Action::OpenTui))),
         Entry::Item(item("Start at login", s.login, Some(Action::ToggleLogin))),
         Entry::Separator,
@@ -92,7 +94,7 @@ pub fn perform(a: &Action) -> Result<String, String> {
             if r.ok { Ok(format!("equalizer {}", if s.bypass { "off" } else { "on" })) } else { Err(r.error.unwrap_or_default()) }
         }
         Action::LoadPreset(name) => {
-            let r = Client::connect()?.call(&Request::LoadPreset { name: name.clone() })?;
+            let r = Client::connect()?.call(&Request::LoadPreset { name: name.clone(), scope: crate::proto::LoadScope::All })?;
             if r.ok { Ok(format!("loaded {name}")) } else { Err(r.error.unwrap_or_default()) }
         }
         Action::SetOutput(uid) => {
@@ -100,6 +102,13 @@ pub fn perform(a: &Action) -> Result<String, String> {
             if r.ok { Ok("output changed".into()) } else { Err(r.error.unwrap_or_default()) }
         }
         Action::ToggleLogin => crate::set_login_item(!crate::login_item_enabled()),
+        Action::OpenGui => {
+            if crate::launch_ui(&[]) == 0 {
+                Ok("opened".into())
+            } else {
+                Err("eqx-ui binary not found".into())
+            }
+        }
         Action::OpenTui => {
             let dir = crate::proto::config_dir();
             let _ = std::fs::create_dir_all(&dir);
@@ -139,10 +148,10 @@ define_class!(
         fn fire(&self, sender: &NSMenuItem) {
             let idx = sender.tag();
             let action = usize::try_from(idx).ok().and_then(|i| self.ivars().actions.borrow().get(i).cloned());
-            if let Some(a) = action {
-                if let Err(e) = perform(&a) {
-                    eprintln!("menu action {a:?} failed: {e}");
-                }
+            if let Some(a) = action
+                && let Err(e) = perform(&a)
+            {
+                eprintln!("menu action {a:?} failed: {e}");
             }
         }
     }

@@ -50,8 +50,35 @@ pub fn save(name: &str, s: &EqSettings) -> Result<(), String> {
         return Err("invalid preset name (letters, digits, space, - _ only)".into());
     }
     fs::create_dir_all(presets_dir()).map_err(|e| e.to_string())?;
-    let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
+    let mut clean = s.clone();
+    clean.solo_band = None;
+    let text = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
     fs::write(presets_dir().join(format!("{name}.json")), text).map_err(|e| e.to_string())
+}
+
+pub fn delete(name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("invalid preset name".into());
+    }
+    let path = presets_dir().join(format!("{name}.json"));
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())
+    } else if builtin().iter().any(|(n, _)| *n == name) {
+        Err(format!("cannot delete built-in preset {name:?}"))
+    } else {
+        Err(format!("preset {name:?} not found"))
+    }
+}
+
+pub fn load_device_profiles() -> std::collections::BTreeMap<String, String> {
+    fs::read_to_string(config_dir().join("device_profiles.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_device_profiles(m: &std::collections::BTreeMap<String, String>) {
+    let _ = fs::create_dir_all(config_dir());
+    if let Ok(t) = serde_json::to_string_pretty(m) {
+        let _ = fs::write(config_dir().join("device_profiles.json"), t);
+    }
 }
 
 pub fn load_current() -> EqSettings {
@@ -176,6 +203,9 @@ pub fn sanitize(mut s: EqSettings) -> EqSettings {
     s.limiter_ceiling_db = s.limiter_ceiling_db.clamp(-12.0, 6.0);
     s.effects.truncate(eqx_dsp::MAX_EFFECTS);
     s.effects = s.effects.into_iter().map(|e| e.sanitized()).collect();
+    if s.solo_band.is_some_and(|i| i >= s.bands.len()) {
+        s.solo_band = None;
+    }
     s
 }
 
@@ -192,6 +222,7 @@ mod tests {
             limiter_ceiling_db: 100.0,
             bypass: false,
             effects: vec![],
+            ..Default::default()
         });
         assert_eq!(s.bands.len(), eqx_dsp::MAX_BANDS);
         assert!(s.bands.iter().all(|b| b.freq <= 24_000.0 && b.gain_db <= 24.0 && b.q >= 0.1));

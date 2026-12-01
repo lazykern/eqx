@@ -79,6 +79,61 @@ impl Default for RoomParams {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExciterParams {
+    pub enabled: bool,
+    pub freq: f64,
+    pub amount: f64,
+}
+
+impl Default for ExciterParams {
+    fn default() -> Self {
+        Self { enabled: true, freq: 4500.0, amount: 0.35 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TubeParams {
+    pub enabled: bool,
+    pub drive: f64,
+    pub mix: f64,
+}
+
+impl Default for TubeParams {
+    fn default() -> Self {
+        Self { enabled: true, drive: 0.35, mix: 0.5 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoudnessParams {
+    pub enabled: bool,
+    pub amount: f64,
+}
+
+impl Default for LoudnessParams {
+    fn default() -> Self {
+        Self { enabled: true, amount: 0.5 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MagicBoostParams {
+    pub enabled: bool,
+    pub amount: f64,
+    pub clarity: f64,
+}
+
+impl Default for MagicBoostParams {
+    fn default() -> Self {
+        Self { enabled: true, amount: 0.5, clarity: 0.3 }
+    }
+}
+
 pub const ROOM_PRESETS: [(&str, RoomParams); 5] = [
     ("Small room", RoomParams { enabled: true, size: 0.6, rt60_s: 0.4, damping: 0.5, predelay_ms: 2.0, mix: 0.2 }),
     ("Medium room", RoomParams { enabled: true, size: 1.0, rt60_s: 0.8, damping: 0.45, predelay_ms: 8.0, mix: 0.2 }),
@@ -128,6 +183,10 @@ pub enum EffectSpec {
     Crossfeed(CrossfeedParams),
     Widener(WidenerParams),
     Room(RoomParams),
+    Exciter(ExciterParams),
+    Tube(TubeParams),
+    Loudness(LoudnessParams),
+    MagicBoost(MagicBoostParams),
 }
 
 pub struct ParamInfo {
@@ -143,7 +202,7 @@ fn p(name: &str, value: f64, min: f64, max: f64, step: f64) -> ParamInfo {
 }
 
 impl EffectSpec {
-    pub const KINDS: [&'static str; 5] = ["Compressor", "BassEnhancer", "Crossfeed", "Widener", "Room"];
+    pub const KINDS: [&'static str; 9] = ["Compressor", "BassEnhancer", "Crossfeed", "Widener", "Room", "Exciter", "Tube", "Loudness", "MagicBoost"];
 
     pub fn default_for(kind: &str) -> Option<EffectSpec> {
         Some(match kind {
@@ -152,6 +211,10 @@ impl EffectSpec {
             "Crossfeed" => EffectSpec::Crossfeed(Default::default()),
             "Widener" => EffectSpec::Widener(Default::default()),
             "Room" => EffectSpec::Room(Default::default()),
+            "Exciter" => EffectSpec::Exciter(Default::default()),
+            "Tube" => EffectSpec::Tube(Default::default()),
+            "Loudness" => EffectSpec::Loudness(Default::default()),
+            "MagicBoost" => EffectSpec::MagicBoost(Default::default()),
             _ => return None,
         })
     }
@@ -164,6 +227,10 @@ impl EffectSpec {
             EffectSpec::Crossfeed(_) => "Crossfeed",
             EffectSpec::Widener(_) => "Widener",
             EffectSpec::Room(_) => "Room",
+            EffectSpec::Exciter(_) => "Exciter",
+            EffectSpec::Tube(_) => "Tube",
+            EffectSpec::Loudness(_) => "Loudness",
+            EffectSpec::MagicBoost(_) => "MagicBoost",
         }
     }
 
@@ -175,6 +242,10 @@ impl EffectSpec {
             EffectSpec::Crossfeed(c) => c.enabled,
             EffectSpec::Widener(c) => c.enabled,
             EffectSpec::Room(c) => c.enabled,
+            EffectSpec::Exciter(c) => c.enabled,
+            EffectSpec::Tube(c) => c.enabled,
+            EffectSpec::Loudness(c) => c.enabled,
+            EffectSpec::MagicBoost(c) => c.enabled,
         }
     }
 
@@ -186,6 +257,10 @@ impl EffectSpec {
             EffectSpec::Crossfeed(c) => c.enabled = on,
             EffectSpec::Widener(c) => c.enabled = on,
             EffectSpec::Room(c) => c.enabled = on,
+            EffectSpec::Exciter(c) => c.enabled = on,
+            EffectSpec::Tube(c) => c.enabled = on,
+            EffectSpec::Loudness(c) => c.enabled = on,
+            EffectSpec::MagicBoost(c) => c.enabled = on,
         }
     }
 
@@ -209,6 +284,10 @@ impl EffectSpec {
                 p("predelay ms", c.predelay_ms, 0.0, 150.0, 1.0),
                 p("mix", c.mix, 0.0, 1.0, 0.05),
             ],
+            EffectSpec::Exciter(c) => vec![p("freq Hz", c.freq, 2000.0, 12000.0, 250.0), p("amount", c.amount, 0.0, 1.0, 0.05)],
+            EffectSpec::Tube(c) => vec![p("drive", c.drive, 0.0, 1.0, 0.05), p("mix", c.mix, 0.0, 1.0, 0.05)],
+            EffectSpec::Loudness(c) => vec![p("amount", c.amount, 0.0, 1.0, 0.05)],
+            EffectSpec::MagicBoost(c) => vec![p("amount", c.amount, 0.0, 1.0, 0.05), p("clarity", c.clarity, 0.0, 1.0, 0.05)],
         }
     }
 
@@ -235,6 +314,13 @@ impl EffectSpec {
             (EffectSpec::Room(c), 2) => c.damping = v,
             (EffectSpec::Room(c), 3) => c.predelay_ms = v,
             (EffectSpec::Room(c), 4) => c.mix = v,
+            (EffectSpec::Exciter(c), 0) => c.freq = v,
+            (EffectSpec::Exciter(c), 1) => c.amount = v,
+            (EffectSpec::Tube(c), 0) => c.drive = v,
+            (EffectSpec::Tube(c), 1) => c.mix = v,
+            (EffectSpec::Loudness(c), 0) => c.amount = v,
+            (EffectSpec::MagicBoost(c), 0) => c.amount = v,
+            (EffectSpec::MagicBoost(c), 1) => c.clarity = v,
             _ => {}
         }
     }
@@ -274,10 +360,46 @@ pub struct CrossState {
     lp: [BiquadState; 2],
     c_lp: Coeffs,
     gain: f64,
+    delay_l: [f32; 32],
+    delay_r: [f32; 32],
+    pos: usize,
+    delay_len: usize,
 }
 
 pub struct WideState {
     p: WidenerParams,
+}
+
+pub struct ExciterState {
+    p: ExciterParams,
+    hp_in: [BiquadState; 2],
+    hp_out: [BiquadState; 2],
+    c_hp: Coeffs,
+}
+
+pub struct TubeState {
+    p: TubeParams,
+    dc_x: [f32; 2],
+    dc_y: [f32; 2],
+}
+
+pub struct LoudnessState {
+    p: LoudnessParams,
+    low: [BiquadState; 2],
+    high: [BiquadState; 2],
+    c_low: Coeffs,
+    c_high: Coeffs,
+}
+
+pub struct MagicBoostState {
+    p: MagicBoostParams,
+    lp_low: [BiquadState; 2],
+    lp_mid: [BiquadState; 2],
+    c_low: Coeffs,
+    c_mid: Coeffs,
+    env: [f64; 3],
+    att: f64,
+    rel: f64,
 }
 
 pub enum EffectState {
@@ -287,6 +409,10 @@ pub enum EffectState {
     Bass(BassState),
     Crossfeed(CrossState),
     Widener(WideState),
+    Exciter(ExciterState),
+    Tube(TubeState),
+    Loudness(LoudnessState),
+    MagicBoost(MagicBoostState),
 }
 
 fn lp(freq: f64, sr: f64) -> Coeffs {
@@ -295,6 +421,14 @@ fn lp(freq: f64, sr: f64) -> Coeffs {
 
 fn hp(freq: f64, sr: f64) -> Coeffs {
     Coeffs::design(&BandParams::new(FilterType::HighPass, freq, 0.0, std::f64::consts::FRAC_1_SQRT_2), sr)
+}
+
+fn ls(freq: f64, gain_db: f64, sr: f64) -> Coeffs {
+    Coeffs::design(&BandParams::new(FilterType::LowShelf, freq, gain_db, 0.65), sr)
+}
+
+fn hs(freq: f64, gain_db: f64, sr: f64) -> Coeffs {
+    Coeffs::design(&BandParams::new(FilterType::HighShelf, freq, gain_db, std::f64::consts::FRAC_1_SQRT_2), sr)
 }
 
 fn coef(ms: f64, sr: f64) -> f64 {
@@ -319,9 +453,37 @@ impl EffectState {
                 lp: Default::default(),
                 c_lp: lp(c.cutoff, sr),
                 gain: 10f64.powf(c.level_db / 20.0),
+                delay_l: [0.0; 32],
+                delay_r: [0.0; 32],
+                pos: 0,
+                delay_len: ((0.00033 * sr).round() as usize).clamp(1, 31),
             }),
             EffectSpec::Widener(c) => EffectState::Widener(WideState { p: *c }),
             EffectSpec::Room(c) => EffectState::Room(*c),
+            EffectSpec::Exciter(c) => EffectState::Exciter(ExciterState {
+                p: *c,
+                hp_in: Default::default(),
+                hp_out: Default::default(),
+                c_hp: hp(c.freq, sr),
+            }),
+            EffectSpec::Tube(c) => EffectState::Tube(TubeState { p: *c, dc_x: [0.0; 2], dc_y: [0.0; 2] }),
+            EffectSpec::Loudness(c) => EffectState::Loudness(LoudnessState {
+                p: *c,
+                low: Default::default(),
+                high: Default::default(),
+                c_low: ls(90.0, 9.0 * c.amount, sr),
+                c_high: hs(10_000.0, 4.5 * c.amount, sr),
+            }),
+            EffectSpec::MagicBoost(c) => EffectState::MagicBoost(MagicBoostState {
+                p: *c,
+                lp_low: Default::default(),
+                lp_mid: Default::default(),
+                c_low: lp(250.0, sr),
+                c_mid: lp(3500.0, sr),
+                env: [0.0; 3],
+                att: coef(8.0, sr),
+                rel: coef(140.0, sr),
+            }),
         }
     }
 
@@ -343,6 +505,7 @@ impl EffectState {
                 s.p = *c;
                 s.c_lp = lp(c.cutoff, sr);
                 s.gain = 10f64.powf(c.level_db / 20.0);
+                s.delay_len = ((0.00033 * sr).round() as usize).clamp(1, 31);
                 true
             }
             (EffectState::Widener(s), EffectSpec::Widener(c)) => {
@@ -352,6 +515,25 @@ impl EffectState {
             (EffectState::Au, EffectSpec::AudioUnit(_)) => true,
             (EffectState::Room(s), EffectSpec::Room(c)) => {
                 *s = *c;
+                true
+            }
+            (EffectState::Exciter(s), EffectSpec::Exciter(c)) => {
+                s.p = *c;
+                s.c_hp = hp(c.freq, sr);
+                true
+            }
+            (EffectState::Tube(s), EffectSpec::Tube(c)) => {
+                s.p = *c;
+                true
+            }
+            (EffectState::Loudness(s), EffectSpec::Loudness(c)) => {
+                s.p = *c;
+                s.c_low = ls(90.0, 9.0 * c.amount, sr);
+                s.c_high = hs(10_000.0, 4.5 * c.amount, sr);
+                true
+            }
+            (EffectState::MagicBoost(s), EffectSpec::MagicBoost(c)) => {
+                s.p = *c;
                 true
             }
             _ => false,
@@ -395,9 +577,15 @@ impl EffectState {
                 }
                 let fl = s.lp[0].process(&s.c_lp, l);
                 let fr = s.lp[1].process(&s.c_lp, r);
+                let rd = (s.pos + 32 - s.delay_len) & 31;
+                let dl = s.delay_l[rd];
+                let dr = s.delay_r[rd];
+                s.delay_l[s.pos] = fl;
+                s.delay_r[s.pos] = fr;
+                s.pos = (s.pos + 1) & 31;
                 let g = s.gain as f32;
                 let norm = 1.0 / (1.0 + g);
-                ((l + g * fr) * norm, (r + g * fl) * norm)
+                ((l + g * dr) * norm, (r + g * dl) * norm)
             }
             EffectState::Widener(s) => {
                 if !s.p.enabled {
@@ -406,6 +594,78 @@ impl EffectState {
                 let m = (l + r) * 0.5;
                 let sd = (l - r) * 0.5 * s.p.width as f32;
                 (m + sd, m - sd)
+            }
+            EffectState::Exciter(s) => {
+                if !s.p.enabled {
+                    return (l, r);
+                }
+                let mut out = [l, r];
+                for ch in 0..2 {
+                    let x = out[ch];
+                    let h = s.hp_in[ch].process(&s.c_hp, x);
+                    let sat = (h * 3.0).tanh() + 0.12 * h * h;
+                    let clean = s.hp_out[ch].process(&s.c_hp, sat);
+                    out[ch] = x + clean * (s.p.amount as f32) * 0.6;
+                }
+                (out[0], out[1])
+            }
+            EffectState::Tube(s) => {
+                if !s.p.enabled {
+                    return (l, r);
+                }
+                let g = (1.0 + s.p.drive * 4.0) as f32;
+                let bias = (0.08 * s.p.drive) as f32;
+                let bias_off = bias.tanh();
+                let mix = s.p.mix as f32;
+                let mut out = [l, r];
+                for ch in 0..2 {
+                    let x = out[ch];
+                    let shaped = ((x * g + bias).tanh() - bias_off) / g;
+                    let dc = shaped - s.dc_x[ch] + 0.995 * s.dc_y[ch];
+                    s.dc_x[ch] = shaped;
+                    s.dc_y[ch] = dc;
+                    out[ch] = x * (1.0 - mix) + dc * mix;
+                }
+                (out[0], out[1])
+            }
+            EffectState::Loudness(s) => {
+                if !s.p.enabled {
+                    return (l, r);
+                }
+                let mut out = [l, r];
+                for ch in 0..2 {
+                    let y = s.low[ch].process(&s.c_low, out[ch]);
+                    out[ch] = s.high[ch].process(&s.c_high, y);
+                }
+                (out[0], out[1])
+            }
+            EffectState::MagicBoost(s) => {
+                if !s.p.enabled {
+                    return (l, r);
+                }
+                let low_l = s.lp_low[0].process(&s.c_low, l);
+                let low_r = s.lp_low[1].process(&s.c_low, r);
+                let rem_l = l - low_l;
+                let rem_r = r - low_r;
+                let mid_l = s.lp_mid[0].process(&s.c_mid, rem_l);
+                let mid_r = s.lp_mid[1].process(&s.c_mid, rem_r);
+                let high_l = rem_l - mid_l;
+                let high_r = rem_r - mid_r;
+
+                let bands = [(low_l, low_r), (mid_l, mid_r), (high_l, high_r)];
+                let max_boost = [2.2 * s.p.amount, 1.5 * s.p.amount, 1.4 * (s.p.amount + s.p.clarity * 0.5)];
+                let mut gains = [1.0f32; 3];
+                for i in 0..3 {
+                    let lvl = (bands[i].0.abs().max(bands[i].1.abs()) as f64).max(1e-5);
+                    s.env[i] = if lvl > s.env[i] { s.env[i] + (lvl - s.env[i]) * (1.0 - s.att) } else { s.env[i] * s.rel + lvl * (1.0 - s.rel) };
+                    let target = 0.25;
+                    let g = (target / s.env[i].max(0.03)).powf(0.45 * s.p.amount);
+                    gains[i] = g.clamp(0.75, 1.0 + max_boost[i]) as f32;
+                }
+                let clarity = 1.0 + (s.p.clarity as f32) * 0.45;
+                let ol = low_l * gains[0] + mid_l * gains[1] + high_l * gains[2] * clarity;
+                let or = low_r * gains[0] + mid_r * gains[1] + high_r * gains[2] * clarity;
+                (ol, or)
             }
         }
     }

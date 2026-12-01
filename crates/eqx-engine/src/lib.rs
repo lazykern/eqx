@@ -1,7 +1,7 @@
 use std::ffi::{CStr, c_void};
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use eqx_dsp::{BlockProcessor, Chain, EqSettings};
 
@@ -9,6 +9,7 @@ pub mod au;
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2_app_kit::NSRunningApplication;
 use objc2_core_audio::*;
 use objc2_core_audio_types::{AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
@@ -42,9 +43,52 @@ pub struct AudioProcess {
     pub running_output: bool,
 }
 
+pub fn canonical_app_key(bundle_id: &str, pid: i32) -> String {
+    if bundle_id.is_empty() {
+        return format!("pid:{pid}");
+    }
+    let lower = bundle_id.to_ascii_lowercase();
+    if lower.starts_with("com.google.chrome.helper") {
+        return "com.google.Chrome".into();
+    }
+    if lower.starts_with("com.brave.browser.helper") {
+        return "com.brave.Browser".into();
+    }
+    if lower.starts_with("com.microsoft.edgemac.helper") {
+        return "com.microsoft.edgemac".into();
+    }
+    if lower.starts_with("company.thebrowser.browser.helper") {
+        return "company.thebrowser.Browser".into();
+    }
+    if lower.starts_with("org.mozilla.plugincontainer") || lower.starts_with("org.mozilla.firefoxdeveloperedition.plugin") {
+        return "org.mozilla.firefox".into();
+    }
+    if lower.starts_with("com.apple.webkit.") {
+        return "com.apple.Safari".into();
+    }
+    bundle_id.to_string()
+}
+
+pub fn friendly_app_name(pid: i32, bundle_id: &str) -> String {
+    if pid > 0
+        && let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        && let Some(name) = app.localizedName()
+    {
+        let s = name.to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    let key = canonical_app_key(bundle_id, pid);
+    if key.starts_with("pid:") {
+        return format!("Process {pid}");
+    }
+    key.rsplit('.').next().filter(|s| !s.is_empty()).unwrap_or(&key).to_string()
+}
+
 impl AudioProcess {
     pub fn key(&self) -> String {
-        if self.bundle_id.is_empty() { format!("pid:{}", self.pid) } else { self.bundle_id.clone() }
+        canonical_app_key(&self.bundle_id, self.pid)
     }
 }
 
@@ -52,6 +96,15 @@ impl AudioProcess {
 pub struct Meters {
     in_sumsq: AtomicU64,
     out_sumsq: AtomicU64,
+    in_l_sumsq: AtomicU64,
+    in_r_sumsq: AtomicU64,
+    out_l_sumsq: AtomicU64,
+    out_r_sumsq: AtomicU64,
+    in_l_peak: AtomicU32,
+    in_r_peak: AtomicU32,
+    out_l_peak: AtomicU32,
+    out_r_peak: AtomicU32,
+    limiter_gr_db: AtomicU32,
     samples: AtomicU64,
     callbacks: AtomicU64,
     unsupported: AtomicU64,
@@ -63,6 +116,10 @@ pub struct Meters {
 pub struct MeterSnapshot {
     pub in_sumsq: f64,
     pub out_sumsq: f64,
+    pub in_l_sumsq: f64,
+    pub in_r_sumsq: f64,
+    pub out_l_sumsq: f64,
+    pub out_r_sumsq: f64,
     pub samples: u64,
     pub callbacks: u64,
     pub unsupported: u64,
@@ -70,17 +127,68 @@ pub struct MeterSnapshot {
     pub input_buffers: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StereoMeter {
+    pub in_l_rms: f64,
+    pub in_r_rms: f64,
+    pub out_l_rms: f64,
+    pub out_r_rms: f64,
+}
+
+fn atomic_max_f32(slot: &AtomicU32, val: f32) {
+    let mut cur = slot.load(Ordering::Relaxed);
+    loop {
+        let cur_f = f32::from_bits(cur);
+        if val <= cur_f {
+            break;
+        }
+        match slot.compare_exchange_weak(cur, val.to_bits(), Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(next) => cur = next,
+        }
+    }
+}
+
+fn atomic_min_f32(slot: &AtomicU32, val: f32) {
+    let mut cur = slot.load(Ordering::Relaxed);
+    loop {
+        let cur_f = f32::from_bits(cur);
+        if val >= cur_f {
+            break;
+        }
+        match slot.compare_exchange_weak(cur, val.to_bits(), Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(next) => cur = next,
+        }
+    }
+}
+
 impl Meters {
     pub fn snapshot(&self) -> MeterSnapshot {
         MeterSnapshot {
             in_sumsq: f64::from_bits(self.in_sumsq.load(Ordering::Relaxed)),
             out_sumsq: f64::from_bits(self.out_sumsq.load(Ordering::Relaxed)),
+            in_l_sumsq: f64::from_bits(self.in_l_sumsq.load(Ordering::Relaxed)),
+            in_r_sumsq: f64::from_bits(self.in_r_sumsq.load(Ordering::Relaxed)),
+            out_l_sumsq: f64::from_bits(self.out_l_sumsq.load(Ordering::Relaxed)),
+            out_r_sumsq: f64::from_bits(self.out_r_sumsq.load(Ordering::Relaxed)),
             samples: self.samples.load(Ordering::Relaxed),
             callbacks: self.callbacks.load(Ordering::Relaxed),
             unsupported: self.unsupported.load(Ordering::Relaxed),
             tap_sumsq: std::array::from_fn(|i| f64::from_bits(self.tap_sumsq[i].load(Ordering::Relaxed))),
             input_buffers: self.input_buffers.load(Ordering::Relaxed),
         }
+    }
+
+    pub fn take_peaks_and_gr(&self) -> ([f32; 4], f32) {
+        let peaks = [
+            f32::from_bits(self.in_l_peak.swap(0, Ordering::Relaxed)),
+            f32::from_bits(self.in_r_peak.swap(0, Ordering::Relaxed)),
+            f32::from_bits(self.out_l_peak.swap(0, Ordering::Relaxed)),
+            f32::from_bits(self.out_r_peak.swap(0, Ordering::Relaxed)),
+        ];
+        let gr = f32::from_bits(self.limiter_gr_db.swap(0.0f32.to_bits(), Ordering::Relaxed));
+        (peaks, gr)
     }
 }
 
@@ -94,6 +202,20 @@ impl MeterSnapshot {
         let rms_out = ((self.out_sumsq - earlier.out_sumsq) / n).sqrt();
         Some((rms_in, rms_out))
     }
+
+    pub fn window_stereo_since(&self, earlier: &MeterSnapshot) -> Option<StereoMeter> {
+        let samples = self.samples.checked_sub(earlier.samples)?;
+        let frames = (samples / 2) as f64;
+        if frames < 1.0 {
+            return None;
+        }
+        Some(StereoMeter {
+            in_l_rms: ((self.in_l_sumsq - earlier.in_l_sumsq) / frames).max(0.0).sqrt(),
+            in_r_rms: ((self.in_r_sumsq - earlier.in_r_sumsq) / frames).max(0.0).sqrt(),
+            out_l_rms: ((self.out_l_sumsq - earlier.out_l_sumsq) / frames).max(0.0).sqrt(),
+            out_r_rms: ((self.out_r_sumsq - earlier.out_r_sumsq) / frames).max(0.0).sqrt(),
+        })
+    }
 }
 
 struct Rt {
@@ -104,11 +226,16 @@ struct Rt {
     proc_ret: rtrb::Producer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
     spec: rtrb::Producer<f32>,
+    spectrum_enabled: Arc<AtomicBool>,
     gains: Arc<AppGains>,
     ntaps: usize,
     tap_acc: [f64; MAX_APPS + 1],
     in_sumsq: f64,
     out_sumsq: f64,
+    in_l_sumsq: f64,
+    in_r_sumsq: f64,
+    out_l_sumsq: f64,
+    out_r_sumsq: f64,
     scratch: Vec<f32>,
 }
 
@@ -125,6 +252,7 @@ pub struct Engine {
     proc_reclaim: rtrb::Consumer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
     spec_rx: rtrb::Consumer<f32>,
+    spectrum_enabled: Arc<AtomicBool>,
     pub output_uid: String,
     pub sample_rate: f64,
 }
@@ -373,23 +501,59 @@ unsafe extern "C-unwind" fn io_proc(
             }
         }
     }
-    let mut sin = 0f64;
-    for d in dst.iter() {
-        sin += (*d as f64) * (*d as f64);
+    let mut sin_l = 0f64;
+    let mut sin_r = 0f64;
+    let mut in_lp = 0f32;
+    let mut in_rp = 0f32;
+    for pair in dst.as_chunks::<2>().0.iter() {
+        let l = pair[0];
+        let r = pair[1];
+        sin_l += (l as f64) * (l as f64);
+        sin_r += (r as f64) * (r as f64);
+        in_lp = in_lp.max(l.abs());
+        in_rp = in_rp.max(r.abs());
     }
     rt.chain.process_interleaved(dst);
-    let mut sout = 0f64;
+    let gr_db = rt.chain.take_limiter_gr_db();
+    let spec_on = rt.spectrum_enabled.load(Ordering::Relaxed);
+    let mut sout_l = 0f64;
+    let mut sout_r = 0f64;
+    let mut out_lp = 0f32;
+    let mut out_rp = 0f32;
     for (f, pair) in dst.as_chunks::<2>().0.iter().enumerate() {
         let base = f * out_ch;
-        dst_all[base] = pair[0];
-        dst_all[base + 1] = pair[1];
-        let _ = rt.spec.push((pair[0] + pair[1]) * 0.5);
-        sout += (pair[0] as f64) * (pair[0] as f64) + (pair[1] as f64) * (pair[1] as f64);
+        let l = pair[0];
+        let r = pair[1];
+        dst_all[base] = l;
+        dst_all[base + 1] = r;
+        if spec_on {
+            let _ = rt.spec.push((l + r) * 0.5);
+        }
+        sout_l += (l as f64) * (l as f64);
+        sout_r += (r as f64) * (r as f64);
+        out_lp = out_lp.max(l.abs());
+        out_rp = out_rp.max(r.abs());
     }
-    rt.in_sumsq += sin;
+    let sout = sout_l + sout_r;
+    rt.in_sumsq += sin_l + sin_r;
     rt.out_sumsq += sout;
+    rt.in_l_sumsq += sin_l;
+    rt.in_r_sumsq += sin_r;
+    rt.out_l_sumsq += sout_l;
+    rt.out_r_sumsq += sout_r;
     rt.meters.in_sumsq.store(rt.in_sumsq.to_bits(), Ordering::Relaxed);
     rt.meters.out_sumsq.store(rt.out_sumsq.to_bits(), Ordering::Relaxed);
+    rt.meters.in_l_sumsq.store(rt.in_l_sumsq.to_bits(), Ordering::Relaxed);
+    rt.meters.in_r_sumsq.store(rt.in_r_sumsq.to_bits(), Ordering::Relaxed);
+    rt.meters.out_l_sumsq.store(rt.out_l_sumsq.to_bits(), Ordering::Relaxed);
+    rt.meters.out_r_sumsq.store(rt.out_r_sumsq.to_bits(), Ordering::Relaxed);
+    atomic_max_f32(&rt.meters.in_l_peak, in_lp);
+    atomic_max_f32(&rt.meters.in_r_peak, in_rp);
+    atomic_max_f32(&rt.meters.out_l_peak, out_lp);
+    atomic_max_f32(&rt.meters.out_r_peak, out_rp);
+    if gr_db < 0.0 {
+        atomic_min_f32(&rt.meters.limiter_gr_db, gr_db);
+    }
     rt.meters.samples.fetch_add(len as u64, Ordering::Relaxed);
     rt.meters.callbacks.fetch_add(1, Ordering::Relaxed);
     0
@@ -475,6 +639,7 @@ impl Engine {
             let meters = Arc::new(Meters::default());
             let gains = Arc::new(AppGains::new());
             let (spec, spec_rx) = rtrb::RingBuffer::<f32>::new(1 << 15);
+            let spectrum_enabled = Arc::new(AtomicBool::new(false));
             let rt = Box::into_raw(Box::new(Rt {
                 chain,
                 rx,
@@ -483,11 +648,16 @@ impl Engine {
                 proc_ret,
                 meters: meters.clone(),
                 spec,
+                spectrum_enabled: spectrum_enabled.clone(),
                 gains: gains.clone(),
                 ntaps: tap_ids.len(),
                 tap_acc: [0.0; MAX_APPS + 1],
                 in_sumsq: 0.0,
                 out_sumsq: 0.0,
+                in_l_sumsq: 0.0,
+                in_r_sumsq: 0.0,
+                out_l_sumsq: 0.0,
+                out_r_sumsq: 0.0,
                 scratch: vec![0.0; 1 << 16],
             }));
 
@@ -505,7 +675,7 @@ impl Engine {
                 AudioDeviceDestroyIOProcID(agg_id, proc_id);
                 return Err(fail(agg_id, &tap_ids, rt, e));
             }
-            Ok(Engine { tap_ids, gains, app_slots: apps.len(), agg_id, proc_id, rt, tx, reclaim, proc_tx, proc_reclaim, meters, spec_rx, output_uid, sample_rate })
+            Ok(Engine { tap_ids, gains, app_slots: apps.len(), agg_id, proc_id, rt, tx, reclaim, proc_tx, proc_reclaim, meters, spec_rx, spectrum_enabled, output_uid, sample_rate })
         }
     }
 
@@ -538,6 +708,14 @@ impl Engine {
         while let Ok(v) = self.spec_rx.pop() {
             out.push(v);
         }
+    }
+
+    pub fn set_spectrum_enabled(&self, on: bool) {
+        self.spectrum_enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn take_peaks_and_gr(&self) -> ([f32; 4], f32) {
+        self.meters.take_peaks_and_gr()
     }
 
     pub fn meters(&self) -> MeterSnapshot {
@@ -600,5 +778,27 @@ mod tests {
     fn engine_refuses_virtual_loopback_output() {
         let r = Engine::start(Some("EQMOutputCapture".into()), &EqSettings::default(), &[]);
         assert!(r.err().unwrap().contains("virtual loopback"));
+    }
+
+    #[test]
+    fn canonical_app_keys_group_browser_helpers_and_friendly_names_fallback() {
+        assert_eq!(canonical_app_key("com.google.Chrome.helper.renderer", 12), "com.google.Chrome");
+        assert_eq!(canonical_app_key("org.mozilla.plugincontainer", 12), "org.mozilla.firefox");
+        assert_eq!(canonical_app_key("com.apple.WebKit.GPU", 12), "com.apple.Safari");
+        assert_eq!(canonical_app_key("company.thebrowser.Browser.helper", 12), "company.thebrowser.Browser");
+        assert_eq!(canonical_app_key("", 42), "pid:42");
+        assert_eq!(friendly_app_name(-1, "com.spotify.client"), "client");
+        assert_eq!(friendly_app_name(999999, ""), "Process 999999");
+    }
+
+    #[test]
+    fn stereo_meter_window_computes_per_channel_rms() {
+        let a = MeterSnapshot { in_l_sumsq: 0.0, in_r_sumsq: 0.0, out_l_sumsq: 0.0, out_r_sumsq: 0.0, samples: 0, ..Default::default() };
+        let b = MeterSnapshot { in_l_sumsq: 4.0, in_r_sumsq: 16.0, out_l_sumsq: 1.0, out_r_sumsq: 9.0, samples: 8, ..Default::default() };
+        let st = b.window_stereo_since(&a).unwrap();
+        assert!((st.in_l_rms - 1.0).abs() < 1e-12);
+        assert!((st.in_r_rms - 2.0).abs() < 1e-12);
+        assert!((st.out_l_rms - 0.5).abs() < 1e-12);
+        assert!((st.out_r_rms - 1.5).abs() < 1e-12);
     }
 }

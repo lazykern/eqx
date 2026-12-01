@@ -51,7 +51,7 @@ pub fn parse_parametric(text: &str) -> Result<(f64, Vec<BandParams>), String> {
 }
 
 pub fn to_settings(preamp: f64, bands: Vec<BandParams>, base: &EqSettings) -> EqSettings {
-    EqSettings { bands, preamp_db: preamp, ..base.clone() }
+    EqSettings { bands, preamp_db: preamp, auto_preamp: false, ..base.clone() }
 }
 
 pub fn parse_index(text: &str) -> Vec<Entry> {
@@ -84,6 +84,62 @@ fn fetch(url: &str) -> Result<String, String> {
 
 pub fn fetch_index() -> Result<Vec<Entry>, String> {
     Ok(parse_index(&fetch(&format!("{BASE}/INDEX.md"))?))
+}
+
+pub fn fetch_index_cached() -> Result<Vec<Entry>, String> {
+    let cache = crate::proto::config_dir().join("autoeq_index.md");
+    let max_age = std::time::Duration::from_secs(7 * 24 * 3600);
+    if let Ok(meta) = std::fs::metadata(&cache)
+        && let Ok(mod_t) = meta.modified()
+        && mod_t.elapsed().map(|d| d < max_age).unwrap_or(false)
+        && let Ok(text) = std::fs::read_to_string(&cache)
+    {
+        let parsed = parse_index(&text);
+        if !parsed.is_empty() {
+            return Ok(parsed);
+        }
+    }
+    match fetch(&format!("{BASE}/INDEX.md")) {
+        Ok(text) => {
+            let _ = std::fs::create_dir_all(crate::proto::config_dir());
+            let _ = std::fs::write(&cache, &text);
+            Ok(parse_index(&text))
+        }
+        Err(err) => {
+            if let Ok(text) = std::fs::read_to_string(&cache) {
+                let parsed = parse_index(&text);
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+pub fn fetch_entry_by_path(path: &str) -> Result<(f64, Vec<BandParams>), String> {
+    let last = path.rsplit('/').next().ok_or("bad entry path")?;
+    let url = format!("{BASE}/{path}/{last}%20ParametricEQ.txt");
+    parse_parametric(&fetch(&url)?)
+}
+
+pub fn export_parametric(s: &EqSettings) -> String {
+    let mut out = format!("Preamp: {:+.1} dB\n", s.preamp_db);
+    for (i, b) in s.bands.iter().enumerate() {
+        let on = if b.enabled { "ON" } else { "OFF" };
+        let kind = match b.kind {
+            FilterType::Peak => "PK",
+            FilterType::LowShelf => "LSC",
+            FilterType::HighShelf | FilterType::TiltShelf => "HSC",
+            FilterType::LowPass => "LP",
+            FilterType::HighPass => "HP",
+            FilterType::BandPass => "BP",
+            FilterType::Notch => "NO",
+            FilterType::AllPass => "AP",
+        };
+        out.push_str(&format!("Filter {}: {} {} Fc {:.1} Hz Gain {:+.2} dB Q {:.2}\n", i + 1, on, kind, b.freq, b.gain_db, b.q));
+    }
+    out
 }
 
 pub fn fetch_entry(e: &Entry) -> Result<(f64, Vec<BandParams>), String> {
