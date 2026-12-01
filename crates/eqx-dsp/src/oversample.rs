@@ -14,7 +14,7 @@ pub enum Factor {
 }
 
 impl Factor {
-    pub fn latency(self) -> usize {
+    pub const fn latency(self) -> usize {
         match self {
             Factor::X1 => 0,
             Factor::X4 => 2 * M1 - 1 + M2,

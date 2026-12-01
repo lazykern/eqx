@@ -737,3 +737,46 @@ fn band_role_is_optional_and_lenient() {
         assert_eq!(serde_json::from_str::<BandParams>(&j).unwrap().role, role, "{raw}");
     }
 }
+
+fn transition_dip(a: &EqSettings, b: &EqSettings, freq: f64) -> (f64, usize, usize) {
+    let mut chain = Chain::new(SR);
+    chain.apply(a);
+    let before = chain.latency_samples();
+    let mut buf = sine_stereo(freq, 0.1, 0.1, 1.0);
+    let (x, y) = buf.split_at_mut((0.4 * SR) as usize * 2);
+    chain.process_interleaved(x);
+    chain.apply(b);
+    chain.process_interleaved(y);
+    let frames = buf.as_chunks::<2>().0;
+    let rms = |start: usize| (frames[start..start + 64].iter().map(|f| (f[0] as f64).powi(2)).sum::<f64>() / 64.0).sqrt();
+    let fr = |s: f64| (s * SR) as usize;
+    let steady = rms(fr(0.3));
+    let dip = (fr(0.4)..fr(0.95)).step_by(16).map(rms).fold(f64::MAX, f64::min);
+    (dip / steady, before, chain.latency_samples())
+}
+
+#[test]
+fn latent_effect_transitions_have_no_comb_and_constant_latency() {
+    let tube = |enabled| EffectSpec::Tube(TubeParams { enabled, drive: 0.0, mix: 1.0 });
+    let exciter = EffectSpec::Exciter(ExciterParams { amount: 0.0, ..Default::default() });
+    let fx = |effects: Vec<EffectSpec>| EqSettings { effects, limiter_ceiling_db: 20.0, ..Default::default() };
+    let cases = [
+        ("toggle", fx(vec![tube(true)]), fx(vec![tube(false)])),
+        ("add", fx(vec![]), fx(vec![exciter.clone()])),
+        ("swap", fx(vec![EffectSpec::Widener(WidenerParams { width: 1.0, enabled: true })]), fx(vec![tube(true)])),
+        ("behind", fx(vec![exciter.clone()]), fx(vec![exciter.clone(), tube(true)])),
+        ("bypass", fx(vec![exciter.clone()]), EqSettings { bypass: true, ..fx(vec![exciter.clone()]) }),
+    ];
+    let mut failures = Vec::new();
+    for (label, a, b) in &cases {
+        for freq in [2250.0, 3000.0, 9750.0, 10_000.0] {
+            for (dir, from, to) in [("on", a, b), ("off", b, a)] {
+                let (ratio, l0, l1) = transition_dip(from, to, freq);
+                if ratio < 0.9 || l0 != l1 {
+                    failures.push(format!("{label} {dir} @ {freq} Hz: level {ratio:.3}, latency {l0} -> {l1}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

@@ -4,6 +4,8 @@ use crate::biquad::{BandParams, BiquadState, Coeffs, FilterType};
 use crate::oversample::{Factor, Oversampler};
 
 pub const MAX_EFFECTS: usize = 16;
+/// Latency the chain reserves for its effects so enabling or adding one never shifts the output.
+pub const FX_LATENCY: usize = 2 * Factor::X4.latency();
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -409,8 +411,13 @@ fn oversamplers(factor: Factor) -> [Oversampler; 2] {
 
 impl EffectState {
     pub fn new(spec: &EffectSpec, sr: f64) -> EffectState {
+        Self::within(spec, sr, usize::MAX)
+    }
+
+    /// Like `new`, but falls back to 1× when oversampling would exceed `budget` samples of latency.
+    pub fn within(spec: &EffectSpec, sr: f64, budget: usize) -> EffectState {
         let factor = match spec {
-            EffectSpec::Exciter(_) | EffectSpec::Tube(_) => Factor::X4,
+            EffectSpec::Exciter(_) | EffectSpec::Tube(_) if Factor::X4.latency() <= budget => Factor::X4,
             _ => Factor::X1,
         };
         Self::with_factor(spec, sr, factor)
