@@ -203,6 +203,9 @@ pub fn run() -> i32 {
         }
     };
 
+    if app.hold {
+        let _ = client.call(&Request::Hold { on: false });
+    }
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     exit
