@@ -250,6 +250,9 @@ fn load_prefs() -> UiPrefs {
     if let Ok(t) = std::fs::read_to_string(prefs_path()) {
         return toml::from_str(&t).unwrap_or_default();
     }
+    if cfg!(test) {
+        return UiPrefs::default();
+    }
     let legacy = crate::proto::config_dir().join("ui.json");
     let Some(theme) = std::fs::read_to_string(&legacy)
         .ok()
@@ -260,14 +263,13 @@ fn load_prefs() -> UiPrefs {
     };
     let p = UiPrefs { theme, ..Default::default() };
     save_prefs(&p);
-    let _ = std::fs::remove_file(legacy);
+    if prefs_path().exists() {
+        let _ = std::fs::remove_file(legacy);
+    }
     p
 }
 
 fn save_prefs(p: &UiPrefs) {
-    if cfg!(test) {
-        return;
-    }
     let _ = std::fs::create_dir_all(crate::proto::config_dir());
     if let Ok(t) = toml::to_string(p) {
         let _ = std::fs::write(prefs_path(), t);
@@ -312,6 +314,9 @@ pub fn load_accent() -> Color {
 }
 
 pub fn save_accent(value: &str) {
+    if cfg!(test) {
+        return;
+    }
     let mut p = load_prefs();
     p.accent = Some(value.trim().to_ascii_lowercase());
     save_prefs(&p);
@@ -322,6 +327,9 @@ pub fn load_theme() -> Theme {
 }
 
 pub fn save_theme(kind: ThemeKind) {
+    if cfg!(test) {
+        return;
+    }
     let mut p = load_prefs();
     p.theme = kind;
     save_prefs(&p);
