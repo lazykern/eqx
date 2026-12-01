@@ -386,11 +386,18 @@ fn autoeq_cmd(args: &[String]) -> i32 {
                 1
             }
         },
-        Some("search") | Some("apply") if args.len() > 1 => {
+        Some("search") | Some("apply") | Some("save") if args.len() > 1 => {
             let apply_mode = args[0] == "apply";
-            let (pick, query) = match args.last().and_then(|a| a.parse::<usize>().ok()) {
-                Some(n) if args.len() > 2 => (n, args[1..args.len() - 1].join(" ")),
-                _ => (1, args[1..].join(" ")),
+            let save_mode = args[0] == "save";
+            let mut rest: Vec<String> = args[1..].to_vec();
+            let mut save_as: Option<String> = None;
+            if let Some(i) = rest.iter().position(|a| a == "--as") {
+                save_as = rest.get(i + 1).cloned();
+                rest.truncate(i);
+            }
+            let (pick, query) = match rest.last().and_then(|a| a.parse::<usize>().ok()) {
+                Some(n) if rest.len() > 1 => (n, rest[..rest.len() - 1].join(" ")),
+                _ => (1, rest.join(" ")),
             };
             let entries = match autoeq::fetch_index() {
                 Ok(e) => e,
@@ -404,7 +411,7 @@ fn autoeq_cmd(args: &[String]) -> i32 {
                 eprintln!("no AutoEq profile matches {query:?}");
                 return 1;
             }
-            if !apply_mode {
+            if !apply_mode && !save_mode {
                 for (i, h) in hits.iter().take(15).enumerate() {
                     println!("{:>2}. {}  (by {})", i + 1, h.name, h.source);
                 }
@@ -415,6 +422,20 @@ fn autoeq_cmd(args: &[String]) -> i32 {
                 return 1;
             };
             match autoeq::fetch_entry(entry) {
+                Ok((pre, bands)) if save_mode => {
+                    let name = save_as.unwrap_or_else(|| entry.name.clone());
+                    let n = bands.len();
+                    match presets::save(&name, &autoeq::to_settings(pre, bands, &EqSettings::default())) {
+                        Ok(()) => {
+                            println!("saved preset {name:?} from {} (by {}): {n} filters, preamp {pre:+.1} dB", entry.name, entry.source);
+                            0
+                        }
+                        Err(e) => {
+                            eprintln!("{e}");
+                            1
+                        }
+                    }
+                }
                 Ok((pre, bands)) => apply(pre, bands, &format!("{} (by {})", entry.name, entry.source)),
                 Err(e) => {
                     eprintln!("{e}");
@@ -423,7 +444,7 @@ fn autoeq_cmd(args: &[String]) -> i32 {
             }
         }
         _ => {
-            eprintln!("usage: eqx autoeq search <name> | apply <name> [n] | file <ParametricEQ.txt>");
+            eprintln!("usage: eqx autoeq search <name> | apply <name> [n] | save <name> [n] [--as <preset>] | file <ParametricEQ.txt>");
             2
         }
     }

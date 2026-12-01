@@ -46,7 +46,7 @@ cd ..
 | Hosting AudioUnit effects | `u` in the effects panel, or `eqx ctl au-add <subtype> <manufacturer>` |
 | Per-app volume | TUI apps panel, `eqx ctl appvol <bundle-id> 0.5` |
 | Output device switching | `eqx ctl outputs`, `eqx ctl output <uid>`; the engine follows the system default output |
-| Presets | `s` to save, `n/N` to cycle; also `eqx ctl save|load <name>` |
+| Presets | 19 built-in (flat, genre curves, speech, night mode, bass enhancer, spatial); `s` to save, `n/N` to cycle; also `eqx ctl save|load <name>`; `eqx autoeq save "tin hifi p2" --as "Tin HiFi P2"` stores an AutoEQ profile as a preset without changing what you hear |
 | Menu bar icon | on/off, presets, output device, start at login, open the editor in Terminal |
 
 The menu bar icon appears when the daemon runs (`eqx run --no-menubar` to skip it). **Start at login** can be toggled from the menu or with `eqx autostart on|off|status`.
@@ -58,7 +58,7 @@ Not possible without a driver: a named virtual device in System Settings, microp
 ```
 eqx run | tui | doctor | selftest | apptest
 eqx ctl status|get|presets|apps|outputs|output <uid>|au-list|au-add <subtype> <mfr>|appvol <key> <gain>|appclear <key>|response <hz>|load <name>|save <name>|set '<json>'
-eqx autoeq search|apply|file
+eqx autoeq search <name> | apply <name> [n] | save <name> [n] [--as <preset>] | file <ParametricEQ.txt>
 eqx autostart on|off|status
 ```
 
@@ -74,3 +74,7 @@ eqx autostart on|off|status
 - If an app keeps an output open while playing only silence, the silent-tap watchdog may rebuild the engine (at most every 30 s, backing off up to 10 min).
 - Per-app volume is limited to 8 apps.
 - No AirPods head tracking.
+
+## Turning on bass enhancement and spatial audio
+
+In the TUI press `Tab` until the effects panel is focused, then press `2` bass enhancer, `3` crossfeed (headphones), `4` stereo widener or `5` room reverb. `Enter` types an exact value for the selected parameter, `space` switches the effect on or off. The menu bar presets "Bass enhancer", "Spatial - widen" and "Spatial - widen and room" turn them on in one click. These are eqx's own effects; Apple's Spatial Audio / head tracking is not available to a Core Audio tap.

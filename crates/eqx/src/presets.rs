@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use eqx_dsp::{BandParams, BassParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, RoomParams, ROOM_PRESETS};
+use eqx_dsp::{BandParams, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, RoomParams, WidenerParams, ROOM_PRESETS};
 
 use crate::proto::config_dir;
 
@@ -99,6 +99,44 @@ pub fn builtin() -> Vec<(&'static str, EqSettings)> {
         (
             "Headphones - crossfeed",
             EqSettings { effects: vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })], ..Default::default() },
+        ),
+        ("V-shape", graphic([5.0, 4.0, 2.0, -1.0, -3.0, -2.0, 0.0, 3.0, 4.5, 5.0], -6.0)),
+        ("Warm", graphic([3.0, 3.0, 2.0, 1.0, 0.0, -0.5, -1.5, -2.5, -3.5, -4.0], -3.5)),
+        ("Electronic", graphic([5.0, 4.5, 2.0, 0.0, -2.0, 0.0, 1.0, 3.0, 4.0, 4.5], -5.5)),
+        ("Acoustic", graphic([3.0, 2.5, 1.5, 1.0, 1.5, 1.5, 2.5, 3.0, 3.0, 2.0], -3.5)),
+        (
+            "Podcast - speech",
+            EqSettings {
+                bands: vec![band(FilterType::HighPass, 80.0, 0.0, 0.71), band(FilterType::Peak, 200.0, -2.0, 1.0), band(FilterType::Peak, 3000.0, 3.0, 1.0), band(FilterType::HighShelf, 9000.0, -2.0, 0.71)],
+                effects: vec![EffectSpec::Compressor(CompressorParams { threshold_db: -24.0, ratio: 3.0, makeup_db: 3.0, ..Default::default() })],
+                ..Default::default()
+            },
+        ),
+        (
+            "Night - quiet loud parts",
+            EqSettings { effects: vec![EffectSpec::Compressor(CompressorParams { threshold_db: -30.0, ratio: 4.0, makeup_db: 6.0, ..Default::default() })], ..Default::default() },
+        ),
+        (
+            "Bass enhancer",
+            EqSettings { preamp_db: -1.0, effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 80.0, amount: 0.6, ..Default::default() })], ..graphic_10_flat() },
+        ),
+        (
+            "Bass boost with enhancer",
+            EqSettings {
+                effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 90.0, amount: 0.5, ..Default::default() })],
+                ..graphic([4.0, 3.5, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], -4.5)
+            },
+        ),
+        (
+            "Spatial - widen",
+            EqSettings { effects: vec![EffectSpec::Widener(WidenerParams { width: 1.4, ..Default::default() })], ..graphic_10_flat() },
+        ),
+        (
+            "Spatial - widen and room",
+            EqSettings {
+                effects: vec![EffectSpec::Widener(WidenerParams { width: 1.3, ..Default::default() }), EffectSpec::Room(RoomParams { mix: 0.18, ..ROOM_PRESETS[1].1 })],
+                ..graphic_10_flat()
+            },
         ),
         (
             "Headphones - room",

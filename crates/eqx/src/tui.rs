@@ -43,6 +43,15 @@ pub struct Edit {
     pub buf: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Drag {
+    pub kind: EditKind,
+    pub idx: usize,
+    pub start_row: u16,
+    pub start_val: f64,
+    pub moved: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Hit {
     pub bands: Rect,
@@ -80,13 +89,14 @@ pub struct App {
     pub prev_gain: HashMap<String, f64>,
     pub last_edit: Instant,
     pub edit: Option<Edit>,
+    pub drag: Option<Drag>,
     pub hit: std::cell::Cell<Hit>,
 }
 
 impl App {
     pub fn new(settings: EqSettings) -> Self {
         let settings_copy = settings.clone();
-        Self { focus: Focus::Bands, eff_sel: 0, param_sel: 0, apps: Vec::new(), app_sel: 0, au_menu: None, settings, selected: 0, status: None, message: String::new(), prompt: None, preset_names: Vec::new(), preset_idx: 0, sample_rate: 48_000.0, confirmed: settings_copy, confirm: None, prev_gain: HashMap::new(), last_edit: Instant::now() - Duration::from_secs(10), edit: None, hit: std::cell::Cell::new(Hit::default()) }
+        Self { focus: Focus::Bands, eff_sel: 0, param_sel: 0, apps: Vec::new(), app_sel: 0, au_menu: None, settings, selected: 0, status: None, message: String::new(), prompt: None, preset_names: Vec::new(), preset_idx: 0, sample_rate: 48_000.0, confirmed: settings_copy, confirm: None, prev_gain: HashMap::new(), last_edit: Instant::now() - Duration::from_secs(10), edit: None, drag: None, hit: std::cell::Cell::new(Hit::default()) }
     }
 }
 
@@ -687,6 +697,9 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
         return;
     }
     app.message.clear();
+    if matches!(ev.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_)) && app.drag.is_none() {
+        return;
+    }
     let h = app.hit.get();
     let inside = |r: Rect| ev.column >= r.x && ev.column < r.x + r.width && ev.row >= r.y && ev.row < r.y + r.height;
     let panel = if inside(h.bands) {
@@ -695,6 +708,8 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
         Focus::Effects
     } else if inside(h.apps) {
         Focus::Apps
+    } else if app.drag.is_some() {
+        Focus::Bands
     } else {
         return;
     };
@@ -728,9 +743,15 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                             b.kind = TYPES[(i + 1) % TYPES.len()];
                             push(client, app);
                         }
-                        Some(3) => start_edit(app, EditKind::Freq),
-                        Some(4) => start_edit(app, EditKind::Gain),
-                        Some(5) => start_edit(app, EditKind::Q),
+                        Some(c @ 3..=5) => {
+                            let b = &app.settings.bands[idx];
+                            let (kind, start_val) = match c {
+                                3 => (EditKind::Freq, b.freq),
+                                4 => (EditKind::Gain, b.gain_db),
+                                _ => (EditKind::Q, b.q),
+                            };
+                            app.drag = Some(Drag { kind, idx, start_row: ev.row, start_val, moved: false });
+                        }
                         _ => {}
                     }
                 }
@@ -749,6 +770,28 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                         app.app_sel = idx;
                     }
                 }
+            }
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            let Some(mut d) = app.drag else { return };
+            let steps = d.start_row as i32 - ev.row as i32;
+            if steps == 0 && !d.moved {
+                return;
+            }
+            d.moved = true;
+            app.drag = Some(d);
+            let Some(b) = app.settings.bands.get_mut(d.idx) else { return };
+            match d.kind {
+                EditKind::Freq => b.freq = (d.start_val * 1.03f64.powi(steps)).clamp(20.0, 20_000.0),
+                EditKind::Gain => b.gain_db = (d.start_val + 0.5 * steps as f64).clamp(-24.0, 24.0),
+                _ => b.q = (d.start_val * 1.05f64.powi(steps)).clamp(0.1, 18.0),
+            }
+            push(client, app);
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            if let Some(d) = app.drag.take()
+                && !d.moved {
+                    start_edit(app, d.kind);
             }
         }
         _ => {}
@@ -1481,6 +1524,27 @@ mod tests {
 
     fn click(app: &mut App, c: &mut Fake, x: u16, y: u16) {
         handle_mouse(app, c, MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
+        handle_mouse(app, c, MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE });
+    }
+
+    #[test]
+    fn dragging_a_cell_adjusts_value_and_does_not_open_editor() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        render(&app);
+        let h = app.hit.get();
+        let (x, y) = (h.bands.x + 1 + 32, h.bands.y + 2 + 2);
+        let ev = |kind, row| MouseEvent { kind, column: x, row, modifiers: KeyModifiers::NONE };
+        handle_mouse(&mut app, &mut c, ev(MouseEventKind::Down(MouseButton::Left), y));
+        handle_mouse(&mut app, &mut c, ev(MouseEventKind::Drag(MouseButton::Left), y - 1));
+        handle_mouse(&mut app, &mut c, ev(MouseEventKind::Drag(MouseButton::Left), y - 4));
+        assert_eq!(app.settings.bands[2].gain_db, 2.0);
+        handle_mouse(&mut app, &mut c, ev(MouseEventKind::Drag(MouseButton::Left), y + 2));
+        assert_eq!(app.settings.bands[2].gain_db, -1.0);
+        handle_mouse(&mut app, &mut c, ev(MouseEventKind::Up(MouseButton::Left), y + 2));
+        assert!(app.edit.is_none() && app.drag.is_none());
+        handle_mouse(&mut app, &mut c, ev(MouseEventKind::Drag(MouseButton::Left), y));
+        assert_eq!(app.settings.bands[2].gain_db, -1.0);
     }
 
     fn scroll(app: &mut App, c: &mut Fake, kind: MouseEventKind, x: u16, y: u16) {
