@@ -19,7 +19,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        store.refreshForMenu()
         store.start()
         UiPrefs.shared.reload()
         rebuild()
@@ -44,7 +43,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let c = store.settings.correction.map { "\($0.name)\($0.enabled)" } ?? "-"
         let apps = store.apps.prefix(5).map(\.key).joined()
         let fx = store.settings.effects.map { "\($0.title)\($0.isEnabled)" }.joined()
-        return [outs, c, store.library.keys.joined(), store.activePreset, store.presets.joined(), apps, fx,
+        return [outs, c, store.library.keys.joined(), store.activePreset, store.currentOutputName, store.presets.joined(), apps, fx,
                 "\(store.connected)", store.suggestion?.hit.name ?? "", UiPrefs.shared.accent,
                 PinnedPresets.current.joined(separator: ","), store.message].joined(separator: "|")
     }

@@ -62,12 +62,6 @@ enum DaemonLauncher {
 }
 
 extension EqxStore {
-    /// Only `status` (active preset) is fetched on the main thread, with a short timeout; the rest loads in the background.
-    func refreshForMenu() {
-        if let st = SocketClient.call(["cmd": "status"], timeoutMs: 50)?.status { status = st }
-        refreshAll()
-    }
-
     func setEffectEnabled(at idx: Int, on: Bool) {
         mutate { s in if idx < s.effects.count { s.effects[idx].isEnabled = on } }
     }

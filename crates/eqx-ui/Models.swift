@@ -326,6 +326,26 @@ struct Status: Codable, Sendable {
     var out_l_peak: Double = 0.0
     var out_r_peak: Double = 0.0
     var spectrum: [Float] = []
+    var rev: UInt64? = nil
+    var hold: Bool? = nil
+    var compare: String? = nil
+}
+
+struct StateEvent: Decodable, Sendable {
+    var event: String
+    var rev: UInt64
+    var settings: EqSettings
+    var live: EqSettings?
+    var active_preset: String
+    var hold: Bool
+    var compare: String?
+    var match_loudness: Bool
+    var stored_slots: [String]
+    var presets: [String]?
+    var corrections: [String: Correction]?
+    var library: [String: Correction]?
+    var device_profiles: [String: String]?
+    var app_volumes: [String: Double]?
 }
 
 struct AppInfo: Codable, Identifiable, Equatable, Sendable {
@@ -369,6 +389,8 @@ struct Response: Codable, Sendable {
     var corrections: [String: Correction]?
     var library: [String: Correction]?
     var login: Bool?
+    var rev: UInt64?
+    var code: String?
 }
 
 struct BiquadEval {

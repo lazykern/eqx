@@ -51,11 +51,11 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         installMainMenu()
         NSApp.applicationIconImage = PixelArt.appIcon(size: 512)
-        if isAgent { store.refreshAll() } else { store.start() }
+        if isAgent { store.connect() } else { store.start() }
         if isAgent {
             DaemonLauncher.ownsMenuBar = true
             installStatusItem()
-            GlobalHotKey.action = { [weak self] in self?.store.toggleEnabledFromDaemon() }
+            GlobalHotKey.action = { [weak self] in self?.store.toggleEnabled() }
             hotKey = GlobalHotKey(keyCode: UInt32(kVK_ANSI_E), modifiers: UInt32(cmdKey | optionKey | controlKey))
             if managed {
                 Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
@@ -70,7 +70,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         store.endTransientModes(sync: true)
-        store.stop()
+        store.shutdown()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -198,7 +198,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var lastIconState: Int = -1
 
     private func updateIcon() {
-        let state = store.isLive && !store.connected ? 2 : (store.settings.bypass ? 1 : 0)
+        let state = !store.connected ? 2 : (store.settings.bypass || store.holdBypass ? 1 : 0)
         guard state != lastIconState, let btn = statusItem?.button else { return }
         lastIconState = state
         let img = PixelArt.menuBarIcon()

@@ -31,12 +31,13 @@ final class EqxStore {
     var redoStack: [EqSettings] = []
     var message: String = ""
 
-    // Compare (A/B) and hold-to-bypass. While comparing, `settings` is the slot being heard and edited.
+    /// Hold, compare and level matching live in the daemon; these mirror its pushed state.
     var comparing = false
     var compareIsB = false
-    var compareOther: EqSettings? = nil
     var levelMatch = true
     var holdBypass = false
+    private var holdPressed = false
+    private var activePresetName = ""
 
     var peakOutL: Double = -90.0
     var peakOutR: Double = -90.0
@@ -46,16 +47,41 @@ final class EqxStore {
 
     private var prevAppGains: [String: Double] = [:]
     private var iconCache: [String: NSImage] = [:]
-    private var subscription: SocketClient.Subscription?
-    private var pushWorkItem: DispatchWorkItem?
-    private var refreshTimer: Timer?
-    private var lastLocalEdit = Date.distantPast
     private var lastPeakUpdate = Date()
 
-    var activePreset: String {
-        let p = status?.active_preset ?? ""
-        return p.isEmpty ? "Custom" : p
+    private var events: SocketClient.Subscription?
+    private var meters: SocketClient.Subscription?
+    private var eventsGen = 0
+    private var metersGen = 0
+    private var awaitingFullState = true
+    private var listTimer: Timer?
+    private var listsLoading = false
+    private var lastOutputUid = ""
+
+    // Write pipeline: one request in flight at a time, so each `set` carries the rev of the previous reply.
+    private struct Op {
+        let make: @MainActor () -> [String: Any]?
+        let done: @MainActor (Response?) -> Void
+        var isSet = false
     }
+    private var ops: [Op] = []
+    private var inFlight = false
+    private var dirty = false
+    private var setQueued = false
+    private var sendTimer: DispatchWorkItem?
+    private var epoch = 0
+    private var rev: UInt64 = 0
+    private var daemonSettings: EqSettings? = nil
+    private var stash: (rev: UInt64, settings: EqSettings)? = nil
+    private let opQueue = DispatchQueue(label: "eqx.ops", qos: .userInitiated)
+
+    private var appVolumes: [String: Double]? = nil
+    private var appWrites = 0
+    private var appAckRev: UInt64 = 0
+    private var appStash: (rev: UInt64, volumes: [String: Double])? = nil
+    private let appQueue = DispatchQueue(label: "eqx.apps", qos: .userInitiated)
+
+    var activePreset: String { activePresetName.isEmpty ? "Custom" : activePresetName }
 
     var currentOutput: OutputItem? { outputs.first(where: { $0.is_default }) }
 
@@ -66,48 +92,164 @@ final class EqxStore {
 
     var currentOutputUid: String { status?.output_uid.isEmpty == false ? status!.output_uid : (currentOutput?.uid ?? "") }
 
-    /// Live updates (meters, spectrum, metadata polling). The menu bar agent only runs them while visible.
-    var isLive: Bool { subscription != nil }
+    /// True while a window or the menu is visible: meters, spectrum and the apps/outputs lists update.
+    var isLive: Bool { meters != nil }
+
+    private var busy: Bool { dirty || setQueued || inFlight || !ops.isEmpty }
+
+    // MARK: Subscriptions
+
+    /// Keeps an events-only subscription open for the app's lifetime: settings, modes and lists are pushed, no meters.
+    func connect() {
+        guard events == nil else { return }
+        eventsGen += 1
+        let gen = eventsGen
+        awaitingFullState = true
+        let sub = SocketClient.Subscription(events: true, meters: false)
+        events = sub
+        sub.start { [weak self] frame in
+            Task { @MainActor [weak self] in
+                guard let self, self.eventsGen == gen else { return }
+                switch frame {
+                case nil:
+                    self.connected = false
+                    self.awaitingFullState = true
+                case .status(let st)?:
+                    self.connected = true
+                    self.applyStatus(st)
+                case .state(let ev)?:
+                    self.connected = true
+                    self.applyState(ev)
+                }
+            }
+        }
+    }
 
     func start() {
-        guard subscription == nil else { return }
-        refreshAll()
-        let sub = SocketClient.Subscription()
-        subscription = sub
-        sub.start { [weak self] st in
+        connect()
+        guard meters == nil else { return }
+        metersGen += 1
+        let gen = metersGen
+        let sub = SocketClient.Subscription(events: false, meters: true)
+        meters = sub
+        sub.start { [weak self] frame in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let wasConnected = self.connected
-                self.status = st
-                self.connected = st != nil
-                if let st { self.updatePeaks(st) }
-                if !wasConnected && self.connected { self.refreshAll() }
+                guard let self, self.metersGen == gen, case .status(let st)? = frame else { return }
+                self.applyStatus(st)
+                self.updatePeaks(st)
             }
         }
-        let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshMetadata() }
+        refreshAll()
+        let t = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshAll() }
         }
         RunLoop.main.add(t, forMode: .common)
-        refreshTimer = t
+        listTimer = t
     }
 
+    /// Drops meters and list polling; the events subscription stays so the menu bar icon tracks the daemon.
     func stop() {
-        subscription?.stop()
-        subscription = nil
-        refreshTimer?.invalidate()
-        refreshTimer = nil
+        metersGen += 1
+        meters?.stop()
+        meters = nil
+        listTimer?.invalidate()
+        listTimer = nil
     }
 
-    /// Toggles processing from fresh daemon state; used by the global shortcut when the UI may be stale.
-    func toggleEnabledFromDaemon() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard var s = SocketClient.call(["cmd": "get"])?.settings else { return }
-            s.bypass.toggle()
-            let r = SocketClient.callSet(settings: s)
-            Task { @MainActor [weak self] in
-                if let st = r?.settings { self?.settings = st } else { self?.settings.bypass = s.bypass }
-            }
+    func shutdown() {
+        stop()
+        eventsGen += 1
+        events?.stop()
+        events = nil
+    }
+
+    private func applyStatus(_ st: Status) {
+        status = st
+        if st.output_uid != lastOutputUid {
+            lastOutputUid = st.output_uid
+            refreshOutputs()
         }
+        if st.output_uid != suggestionCheckedFor { checkSuggestion(uid: st.output_uid, name: st.output_name) }
+    }
+
+    private func applyState(_ ev: StateEvent) {
+        let full = awaitingFullState
+        awaitingFullState = false
+        if let p = ev.presets { presets = p }
+        if let c = ev.corrections { corrections = c }
+        if let l = ev.library { library = l }
+        if let d = ev.device_profiles { deviceProfiles = d }
+        if let v = ev.app_volumes { receiveAppVolumes(v, rev: ev.rev) }
+        activePresetName = ev.active_preset
+        holdBypass = holdPressed || ev.hold
+        comparing = ev.compare != nil
+        compareIsB = ev.compare == "b"
+        levelMatch = ev.match_loudness
+
+        if full {
+            epoch += 1
+            sendTimer?.cancel()
+            dirty = false
+            setQueued = false
+            ops.removeAll { $0.isSet }
+            stash = nil
+            adopt(ev.settings, rev: ev.rev)
+            if ev.hold && !holdPressed { enqueue(["cmd": "hold", "on": false]) }
+        } else if busy {
+            if ev.rev > (stash?.rev ?? 0) { stash = (ev.rev, ev.settings) }
+        } else if ev.rev >= rev {
+            adopt(ev.settings, rev: ev.rev)
+        }
+    }
+
+    private func adopt(_ s: EqSettings, rev r: UInt64) {
+        rev = r
+        daemonSettings = s
+        guard s != settings else { return }
+        settings = s
+        if let sel = selectedBandIndex, sel >= s.bands.count {
+            selectedBandIndex = s.bands.isEmpty ? nil : s.bands.count - 1
+        }
+    }
+
+    /// Adopts the daemon state carried by a reply. Local edits made while it was in flight are kept
+    /// and rebased onto it, so keys this UI did not touch pick up changes made elsewhere.
+    private func accept(_ r: Response) {
+        guard let s = r.settings, let rv = r.rev, rv >= rev else { return }
+        if dirty || setQueued {
+            settings = Self.rebase(settings, from: daemonSettings ?? s, onto: s)
+            rev = rv
+            daemonSettings = s
+        } else {
+            adopt(s, rev: rv)
+        }
+    }
+
+    private func settle() {
+        guard !busy, let st = stash else { return }
+        stash = nil
+        if st.rev > rev { adopt(st.settings, rev: st.rev) }
+    }
+
+    /// Takes the daemon's settings after a stale or failed write instead of re-applying the edit.
+    private func resync() {
+        sendTimer?.cancel()
+        dirty = false
+        setQueued = false
+        ops.removeAll { $0.isSet }
+        enqueue(["cmd": "get"]) { [weak self] r in
+            guard let self, let s = r?.settings, let rv = r?.rev else { return }
+            self.adopt(s, rev: rv)
+        }
+    }
+
+    private func clientMessage(_ r: Response?, _ fallback: String) {
+        if let r, !r.ok { message = r.error ?? fallback }
+    }
+
+    func clearClip() {
+        clipL = false
+        clipR = false
     }
 
     private func updatePeaks(_ s: Status) {
@@ -128,60 +270,149 @@ final class EqxStore {
             let d = Float(dt * 18.0)
             for i in 0..<s.spectrum.count { spectrumPeaks[i] = max(s.spectrum[i], spectrumPeaks[i] - d) }
         }
-        if s.output_uid != suggestionCheckedFor { checkSuggestion(uid: s.output_uid, name: s.output_name) }
     }
 
-    func clearClip() {
-        clipL = false
-        clipR = false
-    }
+    // MARK: Lists not covered by state frames
 
+    /// Outputs and apps are not pushed; they are fetched in the background on open and every few seconds while visible.
     func refreshAll() {
-        fetchMetadata(includeSettings: true)
-    }
-
-    func refreshMetadata() {
-        fetchMetadata(includeSettings: Date().timeIntervalSince(lastLocalEdit) > 1.2 && !comparing && !holdBypass)
-    }
-
-    func refreshNow() {
-        apply(Self.fetch(includeSettings: true, timeoutMs: 300))
-    }
-
-    private typealias Snapshot = (g: Response?, p: Response?, a: Response?, o: Response?, d: Response?, c: Response?, st: Response?)
-
-    nonisolated private static func fetch(includeSettings: Bool, timeoutMs: Int = 2000) -> Snapshot {
-        let t = timeoutMs
-        let p = SocketClient.call(["cmd": "list_presets"], timeoutMs: t)
-        guard p != nil else { return (nil, nil, nil, nil, nil, nil, nil) }
-        return (includeSettings ? SocketClient.call(["cmd": "get"], timeoutMs: t) : nil, p,
-                SocketClient.call(["cmd": "list_apps"], timeoutMs: t), SocketClient.call(["cmd": "list_outputs"], timeoutMs: t),
-                SocketClient.call(["cmd": "list_device_profiles"], timeoutMs: t), SocketClient.call(["cmd": "list_corrections"], timeoutMs: t),
-                SocketClient.call(["cmd": "status"], timeoutMs: t))
-    }
-
-    private func fetchMetadata(includeSettings: Bool) {
+        connect()
+        guard !listsLoading else { return }
+        listsLoading = true
         DispatchQueue.global(qos: .utility).async {
-            let snap = Self.fetch(includeSettings: includeSettings)
-            Task { @MainActor [weak self] in self?.apply(snap) }
-        }
-    }
-
-    private func apply(_ snap: Snapshot) {
-        connected = snap.p != nil
-        if let st = snap.st?.status { status = st }
-        if let s = snap.g?.settings, Date().timeIntervalSince(lastLocalEdit) > 1.2, !comparing, !holdBypass, s != settings {
-            settings = s
-            if let sel = selectedBandIndex, sel >= s.bands.count {
-                selectedBandIndex = s.bands.isEmpty ? nil : s.bands.count - 1
+            let a = SocketClient.call(["cmd": "list_apps"])
+            let o = SocketClient.call(["cmd": "list_outputs"])
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.listsLoading = false
+                if let ap = a?.apps { self.apps = self.overlayingVolumes(ap) }
+                if let outs = o?.outputs { self.outputs = outs }
             }
         }
-        if let list = snap.p?.presets { presets = list }
-        if let ap = snap.a?.apps { apps = ap }
-        if let outs = snap.o?.outputs { outputs = outs }
-        if let dp = snap.d?.device_profiles { deviceProfiles = dp }
-        if let cs = snap.c?.corrections { corrections = cs }
-        if let lib = snap.c?.library { library = lib }
+    }
+
+    private func refreshOutputs() {
+        DispatchQueue.global(qos: .utility).async {
+            let o = SocketClient.call(["cmd": "list_outputs"])
+            Task { @MainActor [weak self] in if let outs = o?.outputs { self?.outputs = outs } }
+        }
+    }
+
+    // MARK: Write pipeline
+
+    private func enqueue(_ payload: [String: Any], done: @escaping @MainActor (Response?) -> Void = { _ in }) {
+        flushEdits()
+        ops.append(Op(make: { payload }, done: done))
+        pump()
+    }
+
+    private func pump() {
+        while !inFlight, !ops.isEmpty {
+            let op = ops.removeFirst()
+            guard let payload = op.make() else { continue }
+            inFlight = true
+            let ep = epoch
+            opQueue.async {
+                let r = SocketClient.call(payload)
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.inFlight = false
+                    if ep == self.epoch { op.done(r) }
+                    self.pump()
+                }
+            }
+        }
+        settle()
+    }
+
+    private func scheduleSend(after delay: Double) {
+        dirty = true
+        sendTimer?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushEdits() }
+        }
+        sendTimer = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func flushEdits() {
+        sendTimer?.cancel()
+        sendTimer = nil
+        guard dirty else { return }
+        dirty = false
+        if !setQueued {
+            setQueued = true
+            ops.append(Op(make: { [weak self] in self?.makeSet() }, done: { [weak self] r in self?.setDone(r) }, isSet: true))
+        }
+        pump()
+    }
+
+    private func makeSet() -> [String: Any]? {
+        setQueued = false
+        guard let base = daemonSettings else { return nil }
+        let patch = Self.patch(settings, against: base)
+        if patch.isEmpty { return nil }
+        return ["cmd": "set", "settings": patch, "base_rev": NSNumber(value: rev)]
+    }
+
+    private func setDone(_ r: Response?) {
+        guard let r else {
+            message = "eqx is not running"
+            return
+        }
+        if r.code == "stale" {
+            message = "Settings were changed elsewhere; showing the latest"
+            resync()
+        } else if !r.ok {
+            message = r.error ?? "Could not apply settings"
+            resync()
+        } else {
+            accept(r)
+        }
+    }
+
+    /// Sends a pending edit directly; used on quit when the pipeline will not get to run.
+    private func flushEditsSync() {
+        sendTimer?.cancel()
+        guard dirty || setQueued, let base = daemonSettings else { return }
+        let patch = Self.patch(settings, against: base)
+        if !patch.isEmpty { _ = SocketClient.call(["cmd": "set", "settings": patch], timeoutMs: 500) }
+    }
+
+    nonisolated private static func json(_ s: EqSettings) -> [String: Any] {
+        guard let data = try? JSONEncoder().encode(s), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return obj
+    }
+
+    nonisolated private static func same(_ a: Any?, _ b: Any?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (x?, y?): return (x as AnyObject).isEqual(y)
+        default: return false
+        }
+    }
+
+    /// Top-level keys that differ from what the daemon has. `correction` is never sent (it has its own
+    /// request), and `solo_band` always accompanies `bands` because the daemon clears solo otherwise.
+    nonisolated static func patch(_ local: EqSettings, against base: EqSettings) -> [String: Any] {
+        let l = json(local), b = json(base)
+        var out: [String: Any] = [:]
+        for k in Set(l.keys).union(b.keys) where k != "correction" && !same(l[k], b[k]) {
+            out[k] = l[k] ?? NSNull()
+        }
+        if out["bands"] != nil { out["solo_band"] = l["solo_band"] ?? NSNull() }
+        return out
+    }
+
+    nonisolated static func rebase(_ local: EqSettings, from old: EqSettings, onto new: EqSettings) -> EqSettings {
+        let l = json(local), o = json(old), n = json(new)
+        var out: [String: Any] = [:]
+        for k in Set(l.keys).union(n.keys) {
+            let v = k == "correction" || same(l[k], o[k]) ? n[k] : l[k]
+            if let v { out[k] = v }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: out), let s = try? JSONDecoder().decode(EqSettings.self, from: data) else { return new }
+        return s
     }
 
     // MARK: Editing
@@ -195,69 +426,21 @@ final class EqxStore {
     func mutate(_ block: (inout EqSettings) -> Void, recordUndo: Bool = true) {
         if recordUndo { beginUndoGroup() }
         block(&settings)
-        lastLocalEdit = Date()
-        pushDebounced()
-    }
-
-    /// What the daemon should play: applies hold-to-bypass and compare level matching.
-    func outgoing(_ s: EqSettings) -> EqSettings {
-        var out = s
-        if holdBypass {
-            out.bypass = true
-            return out
-        }
-        if comparing, levelMatch, let other = compareOther, !s.bypass, !other.bypass {
-            let mine = Loudness.estimate(s)
-            let target = min(mine, Loudness.estimate(other))
-            let offset = target - mine
-            if offset < -0.05 {
-                let eff = BiquadEval.effectivePreampDb(s, sampleRate: status?.sample_rate ?? 48000)
-                out.auto_preamp = false
-                out.preamp_db = eff - (s.activeCorrection?.preamp_db ?? 0) + offset
-            }
-        }
-        return out
-    }
-
-    func pushImmediate() {
-        pushWorkItem?.cancel()
-        lastLocalEdit = Date()
-        let snapshot = outgoing(settings)
-        let transient = snapshot != settings
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.callSet(settings: snapshot, transient: transient)
-            Task { @MainActor [weak self] in
-                if let r, !r.ok { self?.message = r.error ?? "Could not apply settings" }
-            }
-        }
-    }
-
-    private func pushDebounced() {
-        pushWorkItem?.cancel()
-        let snapshot = outgoing(settings)
-        let transient = snapshot != settings
-        let item = DispatchWorkItem { [weak self] in
-            let r = SocketClient.callSet(settings: snapshot, transient: transient)
-            Task { @MainActor [weak self] in
-                if let r, !r.ok { self?.message = r.error ?? "Could not apply settings" }
-            }
-        }
-        pushWorkItem = item
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.025, execute: item)
+        scheduleSend(after: 0.025)
     }
 
     func undo() {
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(settings)
         settings = keepingCorrection(prev)
-        pushImmediate()
+        scheduleSend(after: 0)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(settings)
         settings = keepingCorrection(next)
-        pushImmediate()
+        scheduleSend(after: 0)
     }
 
     private func keepingCorrection(_ s: EqSettings) -> EqSettings {
@@ -270,124 +453,99 @@ final class EqxStore {
         mutate { $0.bypass = !on }
     }
 
-    func setHoldBypass(_ on: Bool) {
-        guard holdBypass != on else { return }
-        holdBypass = on
-        pushImmediate()
+    func toggleEnabled() {
+        setEnabled(settings.bypass)
     }
 
-    // MARK: Compare
+    // MARK: Hold and compare (daemon modes)
+
+    func setHoldBypass(_ on: Bool) {
+        guard holdPressed != on else { return }
+        holdPressed = on
+        holdBypass = on
+        enqueue(["cmd": "hold", "on": on]) { [weak self] r in self?.clientMessage(r, "Could not hold") }
+    }
+
+    private var currentSlot: Any { comparing ? (compareIsB ? "b" : "a") : NSNull() }
+
+    private func sendCompare(_ payload: [String: Any]) {
+        enqueue(payload) { [weak self] r in
+            guard let self else { return }
+            self.clientMessage(r, "Could not compare")
+            if let r, r.ok { self.accept(r) }
+        }
+    }
 
     func setComparing(_ on: Bool) {
-        if on {
-            compareOther = settings
-            compareIsB = false
-            comparing = true
-        } else {
-            comparing = false
-            compareOther = nil
-            compareIsB = false
-        }
-        pushImmediate()
+        guard on != comparing else { return }
+        comparing = on
+        compareIsB = false
+        sendCompare(["cmd": "compare", "slot": on ? "a" : NSNull()])
     }
 
     func selectCompareSlot(b: Bool) {
-        guard comparing, b != compareIsB, var other = compareOther else { return }
-        other.correction = settings.correction
-        compareOther = settings
-        settings = other
+        guard comparing, b != compareIsB else { return }
         compareIsB = b
-        pushImmediate()
+        sendCompare(["cmd": "compare", "slot": b ? "b" : "a"])
     }
 
     func copyCurrentToOtherSlot() {
         guard comparing else { return }
-        compareOther = settings
-        pushImmediate()
-    }
-
-    /// Ends compare and hold-to-bypass so the daemon keeps the real settings, not the level-matched ones.
-    func endTransientModes(sync: Bool) {
-        guard comparing || holdBypass else { return }
-        comparing = false
-        compareOther = nil
-        compareIsB = false
-        holdBypass = false
-        if sync {
-            _ = SocketClient.callSet(settings: settings)
-        } else {
-            pushImmediate()
-        }
+        sendCompare(["cmd": "compare_store", "slot": compareIsB ? "a" : "b"])
     }
 
     func setLevelMatch(_ on: Bool) {
         levelMatch = on
-        pushImmediate()
+        sendCompare(["cmd": "compare", "slot": currentSlot, "match_loudness": on])
+    }
+
+    /// Releases hold (if this UI holds it) and ends compare, keeping the slot being heard.
+    func endTransientModes(sync: Bool) {
+        if sync {
+            flushEditsSync()
+            if holdPressed { _ = SocketClient.call(["cmd": "hold", "on": false], timeoutMs: 500) }
+            if comparing { _ = SocketClient.call(["cmd": "compare", "slot": NSNull()], timeoutMs: 500) }
+            holdPressed = false
+            return
+        }
+        setHoldBypass(false)
+        setComparing(false)
     }
 
     // MARK: Presets
 
     func resetToFlat() {
-        beginUndoGroup()
-        let corr = settings.correction
-        settings = EqSettings.graphic10Flat()
-        settings.correction = corr
-        settings.auto_preamp = true
-        selectedBandIndex = 0
-        pushImmediate()
+        reset(scope: "all")
+    }
+
+    func reset(scope: String) {
+        enqueue(["cmd": "reset", "scope": scope]) { [weak self] r in
+            guard let self else { return }
+            self.clientMessage(r, "Could not reset")
+            guard let r, r.ok else { return }
+            self.beginUndoGroup()
+            self.accept(r)
+            if scope != "effects" { self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0 }
+        }
     }
 
     func loadPreset(_ name: String, scope: String = "all") {
-        lastLocalEdit = Date()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "load_preset", "name": name, "scope": scope])
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let r, !r.ok {
-                    self.message = r.error ?? "Could not load \(name)"
-                } else if let s = r?.settings {
-                    self.beginUndoGroup()
-                    self.settings = s
-                    self.selectedBandIndex = s.bands.isEmpty ? nil : 0
-                    if self.comparing { self.pushImmediate() }
-                }
-            }
+        enqueue(["cmd": "load_preset", "name": name, "scope": scope]) { [weak self] r in
+            guard let self else { return }
+            self.clientMessage(r, "Could not load \(name)")
+            guard let r, r.ok else { return }
+            self.beginUndoGroup()
+            self.accept(r)
+            self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
         }
     }
 
     func savePreset(_ name: String) {
-        let plain = settings
-        let heard = outgoing(settings)
-        let needsRestore = plain != heard
-        DispatchQueue.global(qos: .userInitiated).async {
-            if needsRestore { _ = SocketClient.callSet(settings: plain) }
-            let r = SocketClient.call(["cmd": "save_preset", "name": name])
-            if needsRestore { _ = SocketClient.callSet(settings: heard, transient: true) }
-            let list = SocketClient.call(["cmd": "list_presets"])
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let r, !r.ok {
-                    self.message = r.error ?? "Could not save preset"
-                } else if let p = list?.presets {
-                    self.presets = p
-                }
-            }
-        }
+        enqueue(["cmd": "save_preset", "name": name]) { [weak self] r in self?.clientMessage(r, "Could not save preset") }
     }
 
     func deletePreset(_ name: String) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "delete_preset", "name": name])
-            let list = SocketClient.call(["cmd": "list_presets"])
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let r, !r.ok {
-                    self.message = r.error ?? "Could not delete preset"
-                } else if let p = list?.presets {
-                    self.presets = p
-                }
-            }
-        }
+        enqueue(["cmd": "delete_preset", "name": name]) { [weak self] r in self?.clientMessage(r, "Could not delete preset") }
     }
 
     var userPresets: [String] { presets.filter { !BuiltinPresets.all.contains($0) } }
@@ -424,23 +582,22 @@ final class EqxStore {
             message = "eqx is not running"
             return
         }
-        if let s = r.settings { settings.correction = s.correction }
+        if let s = r.settings {
+            settings.correction = s.correction
+            daemonSettings?.correction = s.correction
+        }
         if let cs = r.corrections { corrections = cs }
         if let lib = r.library { library = lib }
     }
 
     func setCorrection(_ c: Correction?) {
-        lastLocalEdit = Date()
         var payload: [String: Any] = ["cmd": "set_correction"]
         if let c, let data = try? JSONEncoder().encode(c), let obj = try? JSONSerialization.jsonObject(with: data) {
             payload["correction"] = obj
         } else {
             payload["correction"] = NSNull()
         }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(payload)
-            Task { @MainActor [weak self] in self?.handleCorrectionResponse(r, failure: "Could not change correction") }
-        }
+        enqueue(payload) { [weak self] r in self?.handleCorrectionResponse(r, failure: "Could not change correction") }
     }
 
     func useSavedCorrection(_ name: String) {
@@ -451,10 +608,7 @@ final class EqxStore {
     }
 
     func forgetCorrection(_ name: String) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "forget_correction", "name": name])
-            Task { @MainActor [weak self] in self?.handleCorrectionResponse(r, failure: "Could not remove saved correction") }
-        }
+        enqueue(["cmd": "forget_correction", "name": name]) { [weak self] r in self?.handleCorrectionResponse(r, failure: "Could not remove saved correction") }
     }
 
     func setCorrectionEnabled(_ on: Bool) {
@@ -471,7 +625,6 @@ final class EqxStore {
         }
         var name = url.deletingPathExtension().lastPathComponent
         if name.hasSuffix(" ParametricEQ") { name = String(name.dropLast(" ParametricEQ".count)) }
-        lastLocalEdit = Date()
         DispatchQueue.global(qos: .userInitiated).async {
             let r = SocketClient.call(["cmd": "import_correction", "name": name, "text": text])
             Task { @MainActor [weak self] in self?.handleCorrectionResponse(r, failure: "That file has no filters eqx can read") }
@@ -496,7 +649,6 @@ final class EqxStore {
     }
 
     func applyAutoEq(_ hit: AutoEqHit) {
-        lastLocalEdit = Date()
         autoEqApplying = hit.path
         DispatchQueue.global(qos: .userInitiated).async {
             let r = SocketClient.call(["cmd": "auto_eq_apply", "path": hit.path, "name": hit.name, "source": hit.source], timeoutMs: 15000)
@@ -532,14 +684,55 @@ final class EqxStore {
 
     // MARK: Apps
 
+    private func overlayingVolumes(_ list: [AppInfo]) -> [AppInfo] {
+        guard let v = appVolumes else { return list }
+        return list.map { a in
+            var a = a
+            a.controlled = v[a.key] != nil
+            a.gain = v[a.key] ?? 1.0
+            return a
+        }
+    }
+
+    /// Pushed app volumes are held back while this UI's own writes are in flight, then applied if not older than them.
+    private func receiveAppVolumes(_ v: [String: Double], rev: UInt64) {
+        if appWrites > 0 {
+            if rev >= (appStash?.rev ?? 0) { appStash = (rev, v) }
+            return
+        }
+        applyAppVolumes(v)
+    }
+
+    private func applyAppVolumes(_ v: [String: Double]) {
+        appVolumes = v
+        apps = overlayingVolumes(apps)
+        if isLive, v.keys.contains(where: { k in !apps.contains { $0.key == k } }) { refreshAll() }
+    }
+
+    private func sendApp(_ payload: [String: Any]) {
+        appWrites += 1
+        appQueue.async {
+            let r = SocketClient.call(payload)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.appWrites -= 1
+                if let rv = r?.rev { self.appAckRev = max(self.appAckRev, rv) }
+                if let r, !r.ok { self.message = r.error ?? "Could not change app volume" }
+                if self.appWrites == 0, let st = self.appStash {
+                    self.appStash = nil
+                    if st.rev >= self.appAckRev { self.applyAppVolumes(st.volumes) }
+                }
+            }
+        }
+    }
+
     func setAppVolume(key: String, gain: Double) {
         if let idx = apps.firstIndex(where: { $0.key == key }) {
             apps[idx].gain = gain
             apps[idx].controlled = true
         }
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = SocketClient.call(["cmd": "set_app_volume", "key": key, "gain": gain])
-        }
+        appVolumes?[key] = gain
+        sendApp(["cmd": "set_app_volume", "key": key, "gain": gain])
     }
 
     func toggleAppMute(_ app: AppInfo) {
@@ -558,9 +751,8 @@ final class EqxStore {
             apps[idx].gain = 1.0
             apps[idx].controlled = false
         }
-        DispatchQueue.global(qos: .userInitiated).async {
-            _ = SocketClient.call(["cmd": "clear_app", "key": key])
-        }
+        appVolumes?[key] = nil
+        sendApp(["cmd": "clear_app", "key": key])
     }
 
     func icon(for app: AppInfo) -> NSImage {
@@ -647,22 +839,6 @@ final class EqxStore {
             _ = SocketClient.call(["cmd": "quit"], timeoutMs: 1000)
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
-    }
-}
-
-enum Loudness {
-    /// Rough perceived-level estimate of the EQ curve (dB), averaged over 100 Hz to 8 kHz on a log scale.
-    static func estimate(_ s: EqSettings, sampleRate: Double = 48000) -> Double {
-        if s.bypass { return 0 }
-        let bands = s.processingBands
-        let pre = BiquadEval.effectivePreampDb(s, sampleRate: sampleRate)
-        var sum = 0.0
-        let n = 48
-        for i in 0..<n {
-            let f = 100 * pow(80.0, Double(i) / Double(n - 1))
-            sum += bands.reduce(0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: f, sampleRate: sampleRate) }
-        }
-        return pre + sum / Double(n)
     }
 }
 

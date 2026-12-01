@@ -71,42 +71,31 @@ final class SocketClient: @unchecked Sendable {
         return try? JSONDecoder().decode(Response.self, from: buf[..<nl])
     }
 
-    static func callSet(settings: EqSettings, transient: Bool = false) -> Response? {
-        struct SetEnvelope: Encodable {
-            let cmd = "set"
-            let settings: EqSettings
-            let transient: Bool?
-        }
-        guard let fd = connectFd(timeoutMs: 1500) else { return nil }
-        defer { close(fd) }
-        guard var json = try? JSONEncoder().encode(SetEnvelope(settings: settings, transient: transient ? true : nil)) else { return nil }
-        json.append(0x0A)
-        guard writeAll(fd: fd, data: json) else { return nil }
-
-        var buf = Data()
-        var chunk = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let n = Darwin.read(fd, &chunk, chunk.count)
-            if n <= 0 { break }
-            buf.append(contentsOf: chunk[0..<n])
-            if buf.contains(0x0A) { break }
-        }
-        guard let nl = buf.firstIndex(of: 0x0A) else { return nil }
-        return try? JSONDecoder().decode(Response.self, from: buf[..<nl])
+    enum Frame: Sendable {
+        case status(Status)
+        case state(StateEvent)
     }
 
+    /// A long-lived `subscribe` connection that reconnects until stopped. `nil` means disconnected.
     final class Subscription: @unchecked Sendable {
         private var cancelled = false
         private var currentFd: Int32 = -1
         private let lock = NSLock()
+        private let request: Data
 
-        func start(onStatus: @escaping @Sendable (Status?) -> Void) {
+        init(events: Bool, meters: Bool) {
+            var req = "{\"cmd\":\"subscribe\""
+            if events { req += ",\"events\":true" }
+            if !meters { req += ",\"meters\":false" }
+            request = Data((req + "}\n").utf8)
+        }
+
+        func start(onFrame: @escaping @Sendable (Frame?) -> Void) {
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 while let self, !self.isCancelled {
                     if let fd = SocketClient.connectFd(timeoutMs: 1000) {
                         self.setFd(fd)
-                        let sub = Data("{\"cmd\":\"subscribe\"}\n".utf8)
-                        if SocketClient.writeAll(fd: fd, data: sub) {
+                        if SocketClient.writeAll(fd: fd, data: self.request) {
                             var buf = Data()
                             var chunk = [UInt8](repeating: 0, count: 4096)
                             let decoder = JSONDecoder()
@@ -121,8 +110,10 @@ final class SocketClient: @unchecked Sendable {
                                 while let nl = buf.firstIndex(of: 0x0A) {
                                     let line = buf.subdata(in: 0..<nl)
                                     buf.removeSubrange(0...nl)
-                                    if let st = try? decoder.decode(Status.self, from: line) {
-                                        onStatus(st)
+                                    if line.starts(with: Data("{\"event\"".utf8)) {
+                                        if let ev = try? decoder.decode(StateEvent.self, from: line) { onFrame(.state(ev)) }
+                                    } else if let st = try? decoder.decode(Status.self, from: line) {
+                                        onFrame(.status(st))
                                     }
                                 }
                             }
@@ -130,7 +121,8 @@ final class SocketClient: @unchecked Sendable {
                         self.setFd(-1)
                         close(fd)
                     }
-                    onStatus(nil)
+                    if self.isCancelled { break }
+                    onFrame(nil)
                     if !self.isCancelled {
                         Thread.sleep(forTimeInterval: 0.5)
                     }
