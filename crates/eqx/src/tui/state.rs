@@ -24,7 +24,7 @@ impl Api for Client {
 
 pub enum AsyncReq {
     AutoEqSearch(String),
-    AutoEqApply { path: String, name: String },
+    AutoEqApply { path: String, name: String, source: String },
 }
 
 pub enum AsyncRes {
@@ -46,11 +46,11 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Eq => "1 EQ",
-            Tab::Effects => "2 FX",
-            Tab::Apps => "3 Apps",
-            Tab::Presets => "4 Presets",
-            Tab::Outputs => "5 Outputs",
+            Tab::Eq => "EQ",
+            Tab::Effects => "FX",
+            Tab::Apps => "APPS",
+            Tab::Presets => "PRESETS",
+            Tab::Outputs => "OUTPUTS",
         }
     }
 
@@ -269,6 +269,7 @@ pub struct App {
     pub undo: UndoStack,
     pub ab_other: Option<EqSettings>,
     pub ab_is_b: bool,
+    pub cmd_sel: Option<usize>,
     pub selected: usize,
     pub eff_sel: usize,
     pub param_sel: usize,
@@ -303,6 +304,10 @@ pub struct App {
 }
 
 impl App {
+    pub fn comparing(&self) -> bool {
+        self.ab_other.is_some()
+    }
+
     pub fn new(settings: EqSettings) -> Self {
         let confirmed = settings.clone();
         Self {
@@ -316,6 +321,7 @@ impl App {
             undo: UndoStack::default(),
             ab_other: None,
             ab_is_b: false,
+            cmd_sel: None,
             selected: 0,
             eff_sel: 0,
             param_sel: 0,

@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Table
 
 use crate::presets;
 use crate::proto::LoadScope;
+use crate::tui::input::palette_matches;
 use crate::tui::state::{App, EditKind, EqViewMode, Modal, PresetFocus, Tab, channel_short, type_name};
 use crate::tui::widgets::{draw_chain_bar, draw_graphic_eq, draw_hero_canvas, draw_stereo_meters};
 
@@ -100,7 +101,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         tab_rects[i] = Rect { x, y: area.y, width: w, height: 1 };
         x += w + 1;
         let style = if *t == app.tab {
-            Style::default().bg(th.sel_bg).fg(th.sel_fg).add_modifier(Modifier::BOLD)
+            Style::default().fg(th.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
             Style::default().fg(th.muted)
         };
@@ -112,7 +113,13 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     h.tabs = tab_rects;
     app.hit.set(h);
 
-    let ab = if app.ab_is_b { "B" } else { "A" };
+    let ab = if !app.comparing() {
+        ""
+    } else if app.ab_is_b {
+        " · B"
+    } else {
+        " · A"
+    };
     match &app.status {
         Some(s) if !s.output_uid.is_empty() => {
             let dev = if s.output_name.is_empty() { &s.output_uid } else { &s.output_name };
@@ -123,12 +130,12 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             } else {
                 dev.to_string()
             };
-            spans.push(Span::styled(format!(" ● {short_dev} · {:.0}k · [{ab}]", s.sample_rate / 1000.0), Style::default().fg(th.fg)));
+            spans.push(Span::styled(format!(" ● {short_dev} · {:.0}k{ab}", s.sample_rate / 1000.0), Style::default().fg(th.fg)));
             if let Some(c) = app.settings.active_correction() {
                 spans.push(Span::styled(format!(" + {}", c.name), Style::default().fg(th.muted)));
             }
             if app.settings.bypass {
-                spans.push(Span::styled(" [BYPASS]", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
+                spans.push(Span::styled(" · OFF", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
             }
         }
         Some(_) => {
@@ -207,7 +214,7 @@ fn draw_bands_table(f: &mut Frame, area: Rect, app: &App) {
             .style(row_style)
         })
         .collect();
-    let title = format!(" Parametric EQ ({} bands · Enter edit · S solo · v graphic) ", app.settings.bands.len());
+    let title = format!(" Parametric EQ · {} bands ", app.settings.bands.len());
     let table = Table::new(
         rows,
         [
@@ -266,7 +273,7 @@ fn draw_effects_tab(f: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_type(th.border_type)
             .border_style(Style::default().fg(th.border_active))
-            .title(" Effects Chain (a add FX · { } move) "),
+            .title(" Effects "),
     );
     let mut state = TableState::default().with_selected(Some(app.eff_sel.min(app.settings.effects.len().saturating_sub(1))));
     f.render_stateful_widget(left, cols[0], &mut state);
@@ -279,7 +286,7 @@ fn draw_effects_tab(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_type(th.border_type)
         .border_style(Style::default().fg(th.border_idle))
-        .title(" Parameters ([ ] or J/K select · ←→ adj · Enter type) ");
+        .title(" Parameters ");
     let inner = right_block.inner(cols[1]);
     f.render_widget(right_block, cols[1]);
 
@@ -356,7 +363,7 @@ fn draw_apps_tab(f: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_type(th.border_type)
             .border_style(Style::default().fg(th.border_active))
-            .title(" Per-App Mixer (←→ ±5% · m mute · 0 reset · d clear) "),
+            .title(" App Volume "),
     );
     let mut state = TableState::default().with_selected(Some(app.app_sel.min(app.apps.len().saturating_sub(1))));
     f.render_stateful_widget(table, area, &mut state);
@@ -397,7 +404,7 @@ fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_type(th.border_type)
             .border_style(Style::default().fg(if p_active { th.border_active } else { th.border_idle }))
-            .title(format!(" Presets{lock_tag} (Enter load · e EQ · f FX · L lock) ")),
+            .title(format!(" Presets{lock_tag} ")),
     );
     let mut p_state = TableState::default().with_selected(Some(app.preset_sel.min(app.preset_names.len().saturating_sub(1))));
     f.render_stateful_widget(p_table, cols[0], &mut p_state);
@@ -407,7 +414,7 @@ fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_type(th.border_type)
         .border_style(Style::default().fg(if a_active { th.border_active } else { th.border_idle }))
-        .title(" AutoEq Search (/ query · Enter search/apply) ");
+        .title(" Headphone Correction ");
     let a_inner = a_block.inner(cols[1]);
     f.render_widget(a_block, cols[1]);
 
@@ -471,7 +478,7 @@ fn draw_outputs_tab(f: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_type(th.border_type)
             .border_style(Style::default().fg(th.border_active))
-            .title(" Outputs & Auto-Presets (Enter switch · a bind preset) "),
+            .title(" Outputs "),
     );
     let mut state = TableState::default().with_selected(Some(app.out_sel.min(app.outputs.len().saturating_sub(1))));
     f.render_stateful_widget(table, cols[0], &mut state);
@@ -511,7 +518,7 @@ fn draw_master_inspector(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_type(th.border_type)
         .border_style(Style::default().fg(th.border_idle))
-        .title(" Master & Meters ");
+        .title(" Master ");
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -522,37 +529,33 @@ fn draw_master_inspector(f: &mut Frame, area: Rect, app: &App) {
 
     let eff_pre = app.settings.effective_preamp_db(app.sample_rate);
     let pre_tag = if app.settings.auto_preamp { format!("{eff_pre:+.1} dB [AUTO]") } else { format!("{:+.1} dB", app.settings.preamp_db) };
-    let ab_lbl = if app.ab_is_b { "B" } else { "A" };
-    let lines = vec![
+    let mut lines = vec![
         Line::from(vec![
             Span::styled("Preamp  ", Style::default().fg(th.muted)),
             Span::styled(pre_tag, Style::default().fg(th.fg).add_modifier(Modifier::BOLD)),
-            Span::styled("  (+/-, P, x auto)", Style::default().fg(th.muted)),
         ]),
         Line::from(vec![
             Span::styled("Balance ", Style::default().fg(th.muted)),
             Span::styled(format!("{:+.2}", app.settings.balance), Style::default().fg(th.fg)),
-            Span::styled("  (< / >)", Style::default().fg(th.muted)),
         ]),
         Line::from(vec![
             Span::styled("Limiter ", Style::default().fg(th.muted)),
             Span::styled(format!("{:+.1} dB", app.settings.limiter_ceiling_db), Style::default().fg(th.gr)),
-            Span::styled("  (( / ), M)", Style::default().fg(th.muted)),
-        ]),
-        Line::from(vec![
-            Span::styled("A/B     ", Style::default().fg(th.muted)),
-            Span::styled(format!("Slot [{ab_lbl}]"), Style::default().fg(th.accent)),
-            Span::styled("  (A swap, C copy)", Style::default().fg(th.muted)),
         ]),
         Line::from(vec![
             Span::styled("eqx     ", Style::default().fg(th.muted)),
             Span::styled(
                 if app.settings.bypass { "OFF" } else { "ON" },
-                Style::default().fg(if app.settings.bypass { th.warn } else { th.meter_low }).add_modifier(Modifier::BOLD),
+                Style::default().fg(if app.settings.bypass { th.warn } else { th.accent }).add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  (b)", Style::default().fg(th.muted)),
         ]),
     ];
+    if app.comparing() {
+        lines.push(Line::from(vec![
+            Span::styled("Compare ", Style::default().fg(th.muted)),
+            Span::styled(if app.ab_is_b { "B" } else { "A" }, Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+        ]));
+    }
     let mut h = app.hit.get();
     h.master_preamp = Rect { x: chunks[0].x, y: chunks[0].y, width: chunks[0].width, height: 1 };
     h.master_limiter = Rect { x: chunks[0].x, y: chunks[0].y + 2, width: chunks[0].width, height: 1 };
@@ -578,14 +581,14 @@ fn draw_compact_master(f: &mut Frame, area: Rect, app: &App) {
 fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
     let left_hint = match app.tab {
-        Tab::Eq => " hjkl/↑↓ · Enter edit · Space on/off · a add · d del · t type · c ch · S solo · v graph · p preset",
-        Tab::Effects => " ↑↓ fx · [/] or J/K param · ←→ adj · Enter edit · Space on/off · a add · {/} move · d del",
-        Tab::Apps => " ↑↓ app · ←→ vol ±5% · Enter % · m mute · 0 100% · d clear",
-        Tab::Presets => " ←→ pane · ↑↓ sel · Enter load · e EQ · f FX · L lock · s save · d del · / AutoEq",
-        Tab::Outputs => " ↑↓ output · Enter set default · a bind preset · T theme",
+        Tab::Eq => " ↑↓ band · Enter edit · Space on/off · a add · v view",
+        Tab::Effects => " ↑↓ effect · ←→ adjust · Space on/off · a add",
+        Tab::Apps => " ↑↓ app · ←→ volume · m mute · 0 reset",
+        Tab::Presets => " ↑↓ preset · Enter load · s save · / headphones",
+        Tab::Outputs => " ↑↓ output · Enter use · a auto-preset",
     };
-    let right_hint = " ? help · ^q quit ";
-    let max_left = (area.width as usize).saturating_sub(right_hint.len());
+    let right_hint = " : commands · ? help ";
+    let max_left = (area.width as usize).saturating_sub(right_hint.chars().count());
     let truncated_left: String = if left_hint.chars().count() > max_left {
         format!("{}…", left_hint.chars().take(max_left.saturating_sub(1)).collect::<String>())
     } else {
@@ -635,7 +638,7 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 Line::styled(" Global & Vim Motions (All Tabs)", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
                 Line::from("  1-5 / gt gT Tab Switch tab · Ctrl+q / Ctrl+c / :q quit (Esc cancels)"),
                 Line::from("  gg / G / ^d ^u  Jump top/bottom · Half-page jump or ±3 dB EQ gain"),
-                Line::from("  :               Command line (:preset :save :autoeq :preamp :flat :theme)"),
+                Line::from("  :               Commands: type to filter, ↑↓ pick, Tab complete, Enter run"),
                 Line::from("  b / A / C       Bypass / Toggle A-B / Copy current to other A-B slot"),
                 Line::from("  u / Ctrl+r      Undo / Redo (500ms coalesced, 50 steps)"),
                 Line::from("  p / s / o / T   Quick Preset / Save / Quick Output / Cycle Theme"),
@@ -658,18 +661,29 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
             );
         }
         Modal::Command(buf) => {
-            let h = 3.min(area.height);
-            let r = Rect { x: area.x, y: area.y + area.height.saturating_sub(h), width: area.width, height: h };
+            let matches = palette_matches(buf);
+            let shown = matches.len().min(8);
+            let h = (shown as u16 + 3).min(area.height);
+            let w = area.width.min(76);
+            let r = Rect { x: area.x, y: area.y + area.height.saturating_sub(h), width: w, height: h };
+            let sel = app.cmd_sel.map(|i| i.min(matches.len().saturating_sub(1)));
+            let mut lines = vec![Line::from(vec![
+                Span::styled(":", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{buf}_"), Style::default().fg(th.fg)),
+            ])];
+            let start = sel.map_or(0, |i| i.saturating_sub(shown.saturating_sub(1)));
+            for (i, c) in matches.iter().enumerate().skip(start).take(shown) {
+                let on = Some(i) == sel;
+                let base = if on { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
+                lines.push(Line::from(vec![
+                    Span::styled(format!(" {:<8}", c.name), base.fg(if on { th.accent } else { th.fg }).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!(" {:<26}", c.args), base.fg(th.muted)),
+                    Span::styled(format!(" {}", c.about), base),
+                ]));
+            }
             f.render_widget(Clear, r);
             f.render_widget(
-                Paragraph::new(vec![
-                    Line::from(vec![
-                        Span::styled(":", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
-                        Span::styled(format!("{buf}_"), Style::default().fg(th.fg)),
-                    ]),
-                    Line::styled(" :q · :preset <name> · :save <name> · :autoeq <q> · :preamp <dB|auto> · :flat · :bypass · :theme <name>", Style::default().fg(th.muted)),
-                ])
-                .block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Command ")),
+                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Commands · ↑↓ pick · Tab complete · Enter run ")),
                 r,
             );
         }

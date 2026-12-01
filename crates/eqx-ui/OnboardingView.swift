@@ -53,7 +53,7 @@ struct OnboardingView: View {
 
     private func point(_ symbol: String, _ title: String, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).font(.title2).frame(width: 30).foregroundStyle(Color.accentColor)
+            Image(systemName: symbol).font(.title2).frame(width: 30).foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -69,7 +69,7 @@ struct OnboardingView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text("Right now: **\(store.currentOutputName)**")
             if let c = store.settings.correction {
-                Label("Using correction “\(c.name)”", systemImage: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                Label("Using correction “\(c.name)”", systemImage: "checkmark.circle.fill").foregroundStyle(Palette.accent)
             } else if let s = store.suggestion {
                 SuggestionBanner(store: store, suggestion: s)
             }
@@ -92,7 +92,7 @@ struct OnboardingView: View {
                     }
                     Spacer()
                     if store.settings.correction?.name == hit.name {
-                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                        Image(systemName: "checkmark").foregroundStyle(Palette.accent)
                     } else {
                         Button("Use") { store.applyAutoEq(hit) }.disabled(store.autoEqApplying != nil)
                     }

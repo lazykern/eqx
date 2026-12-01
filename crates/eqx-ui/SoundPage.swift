@@ -9,33 +9,32 @@ struct SoundPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Picker("Editor", selection: $modeRaw) {
-                    ForEach(SoundMode.allCases) { Text($0.rawValue).tag($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
+            PageTopBar {
+                ModeStrip(items: SoundMode.allCases.map { ($0.rawValue, $0.rawValue) }, selection: $modeRaw)
+            } trailing: {
                 HoldToBypassButton(store: store)
                 CompareControls(store: store)
-                if mode != .simple {
-                    Divider().frame(height: 18)
-                    Picker("Range", selection: $dbRange) {
-                        Text("±6 dB").tag(6.0)
-                        Text("±12 dB").tag(12.0)
-                        Text("±24 dB").tag(24.0)
-                    }
-                    .labelsHidden()
+                PresetMenu(store: store)
+                    .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help("Vertical range of the graph")
-                    Button("Reset") { store.resetToFlat() }
-                        .help("Reset the sound to flat. Your headphone correction is kept.")
+                Menu {
+                    if mode != .simple {
+                        Picker("Graph Range", selection: $dbRange) {
+                            Text("±6 dB").tag(6.0)
+                            Text("±12 dB").tag(12.0)
+                            Text("±24 dB").tag(24.0)
+                        }
+                        Divider()
+                    }
+                    Button("Reset to Flat") { store.resetToFlat() }
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More: graph range, reset to flat (keeps your headphone correction)")
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            Divider()
             switch mode {
             case .simple: SimpleSound(store: store)
             case .graphic: GraphicSound(store: store, dbRange: dbRange)
@@ -49,51 +48,72 @@ struct SoundPage: View {
 
 struct SimpleSound: View {
     @Bindable var store: EqxStore
+    @AppStorage("browsePresets") private var browsing = false
+    @AppStorage(PinnedPresets.key) private var pinnedRaw: String?
+
+    private var yours: [String] {
+        var out: [String] = []
+        for p in [store.activePreset] + store.userPresets + PinnedPresets.decode(pinnedRaw) where store.presets.contains(p) && !out.contains(p) {
+            out.append(p)
+        }
+        return out
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 28) {
                 EqGraph(store: store, interactive: false, dbRange: 12, showSpectrum: true, showLabels: true)
-                    .frame(height: 170)
+                    .frame(height: 190)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .panel()
 
                 if let s = store.suggestion {
                     SuggestionBanner(store: store, suggestion: s)
                 }
 
-                section("Sound") {
-                    PresetTiles(store: store, names: BuiltinPresets.sounds.filter { store.presets.contains($0) })
-                }
-                if !store.userPresets.isEmpty {
-                    section("Saved") {
-                        PresetTiles(store: store, names: store.userPresets)
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Presets") {
+                        Button(browsing ? "Hide built-in" : "Browse all") { browsing.toggle() }
+                            .buttonStyle(.borderless)
+                            .font(.callout)
+                    }
+                    if yours.isEmpty && !browsing {
+                        Text("Custom sound, not saved as a preset. Save it with ⌘S or browse the built-in presets.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    PresetTiles(store: store, names: yours)
+                    if browsing {
+                        PresetTiles(store: store, names: BuiltinPresets.all.filter { store.presets.contains($0) && !yours.contains($0) })
                     }
                 }
 
-                section("Adjust") {
-                    VStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader("Tone")
+                    VStack(spacing: 12) {
                         ToneSlider(store: store, label: "Bass", range: 20...180, freq: 100, kind: .LowShelf)
                         ToneSlider(store: store, label: "Mids", range: 181...3000, freq: 1000, kind: .Peak)
                         ToneSlider(store: store, label: "Treble", range: 3001...20000, freq: 8000, kind: .HighShelf)
                     }
-                    .frame(maxWidth: 520)
+                    .frame(maxWidth: 560)
                 }
 
-                section("Effects") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ForEach(EffectKind.quick) { kind in
-                            QuickEffectToggle(store: store, kind: kind)
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Effects") {
+                        AddEffectMenu(store: store).menuStyle(.borderlessButton).fixedSize()
+                    }
+                    if store.settings.effects.isEmpty {
+                        Text("None. Effects shape the sound after the EQ.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(store.settings.effects.enumerated()), id: \.offset) { i, fx in
+                        SwitchRow(isOn: Binding(get: { i < store.settings.effects.count && store.settings.effects[i].isEnabled }, set: { store.setEffectEnabled(at: i, on: $0) })) {
+                            Label(fx.title, systemImage: fx.kind.symbol)
                         }
+                        .help(fx.kind.blurb)
+                        .frame(maxWidth: 560)
                     }
                 }
             }
-            .padding(20)
-        }
-    }
-
-    private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline)
-            content()
+            .padding(24)
         }
     }
 }
@@ -109,18 +129,20 @@ struct PresetTiles: View {
                 Button {
                     store.loadPreset(name)
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(.body.weight(active ? .semibold : .regular)).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(name)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(active ? Palette.accent : Palette.ink)
+                            .lineLimit(1)
                         Text(BuiltinPresets.describe(name) ?? "Your preset")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(active ? Color.accentColor : Color.clear, lineWidth: 1.5))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .panel(selected: active)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -151,7 +173,7 @@ struct ToneSlider: View {
                 if e { store.beginUndoGroup() }
                 editing = e
             })
-            Text(formatDb(value)).monospacedDigit().foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
+            Text(formatDb(value)).font(.pixel(11)).foregroundStyle(value == 0 ? .secondary : Palette.ink).frame(width: 70, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
     }
@@ -171,28 +193,13 @@ struct ToneSlider: View {
     }
 }
 
-struct QuickEffectToggle: View {
-    @Bindable var store: EqxStore
-    var kind: EffectKind
-
-    var body: some View {
-        SwitchRow(isOn: Binding(get: { store.isEffectOn(kind) }, set: { store.setEffect(kind, on: $0) })) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(kind.title)
-                Text(kind.blurb).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: 520)
-    }
-}
-
 struct SuggestionBanner: View {
     @Bindable var store: EqxStore
     var suggestion: AutoEqSuggestion
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "headphones").font(.title2).foregroundStyle(Color.accentColor)
+            Image(systemName: "headphones").font(.title2).foregroundStyle(Palette.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Correct for \(suggestion.hit.name)?").font(.body.weight(.semibold))
                 Text("Optional. Evens out the tuning of your headphones based on a lab measurement (by \(suggestion.hit.source)). Your sound settings stay as they are, and you can turn it off any time.")
@@ -204,8 +211,8 @@ struct SuggestionBanner: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(store.autoEqApplying != nil)
         }
-        .padding(12)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        .padding(14)
+        .panel(selected: true)
     }
 }
 
@@ -225,6 +232,8 @@ struct GraphicSound: View {
         VStack(spacing: 16) {
             EqGraph(store: store, interactive: false, dbRange: dbRange)
                 .frame(minHeight: 180)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .panel()
             if isGraphic {
                 HStack(spacing: 0) {
                     ForEach(0..<10, id: \.self) { i in
@@ -246,7 +255,8 @@ struct GraphicSound: View {
                 .frame(maxWidth: .infinity, minHeight: 230)
             }
         }
-        .padding(20)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 24)
     }
 
     private func convert() {
@@ -269,23 +279,23 @@ struct Fader: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text(String(format: "%+.1f", gain)).font(.caption.monospacedDigit()).foregroundStyle(gain == 0 ? .secondary : .primary)
+            Text(String(format: "%+.1f", gain)).font(.pixel(11)).foregroundStyle(gain == 0 ? .secondary : Palette.ink)
             GeometryReader { geo in
                 let h = geo.size.height
                 let frac = CGFloat((gain / range).clamped(to: -1...1))
                 let thumbY = h / 2 - frac * (h / 2 - 8)
                 ZStack {
-                    Capsule().fill(Color.primary.opacity(0.1)).frame(width: 4)
-                    Rectangle().fill(Color.primary.opacity(0.25)).frame(width: 12, height: 1).position(x: geo.size.width / 2, y: h / 2)
-                    Capsule()
-                        .fill(Color.accentColor)
-                        .frame(width: 4, height: abs(thumbY - h / 2))
+                    Rectangle().fill(Palette.hairline).frame(width: 2)
+                    Rectangle().fill(Palette.ink.opacity(0.3)).frame(width: 12, height: 1).position(x: geo.size.width / 2, y: h / 2)
+                    Rectangle()
+                        .fill(Palette.accent)
+                        .frame(width: 2, height: abs(thumbY - h / 2))
                         .position(x: geo.size.width / 2, y: (thumbY + h / 2) / 2)
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(Color(nsColor: .controlColor))
-                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color.primary.opacity(0.25)))
-                        .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
-                        .frame(width: 26, height: 14)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Palette.raised)
+                        .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(gain == 0 ? Palette.ink.opacity(0.4) : Palette.accent))
+                        .overlay(Rectangle().fill(Palette.ink.opacity(0.7)).frame(width: 14, height: 1))
+                        .frame(width: 28, height: 14)
                         .position(x: geo.size.width / 2, y: thumbY)
                 }
                 .contentShape(Rectangle())
@@ -300,7 +310,7 @@ struct Fader: View {
                 }.onEnded { _ in start = nil })
                 .onTapGesture(count: 2) { store.beginUndoGroup(); set(0) }
             }
-            Text(formatHzShort(GraphicSound.freqs[index])).font(.caption).foregroundStyle(.secondary)
+            Text(formatHzShort(GraphicSound.freqs[index])).font(.pixel(11)).foregroundStyle(.secondary)
         }
         .accessibilityElement()
         .accessibilityLabel("\(formatHz(GraphicSound.freqs[index]))")
@@ -328,6 +338,8 @@ struct ParametricSound: View {
         VStack(spacing: 12) {
             EqGraph(store: store, interactive: true, dbRange: dbRange)
                 .frame(minHeight: 260)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .panel()
             BandStrip(store: store)
             if let i = store.selectedBandIndex, i < store.settings.bands.count {
                 BandInspector(store: store, index: i)
@@ -338,7 +350,8 @@ struct ParametricSound: View {
             }
             OutputStageRow(store: store)
         }
-        .padding(20)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 24)
         .onDeleteCommand {
             guard let i = store.selectedBandIndex, i < store.settings.bands.count else { return }
             store.mutate { s in
@@ -363,16 +376,15 @@ struct BandStrip: View {
                             store.selectedBandIndex = i
                         } label: {
                             HStack(spacing: 4) {
-                                Text("\(i + 1)").fontWeight(.semibold)
+                                Text("\(i + 1)").foregroundStyle(sel ? Palette.accent : Palette.ink)
                                 Text(formatHzShort(b.freq))
                                 if b.kind.hasGain { Text(String(format: "%+.1f", b.gain_db)).foregroundStyle(.secondary) }
                             }
-                            .font(.caption.monospacedDigit())
+                            .font(.pixel(11))
                             .opacity(b.enabled ? 1 : 0.45)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(sel ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05), in: Capsule())
-                            .overlay(Capsule().strokeBorder(sel ? Color.accentColor : .clear))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .panel(selected: sel)
                         }
                         .buttonStyle(.plain)
                     }
@@ -440,10 +452,10 @@ struct BandInspector: View {
             .help("More band options")
         }
         .padding(12)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .panel()
         .overlay(alignment: .topTrailing) {
             if store.settings.solo_band == index {
-                Text("SOLO").font(.caption2.weight(.bold)).foregroundStyle(Palette.warning).padding(4)
+                Text("SOLO").font(.pixel(11)).foregroundStyle(Palette.warning).padding(4)
             }
         }
     }
@@ -464,13 +476,13 @@ struct OutputStageRow: View {
                 Slider(value: Binding(get: { store.settings.auto_preamp ? eff : store.settings.preamp_db }, set: { v in store.mutate({ $0.preamp_db = (v * 10).rounded() / 10 }, recordUndo: false) }), in: -24...24, onEditingChanged: { if $0 { store.beginUndoGroup() } })
                     .frame(minWidth: 100, maxWidth: 180)
                     .disabled(store.settings.auto_preamp)
-                Text(formatDb(store.settings.auto_preamp ? eff : store.settings.preamp_db)).monospacedDigit().foregroundStyle(.secondary).frame(width: 64, alignment: .trailing)
+                Text(formatDb(store.settings.auto_preamp ? eff : store.settings.preamp_db)).font(.pixel(11)).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
             }
             HStack(spacing: 8) {
                 Text("Balance").fixedSize()
                 Slider(value: Binding(get: { store.settings.balance }, set: { v in store.mutate({ $0.balance = abs(v) < 0.03 ? 0 : v }, recordUndo: false) }), in: -1...1, onEditingChanged: { if $0 { store.beginUndoGroup() } })
                     .frame(minWidth: 80, maxWidth: 140)
-                Text(balanceText).monospacedDigit().foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+                Text(balanceText).font(.pixel(11)).foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
             }
             Spacer()
         }

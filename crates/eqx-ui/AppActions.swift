@@ -4,7 +4,7 @@ import SwiftUI
 /// Presets shown directly in the menu bar menu. Stored as one newline-joined string so `@AppStorage` can bind to it.
 enum PinnedPresets {
     static let key = "pinnedPresets"
-    static let defaults = ["Flat", "Bass boost", "Vocal", "Warm", "Podcast - speech"]
+    static let defaults: [String] = []
 
     static func decode(_ raw: String?) -> [String] {
         guard let raw else { return defaults }
@@ -20,8 +20,6 @@ enum PinnedPresets {
         if let i = names.firstIndex(of: name) { names.remove(at: i) } else { names.append(name) }
         UserDefaults.standard.set(encode(names), forKey: key)
     }
-
-    static func menuTitle(_ name: String) -> String { name == "Podcast - speech" ? "Speech" : name }
 }
 
 enum DaemonLauncher {
@@ -70,8 +68,8 @@ extension EqxStore {
         refreshAll()
     }
 
-    var otherEffectsOnCount: Int {
-        settings.effects.filter { $0.isEnabled && !EffectKind.quick.contains($0.kind) }.count
+    func setEffectEnabled(at idx: Int, on: Bool) {
+        mutate { s in if idx < s.effects.count { s.effects[idx].isEnabled = on } }
     }
 
     /// Asks whether to stop audio processing too or only close the menu bar app.
@@ -116,7 +114,7 @@ struct MessageBanner: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
             .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-            .padding(.top, 60)
+            .padding(.top, 16)
             .transition(.move(edge: .top).combined(with: .opacity))
             .task(id: store.message) {
                 try? await Task.sleep(for: .seconds(6))

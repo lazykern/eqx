@@ -499,7 +499,7 @@ final class EqxStore {
         lastLocalEdit = Date()
         autoEqApplying = hit.path
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "auto_eq_apply", "path": hit.path, "name": hit.name], timeoutMs: 15000)
+            let r = SocketClient.call(["cmd": "auto_eq_apply", "path": hit.path, "name": hit.name, "source": hit.source], timeoutMs: 15000)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.autoEqApplying = nil

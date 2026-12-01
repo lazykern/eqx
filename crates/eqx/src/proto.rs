@@ -49,7 +49,7 @@ pub enum Request {
     ListDeviceProfiles,
     SetDeviceProfile { uid: String, preset: Option<String> },
     AutoEqSearch { query: String },
-    AutoEqApply { path: String, name: String },
+    AutoEqApply { path: String, name: String, #[serde(default)] source: String },
     SetCorrection { correction: Option<Correction> },
     ImportCorrection { name: String, text: String },
     ListCorrections,
@@ -390,5 +390,19 @@ mod tests {
         assert!(c.is_connected());
         h.join().unwrap();
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod correction_source_tests {
+    use super::*;
+
+    #[test]
+    fn old_clients_and_files_without_source_still_parse() {
+        let r: Request = serde_json::from_str(r#"{"cmd":"auto_eq_apply","path":"p","name":"n"}"#).unwrap();
+        assert!(matches!(r, Request::AutoEqApply { source, .. } if source.is_empty()));
+        let c: Correction = serde_json::from_str(r#"{"name":"P2","enabled":true,"preamp_db":-1,"bands":[]}"#).unwrap();
+        assert!(c.source.is_empty() && c.path.is_empty());
+        assert!(!serde_json::to_string(&c).unwrap().contains("path"));
     }
 }

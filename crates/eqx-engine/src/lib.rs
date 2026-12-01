@@ -14,7 +14,46 @@ use objc2_core_audio_types::{AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSCopying, NSDictionary, NSMutableDictionary, NSNumber, NSString, NSUUID};
 
+mod plan;
+mod watch;
+
+pub use plan::{Debouncer, HalEvents, LiveEngine, Rebuild, layout_stale, plan_rebuild};
+pub use watch::{HalEvent, HalWatcher, device_for_uid, nominal_sample_rate};
+
 pub const MAX_APPS: usize = 8;
+
+pub const FADE_IN_SECS: f64 = 0.03;
+
+pub struct Fade {
+    len: u32,
+    pos: u32,
+}
+
+impl Fade {
+    pub fn new(len_frames: u32) -> Self {
+        Self { len: len_frames.max(1), pos: 0 }
+    }
+
+    pub fn apply(&mut self, open: bool, stereo: &mut [f32]) {
+        if !open {
+            stereo.fill(0.0);
+            self.pos = 0;
+            return;
+        }
+        if self.pos >= self.len {
+            return;
+        }
+        for pair in stereo.as_chunks_mut::<2>().0.iter_mut() {
+            if self.pos >= self.len {
+                break;
+            }
+            let g = self.pos as f32 / self.len as f32;
+            pair[0] *= g;
+            pair[1] *= g;
+            self.pos += 1;
+        }
+    }
+}
 
 pub struct AppGains {
     slots: [AtomicU32; MAX_APPS + 1],
@@ -278,6 +317,8 @@ struct Rt {
     spec: rtrb::Producer<f32>,
     spectrum_enabled: Arc<AtomicBool>,
     gains: Arc<AppGains>,
+    open: Arc<AtomicBool>,
+    fade: Fade,
     ntaps: usize,
     tap_acc: [f64; MAX_APPS + 1],
     in_sumsq: f64,
@@ -301,17 +342,20 @@ pub struct Engine {
     meters: Arc<Meters>,
     spec_rx: rtrb::Consumer<f32>,
     spectrum_enabled: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
     pub output_uid: String,
+    pub output_device: Option<u32>,
+    pub device_rate: Option<f64>,
     pub sample_rate: f64,
 }
 
 unsafe impl Send for Engine {}
 
-fn check(what: &str, status: i32) -> Result<(), String> {
+pub(crate) fn check(what: &str, status: i32) -> Result<(), String> {
     if status == 0 { Ok(()) } else { Err(format!("{what} failed: OSStatus {status}")) }
 }
 
-fn addr(selector: u32) -> AudioObjectPropertyAddress {
+pub(crate) fn addr(selector: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -319,7 +363,7 @@ fn addr(selector: u32) -> AudioObjectPropertyAddress {
     }
 }
 
-unsafe fn get_prop<T: Default>(obj: u32, selector: u32) -> Result<T, String> {
+pub(crate) unsafe fn get_prop<T: Default>(obj: u32, selector: u32) -> Result<T, String> {
     let a = addr(selector);
     let mut v = T::default();
     let mut size = std::mem::size_of::<T>() as u32;
@@ -558,6 +602,7 @@ unsafe extern "C-unwind" fn io_proc(
         in_rp = in_rp.max(r.abs());
     }
     rt.chain.process_interleaved(dst);
+    rt.fade.apply(rt.open.load(Ordering::Acquire), dst);
     let gr_db = rt.chain.take_limiter_gr_db();
     let spec_on = rt.spectrum_enabled.load(Ordering::Relaxed);
     let mut sout_l = 0f64;
@@ -605,6 +650,20 @@ unsafe extern "C-unwind" fn io_proc(
 
 impl Engine {
     pub fn start(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>]) -> Result<Engine, String> {
+        Self::start_with(output_uid, settings, apps, true)
+    }
+
+    /// Starts fully (taps muting their sources, IO running) but outputs silence until
+    /// `activate`, so a replacement can be built while the previous engine still plays.
+    pub fn start_gated(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>]) -> Result<Engine, String> {
+        Self::start_with(output_uid, settings, apps, false)
+    }
+
+    pub fn activate(&self) {
+        self.open.store(true, Ordering::Release);
+    }
+
+    fn start_with(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>], open: bool) -> Result<Engine, String> {
         let apps = &apps[..apps.len().min(MAX_APPS)];
         let output_uid = match output_uid {
             Some(u) => u,
@@ -613,6 +672,7 @@ impl Engine {
         if is_virtual_loopback(&output_uid) {
             return Err(format!("output {output_uid} is a virtual loopback device; select real hardware (feedback risk)"));
         }
+        let output_device = device_for_uid(&output_uid);
         unsafe {
             let me = own_process_object()?;
             let mut excluded_ids: Vec<Retained<NSNumber>> = vec![NSNumber::new_u32(me)];
@@ -673,6 +733,7 @@ impl Engine {
             }
 
             let sample_rate = get_prop::<f64>(agg_id, kAudioDevicePropertyNominalSampleRate).unwrap_or(48_000.0);
+            let device_rate = output_device.and_then(nominal_sample_rate);
             let mut chain = Chain::new(sample_rate);
             chain.apply(settings);
 
@@ -682,6 +743,7 @@ impl Engine {
             let gains = Arc::new(AppGains::new());
             let (spec, spec_rx) = rtrb::RingBuffer::<f32>::new(1 << 15);
             let spectrum_enabled = Arc::new(AtomicBool::new(false));
+            let open = Arc::new(AtomicBool::new(open));
             let rt = Box::into_raw(Box::new(Rt {
                 chain,
                 rx,
@@ -690,6 +752,8 @@ impl Engine {
                 spec,
                 spectrum_enabled: spectrum_enabled.clone(),
                 gains: gains.clone(),
+                open: open.clone(),
+                fade: Fade::new((sample_rate * FADE_IN_SECS) as u32),
                 ntaps: tap_ids.len(),
                 tap_acc: [0.0; MAX_APPS + 1],
                 in_sumsq: 0.0,
@@ -715,7 +779,7 @@ impl Engine {
                 AudioDeviceDestroyIOProcID(agg_id, proc_id);
                 return Err(fail(agg_id, &tap_ids, rt, e));
             }
-            Ok(Engine { tap_ids, gains, app_slots: apps.len(), agg_id, proc_id, rt, tx, reclaim, meters, spec_rx, spectrum_enabled, output_uid, sample_rate })
+            Ok(Engine { tap_ids, gains, app_slots: apps.len(), agg_id, proc_id, rt, tx, reclaim, meters, spec_rx, spectrum_enabled, open, output_uid, output_device, device_rate, sample_rate })
         }
     }
 
@@ -782,6 +846,36 @@ mod tests {
         assert!(!is_virtual_loopback("BuiltInSpeakerDevice"));
         assert!(list_output_devices().iter().all(|d| !is_own_device(&d.name)));
         assert!(set_default_output("no-such-device").is_err());
+    }
+
+    #[test]
+    fn fade_holds_silence_while_gated_then_ramps_linearly() {
+        let mut f = Fade::new(4);
+        let mut buf = [1.0f32; 6];
+        f.apply(false, &mut buf);
+        assert_eq!(buf, [0.0; 6]);
+        let mut buf = [1.0f32; 6];
+        f.apply(true, &mut buf);
+        assert_eq!(buf, [0.0, 0.0, 0.25, 0.25, 0.5, 0.5]);
+        let mut buf = [-1.0f32; 6];
+        f.apply(true, &mut buf);
+        assert_eq!(buf, [-0.75, -0.75, -1.0, -1.0, -1.0, -1.0]);
+        let mut buf = [0.5f32; 4];
+        f.apply(true, &mut buf);
+        assert_eq!(buf, [0.5; 4]);
+        f.apply(false, &mut buf);
+        let mut buf = [1.0f32; 2];
+        f.apply(true, &mut buf);
+        assert_eq!(buf, [0.0, 0.0], "closing the gate restarts the ramp");
+    }
+
+    #[test]
+    fn fade_length_is_tens_of_milliseconds() {
+        for rate in [44_100.0, 48_000.0, 96_000.0] {
+            let frames = (rate * FADE_IN_SECS) as u32;
+            let ms = frames as f64 / rate * 1000.0;
+            assert!((20.0..=50.0).contains(&ms), "{rate}: {ms}");
+        }
     }
 
     #[test]

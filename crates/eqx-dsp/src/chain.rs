@@ -19,11 +19,15 @@ pub struct Correction {
     pub enabled: bool,
     pub preamp_db: f64,
     pub bands: Vec<BandParams>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
 }
 
 impl Default for Correction {
     fn default() -> Self {
-        Self { name: String::new(), enabled: true, preamp_db: 0.0, bands: Vec::new() }
+        Self { name: String::new(), enabled: true, preamp_db: 0.0, bands: Vec::new(), source: String::new(), path: String::new() }
     }
 }
 

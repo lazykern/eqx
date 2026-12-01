@@ -2,15 +2,104 @@ import AppKit
 import SwiftUI
 
 enum Palette {
-    static let graphBackground = Color(nsColor: .controlBackgroundColor)
-    static let grid = Color.primary.opacity(0.07)
-    static let gridStrong = Color.primary.opacity(0.16)
-    static let axisLabel = Color.secondary
-    static let spectrum = Color.primary.opacity(0.10)
-    static let spectrumLine = Color.primary.opacity(0.22)
-    static let correction = Color.secondary
-    static let warning = Color(nsColor: .systemOrange)
-    static let clip = Color(nsColor: .systemRed)
+    static let canvas = Color(hex: 0x000000)
+    static let panel = Color(hex: 0x17171A)
+    static let raised = Color(hex: 0x222226)
+    static let hairline = Color(hex: 0x3D3D42)
+    static let ink = Color(hex: 0xF5F2EB)
+    static var accent: Color { UiPrefs.shared.accentColor }
+    static let graphBackground = panel
+    static let grid = ink.opacity(0.07)
+    static let gridStrong = ink.opacity(0.16)
+    static let axisLabel = ink.opacity(0.5)
+    static let spectrum = ink.opacity(0.08)
+    static let spectrumLine = ink.opacity(0.2)
+    static let correction = ink.opacity(0.55)
+    static let warning = Color(hex: 0xFFB340)
+    static let clip = Color(hex: 0xFF453A)
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+
+    init?(hexString: String) {
+        let h = hexString.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "#", with: "")
+        guard h.count == 6, let v = UInt32(h, radix: 16) else { return nil }
+        self.init(hex: v)
+    }
+
+    var hexString: String {
+        let c = NSColor(self).usingColorSpace(.sRGB) ?? .black
+        return String(format: "#%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
+    }
+}
+
+extension Font {
+    static func pixel(_ size: CGFloat) -> Font {
+        PixelFont.register()
+        return .custom(PixelFont.postScriptName, size: size)
+    }
+}
+
+@Observable
+final class UiPrefs: @unchecked Sendable {
+    static let shared = UiPrefs()
+
+    private(set) var accent = "system"
+
+    private var dir: URL { URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/eqx") }
+    private var url: URL { dir.appendingPathComponent("ui.toml") }
+
+    init() { reload() }
+
+    var accentColor: Color {
+        Color(hexString: accent) ?? Color(nsColor: .controlAccentColor)
+    }
+
+    var isCustom: Bool { Color(hexString: accent) != nil }
+
+    func reload() {
+        let value = Self.readValue("accent", in: (try? String(contentsOf: url, encoding: .utf8)) ?? "") ?? "system"
+        if value != accent { accent = value }
+    }
+
+    func setAccent(_ value: String) {
+        accent = value.lowercased()
+        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? legacyTheme().map { "theme = \"\($0)\"\n" } ?? ""
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let line = "accent = \"\(accent)\""
+        lines.removeAll { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        if let i = lines.firstIndex(where: { Self.key(of: $0) == "accent" }) {
+            lines[i] = line
+        } else {
+            lines.append(line)
+        }
+        text = lines.joined(separator: "\n") + "\n"
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("ui.json"))
+    }
+
+    private func legacyTheme() -> String? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("ui.json")),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj["theme"] as? String
+    }
+
+    private static func key(of line: String) -> String? {
+        guard let eq = line.firstIndex(of: "=") else { return nil }
+        return line[..<eq].trimmingCharacters(in: .whitespaces)
+    }
+
+    static func readValue(_ key: String, in text: String) -> String? {
+        for line in text.split(separator: "\n").map(String.init) where Self.key(of: line) == key {
+            let raw = line[line.index(after: line.firstIndex(of: "=")!)...].trimmingCharacters(in: .whitespaces)
+            return raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        }
+        return nil
+    }
 }
 
 enum SoundMode: String, CaseIterable, Identifiable {
@@ -21,7 +110,7 @@ enum SoundMode: String, CaseIterable, Identifiable {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case sound, effects, headphones, apps
+    case sound, effects, headphones, apps, settings
     var id: String { rawValue }
 
     var title: String {
@@ -30,6 +119,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .effects: return "Effects"
         case .headphones: return "Headphones & Outputs"
         case .apps: return "App Volume"
+        case .settings: return "Settings"
         }
     }
 
@@ -39,6 +129,17 @@ enum Page: String, CaseIterable, Identifiable {
         case .effects: return "wand.and.stars"
         case .headphones: return "headphones"
         case .apps: return "speaker.wave.2"
+        case .settings: return "gearshape"
+        }
+    }
+
+    var short: String {
+        switch self {
+        case .sound: return "Sound"
+        case .effects: return "Effects"
+        case .headphones: return "Headphones"
+        case .apps: return "Apps"
+        case .settings: return "Settings"
         }
     }
 }
@@ -153,9 +254,10 @@ extension View {
     }
 }
 
-/// Two thin output bars plus a clip light. Click clears the clip latch.
+/// Two segmented output bars plus a clip light. Click clears the clip latch.
 struct OutputMeter: View {
     @Bindable var store: EqxStore
+    private static let segments = 14
 
     var body: some View {
         HStack(spacing: 6) {
@@ -163,10 +265,10 @@ struct OutputMeter: View {
                 bar(store.peakOutL)
                 bar(store.peakOutR)
             }
-            .frame(width: 54)
-            Circle()
-                .fill(store.clipL || store.clipR ? Palette.clip : Color.primary.opacity(0.15))
-                .frame(width: 7, height: 7)
+            .frame(width: 56)
+            Rectangle()
+                .fill(store.clipL || store.clipR ? Palette.clip : Palette.hairline)
+                .frame(width: 6, height: 6)
         }
         .contentShape(Rectangle())
         .onTapGesture { store.clearClip() }
@@ -177,16 +279,19 @@ struct OutputMeter: View {
     }
 
     private func bar(_ db: Double) -> some View {
-        GeometryReader { geo in
-            let frac = ((db + 60) / 60).clamped(to: 0...1)
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.12))
-                Capsule()
-                    .fill(db > -1 ? Palette.clip : (db > -9 ? Color(nsColor: .systemYellow) : Color(nsColor: .systemGreen)))
-                    .frame(width: geo.size.width * frac)
+        let n = Self.segments
+        let lit = Int((((db + 60) / 60).clamped(to: 0...1) * Double(n)).rounded())
+        return HStack(spacing: 1) {
+            ForEach(0..<n, id: \.self) { i in
+                Rectangle().fill(i < lit ? segmentColor(i, of: n) : Palette.ink.opacity(0.1))
             }
         }
         .frame(height: 3)
+    }
+
+    private func segmentColor(_ i: Int, of n: Int) -> Color {
+        if Double(i + 1) / Double(n) * 60 - 60 > -9 { return Palette.accent }
+        return Palette.ink.opacity(0.85)
     }
 }
 
@@ -247,5 +352,175 @@ struct SwitchRow<Label: View>: View {
                 .controlSize(small ? .small : .regular)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct PixelLabel: View {
+    var text: String
+    var color: Color = Palette.ink.opacity(0.5)
+
+    var body: some View {
+        Text(text.uppercased()).font(.pixel(11)).tracking(0.5).foregroundStyle(color)
+    }
+}
+
+struct HairlinePanel: ViewModifier {
+    var selected = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? Palette.accent : Palette.hairline, lineWidth: 1))
+    }
+}
+
+extension View {
+    func panel(selected: Bool = false) -> some View { modifier(HairlinePanel(selected: selected)) }
+}
+
+struct ModeStrip<T: Hashable>: View {
+    var items: [(T, String)]
+    @Binding var selection: T
+
+    var body: some View {
+        HStack(spacing: 20) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                let selected = item.0 == selection
+                Button { selection = item.0 } label: {
+                    VStack(spacing: 5) {
+                        Text(item.1.uppercased()).font(.pixel(11)).foregroundStyle(selected ? Palette.accent : Palette.ink.opacity(0.5))
+                        Rectangle().fill(selected ? Palette.accent : .clear).frame(height: 2)
+                    }
+                    .fixedSize()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
+struct SectionHeader<Trailing: View>: View {
+    var title: String
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            PixelLabel(text: title)
+            Spacer()
+            trailing()
+        }
+    }
+}
+
+extension SectionHeader where Trailing == EmptyView {
+    init(_ title: String) { self.init(title: title) { EmptyView() } }
+}
+
+struct InfoButton: View {
+    var text: String
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown.toggle() } label: { Image(systemName: "info.circle") }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("About this")
+            .popover(isPresented: $shown, arrowEdge: .bottom) {
+                Text(text)
+                    .font(.callout)
+                    .frame(width: 320, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(14)
+            }
+    }
+}
+
+@MainActor
+final class ColorPanelBridge: NSObject {
+    static let shared = ColorPanelBridge()
+    private var onChange: ((Color) -> Void)?
+
+    func open(initial: Color, onChange: @escaping (Color) -> Void) {
+        self.onChange = onChange
+        let panel = NSColorPanel.shared
+        panel.showsAlpha = false
+        panel.isContinuous = true
+        panel.color = NSColor(initial)
+        panel.setTarget(self)
+        panel.setAction(#selector(changed(_:)))
+        panel.orderFront(nil)
+    }
+
+    @objc private func changed(_ sender: NSColorPanel) {
+        onChange?(Color(nsColor: sender.color))
+    }
+}
+
+struct PageScroll<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                content()
+            }
+            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct PanelStack<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+        }
+        .panel()
+    }
+}
+
+struct HairlineDivider: View {
+    var body: some View {
+        Rectangle().fill(Palette.hairline).frame(height: 1)
+    }
+}
+
+extension View {
+    func panelRow() -> some View {
+        padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct WindowDragArea: NSViewRepresentable {
+    final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 { window?.performZoom(nil) } else { window?.performDrag(with: event) }
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+struct PageTopBar<Leading: View, Trailing: View>: View {
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 18) {
+            leading()
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 14)
     }
 }

@@ -44,6 +44,11 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        PixelFont.register()
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            UiPrefs.shared.reload()
+        }
         installMainMenu()
         NSApp.applicationIconImage = PixelArt.appIcon(size: 512)
         if isAgent { store.refreshAll() } else { store.start() }
@@ -89,6 +94,10 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func savePreset(_ sender: Any?) {
         openWindow()
         NotificationCenter.default.post(name: .eqxSavePreset, object: nil)
+    }
+    @objc private func showPalette(_ sender: Any?) {
+        openWindow()
+        NotificationCenter.default.post(name: .eqxCommandPalette, object: nil)
     }
     @objc private func toggleEnabled(_ sender: Any?) { store.setEnabled(store.settings.bypass) }
     @objc private func quitAll(_ sender: Any?) { store.confirmQuitAll() }
@@ -147,6 +156,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         toggle.keyEquivalentModifierMask = [.command, .option, .control]
         toggle.target = self
         ctlMenu.addItem(toggle)
+        let palette = NSMenuItem(title: "Command Palette…", action: #selector(showPalette(_:)), keyEquivalent: "k")
+        palette.target = self
+        ctlMenu.addItem(palette)
         ctlItem.submenu = ctlMenu
         main.addItem(ctlItem)
 
@@ -209,6 +221,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
+        w.backgroundColor = .black
         w.setContentSize(NSSize(width: 1040, height: 720))
         w.minSize = NSSize(width: 820, height: 560)
         w.title = "eqx"

@@ -7,6 +7,7 @@ use eqx_dsp::FilterType;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeKind {
     #[default]
+    Eqx,
     StudioDark,
     Catppuccin,
     TokyoNight,
@@ -16,7 +17,8 @@ pub enum ThemeKind {
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 6] = [
+    pub const ALL: [ThemeKind; 7] = [
+        ThemeKind::Eqx,
         ThemeKind::StudioDark,
         ThemeKind::Catppuccin,
         ThemeKind::TokyoNight,
@@ -27,6 +29,7 @@ impl ThemeKind {
 
     pub fn name(self) -> &'static str {
         match self {
+            ThemeKind::Eqx => "eqx",
             ThemeKind::StudioDark => "Studio Dark",
             ThemeKind::Catppuccin => "Catppuccin",
             ThemeKind::TokyoNight => "Tokyo Night",
@@ -67,6 +70,7 @@ pub struct Theme {
 impl Theme {
     pub fn from_kind(kind: ThemeKind) -> Self {
         match kind {
+            ThemeKind::Eqx => Self::eqx(load_accent()),
             ThemeKind::StudioDark => Self {
                 kind,
                 fg: Color::Rgb(228, 232, 240),
@@ -190,6 +194,30 @@ impl Theme {
         }
     }
 
+    pub fn eqx(accent: Color) -> Self {
+        let ink = Color::Rgb(245, 242, 235);
+        Self {
+            kind: ThemeKind::Eqx,
+            fg: ink,
+            muted: Color::Rgb(140, 138, 133),
+            accent,
+            border_active: accent,
+            border_idle: Color::Rgb(61, 61, 66),
+            curve: accent,
+            band_highlight: ink,
+            fft: Color::Rgb(88, 88, 94),
+            meter_low: Color::Rgb(189, 186, 179),
+            meter_mid: accent,
+            meter_high: Color::Rgb(255, 69, 58),
+            gr: accent,
+            clip: Color::Rgb(255, 69, 58),
+            warn: Color::Rgb(255, 179, 64),
+            sel_bg: Color::Rgb(38, 38, 43),
+            sel_fg: ink,
+            border_type: BorderType::Plain,
+        }
+    }
+
     pub fn filter_color(&self, kind: FilterType) -> Color {
         if self.kind == ThemeKind::Plain {
             return Color::Reset;
@@ -206,23 +234,106 @@ impl Theme {
 
 #[derive(Serialize, Deserialize, Default)]
 struct UiPrefs {
+    #[serde(default)]
     theme: ThemeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accent: Option<String>,
+    #[serde(flatten)]
+    rest: toml::Table,
+}
+
+fn prefs_path() -> std::path::PathBuf {
+    crate::proto::config_dir().join("ui.toml")
+}
+
+fn load_prefs() -> UiPrefs {
+    if let Ok(t) = std::fs::read_to_string(prefs_path()) {
+        return toml::from_str(&t).unwrap_or_default();
+    }
+    if cfg!(test) {
+        return UiPrefs::default();
+    }
+    let legacy = crate::proto::config_dir().join("ui.json");
+    let Some(theme) = std::fs::read_to_string(&legacy)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| serde_json::from_value::<ThemeKind>(v.get("theme")?.clone()).ok())
+    else {
+        return UiPrefs::default();
+    };
+    let p = UiPrefs { theme, ..Default::default() };
+    save_prefs(&p);
+    if prefs_path().exists() {
+        let _ = std::fs::remove_file(legacy);
+    }
+    p
+}
+
+fn save_prefs(p: &UiPrefs) {
+    let _ = std::fs::create_dir_all(crate::proto::config_dir());
+    if let Ok(t) = toml::to_string(p) {
+        let _ = std::fs::write(prefs_path(), t);
+    }
+}
+
+pub const ACCENT_NAMES: [&str; 1] = ["system"];
+
+pub fn parse_accent(s: &str) -> Option<Color> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "system" | "" => Some(system_accent()),
+        hex => {
+            let h = hex.strip_prefix('#')?;
+            if h.len() != 6 {
+                return None;
+            }
+            let v = u32::from_str_radix(h, 16).ok()?;
+            Some(Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+        }
+    }
+}
+
+fn system_accent() -> Color {
+    let out = std::process::Command::new("defaults").args(["read", "-g", "AppleAccentColor"]).output().ok();
+    let v = out.filter(|o| o.status.success()).and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i32>().ok());
+    match v {
+        Some(-1) => Color::Rgb(152, 152, 157),
+        Some(0) => Color::Rgb(255, 69, 58),
+        Some(1) => Color::Rgb(255, 159, 10),
+        Some(2) => Color::Rgb(255, 214, 10),
+        Some(3) => Color::Rgb(50, 215, 75),
+        Some(5) => Color::Rgb(191, 90, 242),
+        Some(6) => Color::Rgb(255, 55, 95),
+        _ => Color::Rgb(10, 132, 255),
+    }
+}
+
+pub fn load_accent() -> Color {
+    load_prefs().accent.as_deref().and_then(parse_accent).unwrap_or_else(system_accent)
+}
+
+pub fn save_accent(value: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let mut p = load_prefs();
+    p.accent = Some(value.trim().to_ascii_lowercase());
+    save_prefs(&p);
 }
 
 pub fn load_theme() -> Theme {
-    let path = crate::proto::config_dir().join("ui.json");
-    let kind = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<UiPrefs>(&t).ok())
-        .map(|p| p.theme)
-        .unwrap_or_default();
-    Theme::from_kind(kind)
+    Theme::from_kind(load_prefs().theme)
 }
 
 pub fn save_theme(kind: ThemeKind) {
-    let dir = crate::proto::config_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(t) = serde_json::to_string_pretty(&UiPrefs { theme: kind }) {
-        let _ = std::fs::write(dir.join("ui.json"), t);
+    if cfg!(test) {
+        return;
     }
+    let mut p = load_prefs();
+    p.theme = kind;
+    save_prefs(&p);
+}
+
+#[cfg(test)]
+pub fn roundtrip_prefs(t: &str) -> String {
+    toml::to_string(&toml::from_str::<UiPrefs>(t).unwrap()).unwrap()
 }

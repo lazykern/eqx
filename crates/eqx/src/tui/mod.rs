@@ -93,7 +93,7 @@ fn spawn_async_worker() -> (mpsc::Sender<AsyncReq>, mpsc::Receiver<AsyncRes>) {
                     Ok(r) => AsyncRes::AutoEqSearch(Err(r.error.unwrap_or_else(|| "search failed".into()))),
                     Err(e) => AsyncRes::AutoEqSearch(Err(e)),
                 },
-                AsyncReq::AutoEqApply { path, name } => match c.call_with_timeout(&Request::AutoEqApply { path, name: name.clone() }, Duration::from_secs(10)) {
+                AsyncReq::AutoEqApply { path, name, source } => match c.call_with_timeout(&Request::AutoEqApply { path, name: name.clone(), source }, Duration::from_secs(10)) {
                     Ok(r) if r.ok => AsyncRes::AutoEqApply { name, res: r.settings.ok_or_else(|| "no settings".into()) },
                     Ok(r) => AsyncRes::AutoEqApply { name, res: Err(r.error.unwrap_or_else(|| "apply failed".into())) },
                     Err(e) => AsyncRes::AutoEqApply { name, res: Err(e) },
