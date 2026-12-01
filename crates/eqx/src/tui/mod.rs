@@ -1,4 +1,5 @@
 pub mod input;
+pub mod keymap;
 pub mod state;
 pub mod theme;
 pub mod views;
@@ -15,7 +16,7 @@ use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, Key
 use eqx_dsp::EqSettings;
 
 use crate::proto::{Client, Request, Status, socket_path};
-use crate::tui::input::{adopt, handle_key, handle_mouse, refresh, refresh_tab_data};
+use crate::tui::input::{adopt_correction, autoeq_results, handle_key, handle_mouse, refresh, refresh_tab_data};
 use crate::tui::state::{App, AsyncReq, AsyncRes};
 use crate::tui::theme::load_theme;
 use crate::tui::views::draw;
@@ -94,7 +95,7 @@ fn spawn_async_worker() -> (mpsc::Sender<AsyncReq>, mpsc::Receiver<AsyncRes>) {
                     Err(e) => AsyncRes::AutoEqSearch(Err(e)),
                 },
                 AsyncReq::AutoEqApply { path, name, source } => match c.call_with_timeout(&Request::AutoEqApply { path, name: name.clone(), source }, Duration::from_secs(10)) {
-                    Ok(r) if r.ok => AsyncRes::AutoEqApply { name, res: r.settings.ok_or_else(|| "no settings".into()) },
+                    Ok(r) if r.ok => AsyncRes::AutoEqApply { name, res: Ok(Box::new(r)) },
                     Ok(r) => AsyncRes::AutoEqApply { name, res: Err(r.error.unwrap_or_else(|| "apply failed".into())) },
                     Err(e) => AsyncRes::AutoEqApply { name, res: Err(e) },
                 },
@@ -168,16 +169,11 @@ pub fn run() -> i32 {
 
         while let Ok(res) = async_rx.try_recv() {
             match res {
-                AsyncRes::AutoEqSearch(Ok(hits)) => {
-                    app.autoeq_hits = hits;
-                    app.autoeq_sel = 0;
-                    app.message = if app.autoeq_hits.is_empty() { "no matching AutoEq profiles".into() } else { String::new() };
-                }
+                AsyncRes::AutoEqSearch(Ok(hits)) => autoeq_results(&mut app, hits),
                 AsyncRes::AutoEqSearch(Err(e)) => app.message = e,
-                AsyncRes::AutoEqApply { name, res: Ok(s) } => {
-                    app.undo.push(app.settings.clone());
-                    adopt(&mut app, s);
-                    app.message = format!("applied AutoEq: {name}");
+                AsyncRes::AutoEqApply { name, res: Ok(r) } => {
+                    adopt_correction(&mut app, *r);
+                    app.message = format!("correction: {name}");
                 }
                 AsyncRes::AutoEqApply { res: Err(e), .. } => app.message = e,
             }
