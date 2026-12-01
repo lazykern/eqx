@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use eqx_dsp::{BandParams, Correction, EffectSpec, EqSettings, FilterType};
+use eqx_dsp::{BandParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, FilterType};
 use ratatui::layout::Rect;
 
 use crate::presets;
@@ -760,6 +760,25 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                 app.modal = Some(Modal::BindDevice { uid: o.uid, name: o.name, sel, filter: String::new() });
             }
         }
+        Action::Strength => set_adjust_value(app, client, arg, ":strength <0-100>", |a, v| a.strength = v),
+        Action::BassShelf => set_adjust_value(app, client, arg, ":bass <dB>", |a, v| a.bass_db = v),
+        Action::Tilt => set_adjust_value(app, client, arg, ":tilt <dB>", |a, v| a.tilt_db = v),
+        Action::BassUp => adjust_correction(app, client, |a| a.bass_db += 1.0),
+        Action::BassDown => adjust_correction(app, client, |a| a.bass_db -= 1.0),
+        Action::TiltUp => adjust_correction(app, client, |a| a.tilt_db += 0.5),
+        Action::TiltDown => adjust_correction(app, client, |a| a.tilt_db -= 0.5),
+        Action::KeepBass => {
+            let on = match arg.to_ascii_lowercase().as_str() {
+                "" => None,
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => {
+                    app.message = "usage: :keepbass [on|off]".into();
+                    return false;
+                }
+            };
+            adjust_correction(app, client, |a| a.keep_bass = on.unwrap_or(!a.keep_bass));
+        }
         Action::Cancel | Action::Complete => {}
     }
     false
@@ -845,6 +864,7 @@ fn adjust(app: &mut App, client: &mut impl Api, dir: f64, coarse: bool) {
             let g = (app.apps[sel].gain + dir * if coarse { 0.20 } else { 0.05 }).clamp(0.0, 2.0);
             set_app_gain(app, client, sel, (g * 100.0).round() / 100.0);
         }
+        Tab::Outputs => adjust_correction(app, client, |a| a.strength += dir * if coarse { 25.0 } else { 5.0 }),
         _ => {}
     }
 }
@@ -1036,6 +1056,46 @@ fn toggle_correction(app: &mut App, client: &mut impl Api) {
             set_correction(app, client, Some(Correction { enabled: on, ..c }), msg);
         }
         None => app.message = format!("no correction: {}", keymap::hint_for(Ctx::Outputs, &[Action::AutoEq, Action::Pick, Action::Import])),
+    }
+}
+
+pub fn adjust_label(a: &CorrectionAdjust) -> String {
+    format!("strength {}% · bass {:+.1} dB · tilt {:+.1} dB · keep bass {}", a.strength, a.bass_db, a.tilt_db, if a.keep_bass { "on" } else { "off" })
+}
+
+fn adjust_correction(app: &mut App, client: &mut impl Api, f: impl FnOnce(&mut CorrectionAdjust)) {
+    let Some(c) = app.settings.correction.as_ref() else {
+        app.message = format!("no correction: {}", keymap::hint_for(Ctx::Outputs, &[Action::AutoEq, Action::Pick, Action::Import]));
+        return;
+    };
+    let was = c.adjust;
+    let mut a = was;
+    f(&mut a);
+    let a = a.clamped();
+    let changed = |x: f64, y: f64| (x != y).then_some(x);
+    let req = Request::CorrectionAdjust {
+        strength: changed(a.strength, was.strength),
+        bass_db: changed(a.bass_db, was.bass_db),
+        tilt_db: changed(a.tilt_db, was.tilt_db),
+        keep_bass: (a.keep_bass != was.keep_bass).then_some(a.keep_bass),
+    };
+    if a != was
+        && let Some(r) = report(app, client.call(&req))
+    {
+        adopt_correction(app, r);
+    }
+    if let Some(c) = &app.settings.correction {
+        app.message = adjust_label(&c.adjust);
+    }
+}
+
+fn set_adjust_value(app: &mut App, client: &mut impl Api, arg: &str, usage: &str, f: impl FnOnce(&mut CorrectionAdjust, f64)) {
+    if arg.is_empty() {
+        return adjust_correction(app, client, |_| {});
+    }
+    match arg.trim_end_matches(['%', ' ']).trim_end_matches("dB").trim().parse::<f64>() {
+        Ok(v) if v.is_finite() => adjust_correction(app, client, |a| f(a, v)),
+        _ => app.message = format!("usage: {usage}"),
     }
 }
 
