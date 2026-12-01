@@ -796,11 +796,12 @@ pub fn run(cli: Cli) -> i32 {
         }
         Cmd::Daemon(DaemonCmd::Quit) => ctx.call(&Request::Quit).map(|r| ctx.show(&r, |_| println!("daemon stopped"))),
         Cmd::Raw { request } => raw(&mut ctx, &request),
-        Cmd::On => ctx.patch(json!({"bypass": false}), false, |_| println!("eqx on")),
+        Cmd::On => ctx.patch(json!({"bypass": false}), false, |_| println!("eqx on")).and_then(|_| off_here_note(&mut ctx)),
         Cmd::Off => ctx.patch(json!({"bypass": true}), false, |_| println!("eqx off")),
         Cmd::Toggle => ctx.settings().and_then(|s| {
             let on = s.bypass;
-            ctx.patch(json!({"bypass": !on}), false, |_| println!("eqx {}", if on { "on" } else { "off" }))
+            ctx.patch(json!({"bypass": !on}), false, |_| println!("eqx {}", if on { "on" } else { "off" }))?;
+            if on { off_here_note(&mut ctx) } else { Ok(()) }
         }),
         Cmd::Status => status(&mut ctx),
         Cmd::Hold { state } => {
@@ -1287,6 +1288,13 @@ fn output(ctx: &mut Ctx, c: OutputCmd) -> Res {
             Ok(())
         }
     }
+}
+
+fn off_here_note(ctx: &mut Ctx) -> Res {
+    if !ctx.json && ctx.call(&Request::Status).ok().and_then(|r| r.status).is_some_and(|s| s.device_bypass) {
+        println!("this output stays unprocessed (eqx output on)");
+    }
+    Ok(())
 }
 
 fn output_off(ctx: &mut Ctx, output: Option<String>, off: bool) -> Res {
