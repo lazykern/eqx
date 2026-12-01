@@ -20,6 +20,8 @@ final class EqxStore {
     var audioUnitsLoading = false
     var deviceProfiles: [String: String] = [:]
     var corrections: [String: Correction] = [:]
+    var library: [String: Correction] = [:]
+    var savedCorrections: [Correction] { library.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } }
     var autoEqHits: [AutoEqHit] = []
     var autoEqSearching = false
     var autoEqApplying: String? = nil
@@ -163,6 +165,7 @@ final class EqxStore {
                 if let outs = o?.outputs { self.outputs = outs }
                 if let dp = d?.device_profiles { self.deviceProfiles = dp }
                 if let cs = c?.corrections { self.corrections = cs }
+                if let lib = c?.library { self.library = lib }
             }
         }
     }
@@ -407,6 +410,7 @@ final class EqxStore {
         }
         if let s = r.settings { settings.correction = s.correction }
         if let cs = r.corrections { corrections = cs }
+        if let lib = r.library { library = lib }
     }
 
     func setCorrection(_ c: Correction?) {
@@ -420,6 +424,20 @@ final class EqxStore {
         DispatchQueue.global(qos: .userInitiated).async {
             let r = SocketClient.call(payload)
             Task { @MainActor [weak self] in self?.handleCorrectionResponse(r, failure: "Could not change correction") }
+        }
+    }
+
+    func useSavedCorrection(_ name: String) {
+        guard var c = library[name] else { return }
+        c.enabled = true
+        settings.correction = c
+        setCorrection(c)
+    }
+
+    func forgetCorrection(_ name: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(["cmd": "forget_correction", "name": name])
+            Task { @MainActor [weak self] in self?.handleCorrectionResponse(r, failure: "Could not remove saved correction") }
         }
     }
 

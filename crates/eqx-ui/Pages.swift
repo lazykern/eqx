@@ -162,6 +162,30 @@ struct HeadphonesPage: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
 
+            if !store.savedCorrections.isEmpty {
+                Section {
+                    ForEach(store.savedCorrections, id: \.name) { saved in
+                        HStack {
+                            Text(saved.name)
+                            Spacer()
+                            if store.settings.correction?.name == saved.name {
+                                Label("In use", systemImage: "checkmark").foregroundStyle(.secondary)
+                            } else {
+                                Button("Use") { store.useSavedCorrection(saved.name) }
+                            }
+                        }
+                        .contextMenu {
+                            Button("Remove from List", role: .destructive) { store.forgetCorrection(saved.name) }
+                        }
+                    }
+                } header: {
+                    Text("Your Headphones")
+                } footer: {
+                    Text("macOS can't tell which wired headphones are plugged in, so when you swap pairs on the same jack or adapter, pick them here or from the menu bar.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
             Section("Find a Correction") {
                 HStack {
                     TextField("Search", text: $query, prompt: Text("Model, e.g. HD 650 or AirPods Pro 2"))

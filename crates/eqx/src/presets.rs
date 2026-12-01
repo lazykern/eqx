@@ -86,6 +86,17 @@ pub fn load_corrections() -> std::collections::BTreeMap<String, eqx_dsp::Correct
     fs::read_to_string(config_dir().join("corrections.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
+pub fn load_library() -> std::collections::BTreeMap<String, eqx_dsp::Correction> {
+    fs::read_to_string(config_dir().join("correction_library.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_library(m: &std::collections::BTreeMap<String, eqx_dsp::Correction>) {
+    let _ = fs::create_dir_all(config_dir());
+    if let Ok(t) = serde_json::to_string_pretty(m) {
+        let _ = fs::write(config_dir().join("correction_library.json"), t);
+    }
+}
+
 pub fn save_corrections(m: &std::collections::BTreeMap<String, eqx_dsp::Correction>) {
     let _ = fs::create_dir_all(config_dir());
     if let Ok(t) = serde_json::to_string_pretty(m) {

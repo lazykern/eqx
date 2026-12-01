@@ -239,6 +239,7 @@ struct DaemonState {
     volumes: BTreeMap<String, f64>,
     device_profiles: BTreeMap<String, String>,
     corrections: BTreeMap<String, Correction>,
+    library: BTreeMap<String, Correction>,
     active_layout: Layout,
     status: Status,
     last_ui_activity: Instant,
@@ -293,14 +294,21 @@ fn set_correction(state: &mut DaemonState, correction: Option<Correction>) -> Re
         return Response::err("no output device");
     };
     match &correction {
-        Some(c) => state.corrections.insert(uid, c.clone()),
-        None => state.corrections.remove(&uid),
+        Some(c) => {
+            state.corrections.insert(uid, c.clone());
+            state.library.insert(c.name.clone(), Correction { enabled: true, ..c.clone() });
+            presets::save_library(&state.library);
+        }
+        None => {
+            state.corrections.remove(&uid);
+        }
     };
     presets::save_corrections(&state.corrections);
     let s = EqSettings { correction, ..state.settings.clone() };
     let name = state.active_preset.clone();
     let mut r = apply_settings(state, s, Some(name));
     r.corrections = Some(state.corrections.clone());
+    r.library = Some(state.library.clone());
     r
 }
 
@@ -332,6 +340,10 @@ fn run_loop() -> i32 {
     let volumes: BTreeMap<String, f64> = presets::load_apps();
     let device_profiles = presets::load_device_profiles();
     let corrections = presets::load_corrections();
+    let mut library = presets::load_library();
+    for c in corrections.values() {
+        library.entry(c.name.clone()).or_insert_with(|| Correction { enabled: true, ..c.clone() });
+    }
     let mut settings = presets::sanitize(presets::load_current());
     let mut active_preset = std::fs::read_to_string(config_dir().join("current_preset")).map(|t| t.trim().to_string()).unwrap_or_default();
     if let Ok(uid) = default_output_uid() {
@@ -352,6 +364,7 @@ fn run_loop() -> i32 {
         volumes,
         device_profiles,
         corrections,
+        library,
         active_layout: layout.clone(),
         status: Status::default(),
         last_ui_activity: Instant::now() - Duration::from_secs(10),
@@ -719,7 +732,12 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands })),
             Err(e) => Response::err(e),
         },
-        Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), ..Default::default() },
+        Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() },
+        Request::ForgetCorrection { name } => {
+            state.library.remove(&name);
+            presets::save_library(&state.library);
+            Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() }
+        }
         Request::LoginItem { on } => {
             if let Some(on) = on
                 && let Err(e) = crate::set_login_item(on)

@@ -246,7 +246,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let size = host.fittingSize
         let anchor = bw.convertToScreen(button.convert(button.bounds, to: nil))
         let screen = bw.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-        var x = anchor.midX - size.width / 2
+        var x = anchor.minX - 6
         x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
         let y = anchor.minY - 6 - size.height
         panel.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: true)

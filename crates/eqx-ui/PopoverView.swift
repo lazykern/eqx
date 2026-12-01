@@ -60,8 +60,8 @@ struct PopoverView: View {
                     Spacer(minLength: 0)
                 }
             }
-            if let c = store.settings.correction {
-                MenuToggleRow(title: "Headphone tuning", detail: c.name, isOn: Binding(get: { c.enabled }, set: { store.setCorrectionEnabled($0) }))
+            if store.settings.correction != nil || !store.library.isEmpty {
+                correctionRow
             } else if let s = store.suggestion {
                 MenuRow(action: { store.applyAutoEq(s.hit) }) {
                     VStack(alignment: .leading, spacing: 0) {
@@ -74,6 +74,45 @@ struct PopoverView: View {
                 .disabled(store.autoEqApplying != nil)
             }
         }
+    }
+
+    private var correctionRow: some View {
+        let c = store.settings.correction
+        return HStack(spacing: 0) {
+            Menu {
+                ForEach(store.savedCorrections, id: \.name) { saved in
+                    Toggle(saved.name, isOn: Binding(get: { c?.name == saved.name }, set: { _ in store.useSavedCorrection(saved.name) }))
+                }
+                Toggle("None", isOn: Binding(get: { c == nil }, set: { _ in store.setCorrection(nil) }))
+                Divider()
+                Button("Find Your Headphones…") { openEditor(on: .headphones) }
+            } label: {
+                MenuRowLabel {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Headphone correction")
+                        Text(c?.name ?? "None").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
+            }
+            .menuStyle(.button)
+            .buttonStyle(MenuRowStyle())
+            .menuIndicator(.hidden)
+            .help("Pick the headphones plugged into \(store.currentOutputName). Evens out that model's built-in tuning using a lab measurement.")
+            if let c {
+                Toggle("Headphone correction", isOn: Binding(get: { c.enabled }, set: { store.setCorrectionEnabled($0) }))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    .padding(.trailing, 14)
+            }
+        }
+    }
+
+    private func openEditor(on page: Page) {
+        UserDefaults.standard.set(page.rawValue, forKey: "page")
+        onOpenEditor()
     }
 
     private var sound: some View {

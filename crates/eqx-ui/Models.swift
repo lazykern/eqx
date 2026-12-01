@@ -398,6 +398,7 @@ struct Response: Codable, Sendable {
     var device_profiles: [String: String]?
     var autoeq_hits: [AutoEqHit]?
     var corrections: [String: Correction]?
+    var library: [String: Correction]?
     var login: Bool?
 }
 
