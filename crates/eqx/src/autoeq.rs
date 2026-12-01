@@ -98,10 +98,6 @@ fn fetch_with(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     agent.get(url).call().map_err(|e| format!("fetch {url}: {e}"))?.body_mut().read_to_string().map_err(|e| format!("fetch {url}: {e}"))
 }
 
-pub fn fetch_index() -> Result<Vec<Entry>, String> {
-    Ok(parse_index(&fetch(&format!("{BASE}/INDEX.md"))?))
-}
-
 pub fn fetch_index_cached() -> Result<Vec<Entry>, String> {
     let cache = crate::proto::config_dir().join("autoeq_index.md");
     let max_age = std::time::Duration::from_secs(7 * 24 * 3600);
