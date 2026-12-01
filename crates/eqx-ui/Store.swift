@@ -150,15 +150,16 @@ final class EqxStore {
         apply(Self.fetch(includeSettings: true, timeoutMs: 300))
     }
 
-    private typealias Snapshot = (g: Response?, p: Response?, a: Response?, o: Response?, d: Response?, c: Response?)
+    private typealias Snapshot = (g: Response?, p: Response?, a: Response?, o: Response?, d: Response?, c: Response?, st: Response?)
 
     nonisolated private static func fetch(includeSettings: Bool, timeoutMs: Int = 2000) -> Snapshot {
         let t = timeoutMs
         let p = SocketClient.call(["cmd": "list_presets"], timeoutMs: t)
-        guard p != nil else { return (nil, nil, nil, nil, nil, nil) }
+        guard p != nil else { return (nil, nil, nil, nil, nil, nil, nil) }
         return (includeSettings ? SocketClient.call(["cmd": "get"], timeoutMs: t) : nil, p,
                 SocketClient.call(["cmd": "list_apps"], timeoutMs: t), SocketClient.call(["cmd": "list_outputs"], timeoutMs: t),
-                SocketClient.call(["cmd": "list_device_profiles"], timeoutMs: t), SocketClient.call(["cmd": "list_corrections"], timeoutMs: t))
+                SocketClient.call(["cmd": "list_device_profiles"], timeoutMs: t), SocketClient.call(["cmd": "list_corrections"], timeoutMs: t),
+                SocketClient.call(["cmd": "status"], timeoutMs: t))
     }
 
     private func fetchMetadata(includeSettings: Bool) {
@@ -170,6 +171,7 @@ final class EqxStore {
 
     private func apply(_ snap: Snapshot) {
         connected = snap.p != nil
+        if let st = snap.st?.status { status = st }
         if let s = snap.g?.settings, Date().timeIntervalSince(lastLocalEdit) > 1.2, !comparing, !holdBypass, s != settings {
             settings = s
             if let sel = selectedBandIndex, sel >= s.bands.count {
