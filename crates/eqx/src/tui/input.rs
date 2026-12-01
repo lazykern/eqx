@@ -1415,8 +1415,8 @@ fn handle_presets_tab_key(app: &mut App, client: &mut impl Api, code: KeyCode) {
                 if let Some(hit) = app.autoeq_hits.get(app.autoeq_sel).cloned() {
                     if let Some(tx) = &app.async_tx {
                         app.message = format!("Applying {}…", hit.name);
-                        let _ = tx.send(AsyncReq::AutoEqApply { path: hit.path, name: hit.name });
-                    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqApply { path: hit.path, name: hit.name.clone() })) {
+                        let _ = tx.send(AsyncReq::AutoEqApply { path: hit.path, name: hit.name, source: hit.source });
+                    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqApply { path: hit.path, name: hit.name.clone(), source: hit.source })) {
                         app.undo.push(app.settings.clone());
                         if let Some(s) = r.settings {
                             adopt(app, s);

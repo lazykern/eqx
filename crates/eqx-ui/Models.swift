@@ -210,14 +210,34 @@ struct Correction: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var preamp_db: Double = 0.0
     var bands: [BandParams] = []
+    var source: String = ""
+    var path: String = ""
 
-    enum CodingKeys: String, CodingKey { case name, enabled, preamp_db, bands }
+    enum CodingKeys: String, CodingKey { case name, enabled, preamp_db, bands, source, path }
 
-    init(name: String = "", enabled: Bool = true, preamp_db: Double = 0.0, bands: [BandParams] = []) {
+    init(name: String = "", enabled: Bool = true, preamp_db: Double = 0.0, bands: [BandParams] = [], source: String = "", path: String = "") {
         self.name = name
         self.enabled = enabled
         self.preamp_db = preamp_db
         self.bands = bands
+        self.source = source
+        self.path = path
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(preamp_db, forKey: .preamp_db)
+        try c.encode(bands, forKey: .bands)
+        if !source.isEmpty { try c.encode(source, forKey: .source) }
+        if !path.isEmpty { try c.encode(path, forKey: .path) }
+    }
+
+    /// Older corrections have no path; match those by name only when the name is unambiguous among the hits.
+    func matches(_ hit: AutoEqHit, among hits: [AutoEqHit]) -> Bool {
+        if !path.isEmpty { return path == hit.path }
+        return name == hit.name && hits.filter { $0.name == hit.name }.count == 1
     }
 
     init(from decoder: Decoder) throws {
@@ -226,6 +246,8 @@ struct Correction: Codable, Equatable, Sendable {
         enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
         preamp_db = (try? c.decode(Double.self, forKey: .preamp_db)) ?? 0.0
         bands = (try? c.decode([BandParams].self, forKey: .bands)) ?? []
+        source = (try? c.decode(String.self, forKey: .source)) ?? ""
+        path = (try? c.decode(String.self, forKey: .path)) ?? ""
     }
 }
 

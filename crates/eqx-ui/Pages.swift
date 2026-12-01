@@ -137,7 +137,12 @@ struct HeadphonesPage: View {
                 Section {
                     ForEach(store.savedCorrections, id: \.name) { saved in
                         HStack {
-                            Text(saved.name)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(saved.name)
+                                if !saved.source.isEmpty {
+                                    Text("Measured by \(saved.source)").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             if store.settings.correction?.name == saved.name {
                                 Label("In use", systemImage: "checkmark").foregroundStyle(.secondary)
@@ -176,7 +181,7 @@ struct HeadphonesPage: View {
                         Spacer()
                         if store.autoEqApplying == hit.path {
                             ProgressView().controlSize(.small)
-                        } else if store.settings.correction?.name == hit.name {
+                        } else if store.settings.correction?.matches(hit, among: store.autoEqHits) == true {
                             Label("In use", systemImage: "checkmark").foregroundStyle(.secondary)
                         } else {
                             Button("Use") { store.applyAutoEq(hit) }

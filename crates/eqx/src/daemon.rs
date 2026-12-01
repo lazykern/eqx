@@ -82,13 +82,13 @@ fn run_network_part(req: Request) -> Result<Request, Box<Response>> {
             }
             Err(e) => Response::err(e),
         })),
-        Request::AutoEqApply { path, name } => autoeq::fetch_entry_by_path(&path).map(|(preamp_db, bands)| apply_request(name, preamp_db, bands)).map_err(|e| Box::new(Response::err(e))),
+        Request::AutoEqApply { path, name, source } => autoeq::fetch_entry_by_path(&path).map(|(preamp_db, bands)| apply_request(name, source, path, preamp_db, bands)).map_err(|e| Box::new(Response::err(e))),
         req => Ok(req),
     }
 }
 
-fn apply_request(name: String, preamp_db: f64, bands: Vec<eqx_dsp::BandParams>) -> Request {
-    Request::SetCorrection { correction: Some(Correction { name, enabled: true, preamp_db, bands }) }
+fn apply_request(name: String, source: String, path: String, preamp_db: f64, bands: Vec<eqx_dsp::BandParams>) -> Request {
+    Request::SetCorrection { correction: Some(Correction { name, enabled: true, preamp_db, bands, source, path }) }
 }
 
 type Pending = Receiver<Option<Engine>>;
@@ -749,7 +749,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
         Request::SetCorrection { correction } => set_correction(state, correction),
         Request::ImportCorrection { name, text } => match autoeq::parse_parametric(&text) {
             Ok((_, bands)) if bands.is_empty() => Response::err("no filters found in file"),
-            Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands })),
+            Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands, ..Default::default() })),
             Err(e) => Response::err(e),
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() },
@@ -850,7 +850,7 @@ mod tests {
     }
 
     fn corr(name: &str) -> Correction {
-        Correction { name: name.into(), enabled: true, preamp_db: -3.0, bands: vec![eqx_dsp::BandParams::new(eqx_dsp::FilterType::Peak, 3000.0, -4.0, 2.0)] }
+        Correction { name: name.into(), enabled: true, preamp_db: -3.0, bands: vec![eqx_dsp::BandParams::new(eqx_dsp::FilterType::Peak, 3000.0, -4.0, 2.0)], ..Default::default() }
     }
 
     #[test]
@@ -861,7 +861,7 @@ mod tests {
     #[test]
     fn fetched_autoeq_profile_becomes_a_set_correction_for_the_loop() {
         let (pre, bands) = autoeq::parse_parametric("Preamp: -4.5 dB\nFilter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4\n").unwrap();
-        match apply_request("HD 650".into(), pre, bands) {
+        match apply_request("HD 650".into(), "oratory1990".into(), "oratory1990/over-ear/HD%20650".into(), pre, bands) {
             Request::SetCorrection { correction: Some(c) } => {
                 assert_eq!(c.name, "HD 650");
                 assert!(c.enabled);

@@ -24,7 +24,7 @@ impl Api for Client {
 
 pub enum AsyncReq {
     AutoEqSearch(String),
-    AutoEqApply { path: String, name: String },
+    AutoEqApply { path: String, name: String, source: String },
 }
 
 pub enum AsyncRes {

@@ -488,7 +488,7 @@ fn tone_gain_db(s: &EqSettings, freq: f64) -> f64 {
 }
 
 fn correction(gain: f64) -> Correction {
-    Correction { name: "HP".into(), enabled: true, preamp_db: 0.0, bands: vec![BandParams::new(FilterType::Peak, 1000.0, gain, 1.0)] }
+    Correction { name: "HP".into(), enabled: true, preamp_db: 0.0, bands: vec![BandParams::new(FilterType::Peak, 1000.0, gain, 1.0)], ..Default::default() }
 }
 
 #[test]
@@ -577,7 +577,7 @@ fn bypass_toggle_is_click_free() {
 
 #[test]
 fn correction_toggle_is_click_free() {
-    let corr = Correction { name: "HP".into(), enabled: true, preamp_db: -3.0, bands: vec![BandParams::new(FilterType::Peak, 200.0, -9.0, 1.0), BandParams::new(FilterType::LowShelf, 100.0, 4.0, 0.7)] };
+    let corr = Correction { name: "HP".into(), enabled: true, preamp_db: -3.0, bands: vec![BandParams::new(FilterType::Peak, 200.0, -9.0, 1.0), BandParams::new(FilterType::LowShelf, 100.0, 4.0, 0.7)], ..Default::default() };
     let on = EqSettings { bands: vec![boost_200(), BandParams::new(FilterType::HighShelf, 4000.0, 3.0, 0.7)], correction: Some(corr.clone()), ..Default::default() };
     let off = EqSettings { correction: Some(Correction { enabled: false, ..corr }), ..on.clone() };
     assert_smooth("correction", &on, &off, 0.2, 0.2);

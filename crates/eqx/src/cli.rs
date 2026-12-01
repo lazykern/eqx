@@ -965,7 +965,7 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
         CorrectionCmd::Apply { query, n } => {
             let hits = ctx.autoeq_hits(&query)?;
             let hit = pick(&hits, n)?.clone();
-            let r = ctx.call_t(&Request::AutoEqApply { path: hit.path.clone(), name: hit.name.clone() }, SLOW)?;
+            let r = ctx.call_t(&Request::AutoEqApply { path: hit.path.clone(), name: hit.name.clone(), source: hit.source.clone() }, SLOW)?;
             let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or_else(|| hit.name.clone());
             ctx.show(&r, |_| println!("correction: {label} (by {})", hit.source));
             Ok(())
@@ -1219,7 +1219,7 @@ mod tests {
         let sr = 48_000.0;
         let mut s = EqSettings { bands: vec![BandParams::new(FilterType::Peak, 1000.0, 6.0, 1.0)], preamp_db: -2.0, ..Default::default() };
         assert!((response_db(&s, 1000.0, sr) - 4.0).abs() < 0.01);
-        s.correction = Some(Correction { name: "c".into(), enabled: true, preamp_db: -1.0, bands: vec![BandParams::new(FilterType::Peak, 1000.0, -3.0, 1.0)] });
+        s.correction = Some(Correction { name: "c".into(), enabled: true, preamp_db: -1.0, bands: vec![BandParams::new(FilterType::Peak, 1000.0, -3.0, 1.0)], ..Default::default() });
         assert!((response_db(&s, 1000.0, sr) - 0.0).abs() < 0.01);
         s.correction.as_mut().unwrap().enabled = false;
         assert!((response_db(&s, 1000.0, sr) - 4.0).abs() < 0.01);
