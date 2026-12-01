@@ -807,6 +807,7 @@ fn run_loop() -> i32 {
     let mut perm = capture_permission();
     let mut last_perm_check = Instant::now();
     let mut silent_since: Option<Instant> = None;
+    let mut audio_seen = false;
     let mut last_fallback = Instant::now();
     let mut last_snap = MeterSnapshot::default();
     let mut last_tick = Instant::now();
@@ -854,7 +855,7 @@ fn run_loop() -> i32 {
                     }
                 }
             }
-            refresh_health(&mut state, build.is_some(), perm, silent_long(silent_since));
+            refresh_health(&mut state, build.is_some(), effective_permission(perm, audio_seen), silent_long(silent_since));
         }
 
         let ui_active = !subscribers.is_empty() || state.last_ui_activity.elapsed() < Duration::from_secs(2);
@@ -1014,6 +1015,11 @@ fn run_loop() -> i32 {
                 last_perm_check = now;
                 perm = capture_permission();
             }
+            if perm != prev_perm {
+                audio_seen = false;
+            }
+            audio_seen |= delta.is_some_and(|d| d > 0.0);
+            let eff_perm = effective_permission(perm, audio_seen);
             if let (Some(delta), Some(e)) = (delta, &state.engine) {
                 let outputting = delta <= 0.0 && others_outputting(&procs, &state.active_bypass);
                 if outputting {
@@ -1024,7 +1030,7 @@ fn run_loop() -> i32 {
                 let rebuild = if perm == Permission::Granted && prev_perm != Permission::Granted {
                     println!("audio recording permission granted; rebuilding");
                     true
-                } else if perm != Permission::Denied && watchdog.tick(now, outputting, delta) {
+                } else if eff_perm != Permission::Denied && watchdog.tick(now, outputting, delta) {
                     println!("tap delivered silence while an app is outputting; rebuilding");
                     true
                 } else {
@@ -1032,12 +1038,13 @@ fn run_loop() -> i32 {
                 };
                 if rebuild {
                     let uid = e.output_uid.clone();
+                    let procs = if procs.is_empty() { list_audio_processes() } else { procs };
                     build = Some(start_engine(Some(uid), state.settings.clone(), layouts(&state, &procs)));
                 }
             } else if state.engine.is_none() {
                 silent_since = None;
             }
-            refresh_health(&mut state, build.is_some(), perm, silent_long(silent_since));
+            refresh_health(&mut state, build.is_some(), eff_perm, silent_long(silent_since));
         }
 
         let now = Instant::now();
@@ -1059,6 +1066,12 @@ fn run_loop() -> i32 {
             }
         }
     }
+}
+
+/// The TCC preflight is private and its codes are undocumented, so real audio from the tap
+/// since the permission last changed outranks it.
+fn effective_permission(perm: Permission, audio_seen: bool) -> Permission {
+    if audio_seen { Permission::Granted } else { perm }
 }
 
 const SILENCE_FOR_PERMISSION: Duration = Duration::from_secs(2);
@@ -1833,6 +1846,9 @@ mod tests {
         assert_eq!(st(engine_health(true, false, None, Permission::Unavailable, true)), NoPermission);
         assert_eq!(st(engine_health(true, false, None, Permission::NotDetermined, true)), NoPermission);
         assert_eq!(st(engine_health(false, false, None, Permission::Unavailable, true)), Idle);
+        assert_eq!(st(engine_health(true, false, None, effective_permission(Permission::Denied, true), false)), Running, "audio from the tap outranks the preflight");
+        assert_eq!(effective_permission(Permission::Denied, false), Permission::Denied);
+        assert_eq!(effective_permission(Permission::NotDetermined, true), Permission::Granted);
     }
 
     #[test]
