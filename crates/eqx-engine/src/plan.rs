@@ -109,6 +109,12 @@ pub fn layout_stale<K: PartialEq>(active: &[(K, Vec<u32>)], want: &[(K, Vec<u32>
     })
 }
 
+/// The bypass list needs a rebuild when a process should be bypassed but is not, or when a
+/// released app still has processes that must go back into the processed tap.
+pub fn bypass_stale<K: PartialEq>(active: &[(K, Vec<u32>)], want: &[(K, Vec<u32>)], live_ids: &[u32]) -> bool {
+    layout_stale(active, want) || active.iter().any(|(k, ids)| !want.iter().any(|(wk, _)| wk == k) && ids.iter().any(|id| live_ids.contains(id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +202,16 @@ mod tests {
         assert!(layout_stale(&active, &[("chrome", vec![1, 2, 3])]), "a new helper of a controlled app does");
         assert!(layout_stale(&active, &[("music", vec![9])]), "a newly controlled app does");
         assert!(!layout_stale::<&str>(&[], &[]));
+    }
+
+    #[test]
+    fn bypass_goes_stale_on_new_calls_and_on_release_of_live_apps_only() {
+        let zoom = vec![("zoom", vec![7])];
+        assert!(!bypass_stale::<&str>(&[], &[], &[7]));
+        assert!(bypass_stale(&[], &zoom, &[7]), "a new call");
+        assert!(!bypass_stale(&zoom, &zoom, &[7]));
+        assert!(bypass_stale(&zoom, &[("zoom", vec![7, 8])], &[7, 8]), "a new helper of the app in the call");
+        assert!(bypass_stale(&zoom, &[], &[7]), "the call ended but Zoom still runs");
+        assert!(!bypass_stale(&zoom, &[], &[3]), "Zoom quit, nothing to put back");
     }
 }

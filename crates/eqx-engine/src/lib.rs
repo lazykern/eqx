@@ -14,10 +14,14 @@ use objc2_core_audio_types::{AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSCopying, NSDictionary, NSMutableDictionary, NSNumber, NSString, NSUUID};
 
+mod calls;
+mod perm;
 mod plan;
 mod watch;
 
-pub use plan::{Debouncer, HalEvents, LiveEngine, Rebuild, layout_stale, plan_rebuild};
+pub use calls::{CALL_END, CALL_START, CallTracker, in_call_keys};
+pub use perm::{Permission, capture_permission};
+pub use plan::{Debouncer, HalEvents, LiveEngine, Rebuild, bypass_stale, layout_stale, plan_rebuild};
 pub use watch::{HalEvent, HalWatcher, device_for_uid, nominal_sample_rate};
 
 pub const MAX_APPS: usize = 8;
@@ -79,6 +83,7 @@ pub struct AudioProcess {
     pub pid: i32,
     pub bundle_id: String,
     pub running_output: bool,
+    pub running_input: bool,
 }
 
 pub fn canonical_app_key(bundle_id: &str, pid: i32) -> String {
@@ -483,6 +488,7 @@ pub fn list_audio_processes() -> Vec<AudioProcess> {
             .filter_map(|id| {
                 let pid = get_prop::<i32>(id, kAudioProcessPropertyPID).ok()?;
                 let running = get_prop::<u32>(id, kAudioProcessPropertyIsRunningOutput).unwrap_or(0) != 0;
+                let running_input = get_prop::<u32>(id, kAudioProcessPropertyIsRunningInput).unwrap_or(0) != 0;
                 let ba = addr(kAudioProcessPropertyBundleID);
                 let mut s: *const NSString = null();
                 let mut sz = std::mem::size_of::<*const NSString>() as u32;
@@ -491,7 +497,7 @@ pub fn list_audio_processes() -> Vec<AudioProcess> {
                 } else {
                     String::new()
                 };
-                Some(AudioProcess { object_id: id, pid, bundle_id, running_output: running })
+                Some(AudioProcess { object_id: id, pid, bundle_id, running_output: running, running_input })
             })
             .collect()
     }
@@ -650,20 +656,21 @@ unsafe extern "C-unwind" fn io_proc(
 
 impl Engine {
     pub fn start(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>]) -> Result<Engine, String> {
-        Self::start_with(output_uid, settings, apps, true)
+        Self::start_with(output_uid, settings, apps, &[], true)
     }
 
     /// Starts fully (taps muting their sources, IO running) but outputs silence until
     /// `activate`, so a replacement can be built while the previous engine still plays.
-    pub fn start_gated(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>]) -> Result<Engine, String> {
-        Self::start_with(output_uid, settings, apps, false)
+    /// Processes in `bypass` are left out of every tap and play straight to the device.
+    pub fn start_gated(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>], bypass: &[u32]) -> Result<Engine, String> {
+        Self::start_with(output_uid, settings, apps, bypass, false)
     }
 
     pub fn activate(&self) {
         self.open.store(true, Ordering::Release);
     }
 
-    fn start_with(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>], open: bool) -> Result<Engine, String> {
+    fn start_with(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>], bypass: &[u32], open: bool) -> Result<Engine, String> {
         let apps = &apps[..apps.len().min(MAX_APPS)];
         let output_uid = match output_uid {
             Some(u) => u,
@@ -679,6 +686,7 @@ impl Engine {
             for procs in apps {
                 excluded_ids.extend(procs.iter().map(|p| NSNumber::new_u32(*p)));
             }
+            excluded_ids.extend(bypass.iter().map(|p| NSNumber::new_u32(*p)));
             let excluded = NSArray::from_retained_slice(&excluded_ids);
             let mut descs: Vec<Retained<CATapDescription>> = vec![CATapDescription::initStereoGlobalTapButExcludeProcesses(CATapDescription::alloc(), &excluded)];
             for procs in apps {

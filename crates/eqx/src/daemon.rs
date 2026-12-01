@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
@@ -6,14 +6,17 @@ use std::time::{Duration, Instant};
 
 use eqx_dsp::{Coeffs, Correction, EqSettings};
 use eqx_dsp::spectrum::Analyzer;
+use serde::{Deserialize, Serialize};
 use eqx_engine::{
-    AudioProcess, Debouncer, Engine, HalEvent, HalEvents, HalWatcher, LiveEngine, MAX_APPS, MeterSnapshot, Rebuild, default_output_uid, friendly_app_name, is_virtual_loopback, layout_stale,
-    list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild, set_default_output,
+    AudioProcess, CallTracker, Debouncer, Engine, HalEvent, HalEvents, HalWatcher, LiveEngine, MAX_APPS, MeterSnapshot, Permission, Rebuild, bypass_stale, capture_permission, default_output_uid,
+    friendly_app_name, in_call_keys, is_virtual_loopback, layout_stale, list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild, set_default_output,
 };
 
 use crate::autoeq;
 use crate::presets;
-use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir, socket_path};
+use crate::proto::{
+    AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, LoadScope, NO_PERMISSION_HINT, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir, socket_path,
+};
 
 enum Job {
     Rpc(Request, Sender<Response>),
@@ -102,34 +105,36 @@ const WARMUP_TIMEOUT: Duration = Duration::from_millis(500);
 /// (taps already muting their sources, output silent); once it has run a callback the old
 /// engine is dropped and the new one is opened with a short fade-in.
 struct Build {
-    rx: Receiver<Option<Engine>>,
+    rx: Receiver<Result<Engine, String>>,
     engine: Option<Engine>,
     uid: Option<String>,
     layout: Layout,
+    bypass: Layout,
     since: Instant,
 }
 
 enum BuildStep {
     Waiting,
-    Ready(Box<Engine>, Layout),
-    Failed(Option<String>),
+    Ready(Box<Engine>, Layout, Layout),
+    Failed(Option<String>, String),
 }
 
 impl Build {
     fn poll(&mut self) -> BuildStep {
         if self.engine.is_none() {
             match self.rx.try_recv() {
-                Ok(Some(e)) => {
+                Ok(Ok(e)) => {
                     self.engine = Some(e);
                     self.since = Instant::now();
                 }
-                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => return BuildStep::Failed(self.uid.take()),
+                Ok(Err(e)) => return BuildStep::Failed(self.uid.take(), e),
+                Err(mpsc::TryRecvError::Disconnected) => return BuildStep::Failed(self.uid.take(), "engine thread exited".into()),
                 Err(mpsc::TryRecvError::Empty) => return BuildStep::Waiting,
             }
         }
         let warm = self.engine.as_ref().is_some_and(|e| e.meters().callbacks > 0);
         if warm || self.since.elapsed() >= WARMUP_TIMEOUT {
-            return BuildStep::Ready(Box::new(self.engine.take().unwrap()), std::mem::take(&mut self.layout));
+            return BuildStep::Ready(Box::new(self.engine.take().unwrap()), std::mem::take(&mut self.layout), std::mem::take(&mut self.bypass));
         }
         BuildStep::Waiting
     }
@@ -176,10 +181,11 @@ pub fn prune_stale_pid_keys(volumes: &mut BTreeMap<String, f64>, procs: &[AudioP
     volumes.len() != before
 }
 
-fn desired_layout(volumes: &BTreeMap<String, f64>, procs: &[AudioProcess]) -> Layout {
+fn desired_layout(volumes: &BTreeMap<String, f64>, procs: &[AudioProcess], bypassed: &BTreeSet<String>) -> Layout {
     let own = std::process::id() as i32;
     volumes
         .keys()
+        .filter(|k| !bypassed.contains(*k))
         .filter_map(|k| {
             let ids: Vec<u32> = procs.iter().filter(|p| p.pid != own && p.key() == *k).map(|p| p.object_id).collect();
             (!ids.is_empty()).then(|| (k.clone(), ids))
@@ -188,30 +194,91 @@ fn desired_layout(volumes: &BTreeMap<String, f64>, procs: &[AudioProcess]) -> La
         .collect()
 }
 
+fn bypass_layout(keys: &BTreeSet<String>, procs: &[AudioProcess]) -> Layout {
+    let own = std::process::id() as i32;
+    keys.iter()
+        .filter_map(|k| {
+            let ids: Vec<u32> = procs.iter().filter(|p| p.pid != own && p.key() == *k).map(|p| p.object_id).collect();
+            (!ids.is_empty()).then(|| (k.clone(), ids))
+        })
+        .collect()
+}
+
+fn layouts(state: &DaemonState, procs: &[AudioProcess]) -> (Layout, Layout) {
+    let bypassed = state.calls.active();
+    (desired_layout(&state.volumes, procs, &bypassed), bypass_layout(&bypassed, procs))
+}
+
+fn call_apps(keys: &BTreeSet<String>, procs: &[AudioProcess]) -> Vec<CallApp> {
+    keys.iter()
+        .map(|k| {
+            let name = procs.iter().find(|p| p.key() == *k).map(|p| friendly_app_name(p.pid, &p.bundle_id)).unwrap_or_else(|| friendly_app_name(-1, k));
+            CallApp { key: k.clone(), name }
+        })
+        .collect()
+}
+
+/// Folds what the daemon knows into one state. A denied permission wins; with an unknown
+/// permission, a tap that stays silent while other apps play is taken as a denial too.
+pub fn engine_health(has_engine: bool, building: bool, last_error: Option<&str>, perm: Permission, silent_while_playing: bool) -> EngineHealth {
+    let health = |state, message: Option<&str>| EngineHealth { state, message: message.map(str::to_string) };
+    if perm == Permission::Denied || (has_engine && silent_while_playing && perm != Permission::Granted) {
+        return health(EngineState::NoPermission, Some(NO_PERMISSION_HINT));
+    }
+    match (has_engine, last_error, building) {
+        (true, _, _) => health(EngineState::Running, None),
+        (false, Some(e), _) => health(EngineState::Error, Some(e)),
+        (false, None, true) => health(EngineState::Starting, None),
+        (false, None, false) => health(EngineState::Idle, None),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct DaemonPrefs {
+    pub calls_bypass: bool,
+}
+
+impl Default for DaemonPrefs {
+    fn default() -> Self {
+        Self { calls_bypass: true }
+    }
+}
+
+fn prefs_path() -> std::path::PathBuf {
+    config_dir().join("daemon.json")
+}
+
+fn load_prefs(path: &std::path::Path) -> DaemonPrefs {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_prefs(path: &std::path::Path, prefs: &DaemonPrefs) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("cannot save {}: {e}", path.display()))
+}
+
 fn apply_gains(engine: &Engine, layout: &Layout, volumes: &BTreeMap<String, f64>) {
     for (i, (k, _)) in layout.iter().enumerate() {
         engine.set_app_gain(i, volumes.get(k).copied().unwrap_or(1.0) as f32);
     }
 }
 
-fn start_engine(uid: Option<String>, settings: EqSettings, layout: Layout) -> Build {
+fn start_engine(uid: Option<String>, settings: EqSettings, (layout, bypass): (Layout, Layout)) -> Build {
     let apps: Vec<Vec<u32>> = layout.iter().map(|(_, ids)| ids.clone()).collect();
+    let bypass_ids: Vec<u32> = bypass.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
     let (tx, rx) = mpsc::channel();
     let target = uid.clone();
     std::thread::spawn(move || {
-        let r = match Engine::start_gated(target, &settings, &apps) {
-            Ok(e) => {
-                println!("engine on {} @ {} Hz", e.output_uid, e.sample_rate);
-                Some(e)
-            }
-            Err(e) => {
-                eprintln!("engine not running: {e}");
-                None
-            }
-        };
+        let r = Engine::start_gated(target, &settings, &apps, &bypass_ids);
+        match &r {
+            Ok(e) => println!("engine on {} @ {} Hz", e.output_uid, e.sample_rate),
+            Err(e) => eprintln!("engine not running: {e}"),
+        }
         let _ = tx.send(r);
     });
-    Build { rx, engine: None, uid, layout, since: Instant::now() }
+    Build { rx, engine: None, uid, layout, bypass, since: Instant::now() }
 }
 
 pub fn run(no_menubar: bool) -> i32 {
@@ -275,6 +342,11 @@ struct DaemonState {
     corrections: BTreeMap<String, Correction>,
     library: BTreeMap<String, Correction>,
     active_layout: Layout,
+    active_bypass: Layout,
+    calls: CallTracker,
+    prefs: DaemonPrefs,
+    prefs_path: Option<std::path::PathBuf>,
+    engine_error: Option<String>,
     status: Status,
     last_ui_activity: Instant,
     current_dirty: bool,
@@ -291,6 +363,7 @@ struct SectionRevs {
 
 enum Section {
     Settings,
+    Engine,
     Presets,
     Corrections,
     DeviceProfiles,
@@ -318,7 +391,7 @@ fn bump(state: &mut DaemonState, section: Section) -> u64 {
     sync.rev += 1;
     let rev = sync.rev;
     match section {
-        Section::Settings => {}
+        Section::Settings | Section::Engine => {}
         Section::Presets => sync.sections.presets = rev,
         Section::Corrections => sync.sections.corrections = rev,
         Section::DeviceProfiles => sync.sections.device_profiles = rev,
@@ -529,6 +602,9 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         compare: sync.compare,
         match_loudness: sync.match_loudness,
         stored_slots: [Slot::A, Slot::B].into_iter().filter(|s| sync.compare == Some(*s) || sync.slots[s.index()].is_some()).collect(),
+        engine: state.status.engine.clone(),
+        calls_bypass: state.prefs.calls_bypass,
+        calls: state.status.calls.clone(),
         presets: newer(sync.sections.presets).then(presets::list),
         corrections: newer(sync.sections.corrections).then(|| state.corrections.clone()),
         library: newer(sync.sections.corrections).then(|| state.library.clone()),
@@ -688,7 +764,8 @@ fn run_loop() -> i32 {
         }
     }
 
-    let layout: Layout = desired_layout(&volumes, &list_audio_processes());
+    let prefs_file = prefs_path();
+    let prefs = load_prefs(&prefs_file);
     let rev_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let mut state = DaemonState {
         settings: settings.clone(),
@@ -701,7 +778,12 @@ fn run_loop() -> i32 {
         corrections,
         library,
         active_layout: Vec::new(),
-        status: Status { rev: rev_seed, ..Default::default() },
+        active_bypass: Vec::new(),
+        calls: CallTracker::default(),
+        status: Status { rev: rev_seed, calls_bypass: prefs.calls_bypass, engine: EngineHealth { state: EngineState::Starting, message: None }, ..Default::default() },
+        prefs,
+        prefs_path: Some(prefs_file),
+        engine_error: None,
         last_ui_activity: Instant::now() - Duration::from_secs(10),
         current_dirty: false,
         sync: SyncState { rev: rev_seed, ..Default::default() },
@@ -721,7 +803,10 @@ fn run_loop() -> i32 {
     let mut debounce = Debouncer::default();
     let mut deferred = HalEvents::default();
     let mut start_failed = false;
-    let mut build: Option<Build> = Some(start_engine(None, settings, layout));
+    let mut build: Option<Build> = Some(start_engine(None, settings, layouts(&state, &list_audio_processes())));
+    let mut perm = capture_permission();
+    let mut last_perm_check = Instant::now();
+    let mut silent_since: Option<Instant> = None;
     let mut last_fallback = Instant::now();
     let mut last_snap = MeterSnapshot::default();
     let mut last_tick = Instant::now();
@@ -736,12 +821,14 @@ fn run_loop() -> i32 {
         if let Some(b) = build.as_mut() {
             match b.poll() {
                 BuildStep::Waiting => {}
-                BuildStep::Ready(mut new, layout) => {
+                BuildStep::Ready(mut new, layout, bypass) => {
                     build = None;
                     start_failed = false;
+                    state.engine_error = None;
                     let _ = new.set_settings(state.settings.clone());
                     apply_gains(&new, &layout, &state.volumes);
                     state.active_layout = layout;
+                    state.active_bypass = bypass;
                     drop(state.engine.replace(*new));
                     let e = state.engine.as_ref().unwrap();
                     e.activate();
@@ -753,9 +840,10 @@ fn run_loop() -> i32 {
                         w.watch_device(e.output_device);
                     }
                 }
-                BuildStep::Failed(target) => {
+                BuildStep::Failed(target, err) => {
                     build = None;
                     start_failed = true;
+                    state.engine_error = Some(err);
                     if state.engine.as_ref().is_some_and(|e| target.as_ref().is_some_and(|t| *t != e.output_uid)) {
                         drop(state.engine.take());
                         analyzer = None;
@@ -766,6 +854,7 @@ fn run_loop() -> i32 {
                     }
                 }
             }
+            refresh_health(&mut state, build.is_some(), perm, silent_long(silent_since));
         }
 
         let ui_active = !subscribers.is_empty() || state.last_ui_activity.elapsed() < Duration::from_secs(2);
@@ -779,6 +868,7 @@ fn run_loop() -> i32 {
         match jobs_rx.recv_timeout(recv_timeout) {
             Ok(Job::Rpc(req, reply)) => {
                 let touches_apps = matches!(req, Request::SetAppVolume { .. } | Request::ClearApp { .. });
+                let touches_calls = matches!(req, Request::Calls { bypass: Some(_) });
                 let resp = handle(req, &mut state);
                 let _ = reply.send(resp);
                 if touches_apps {
@@ -786,6 +876,9 @@ fn run_loop() -> i32 {
                         apply_gains(e, &state.active_layout, &state.volumes);
                     }
                     debounce.note(Instant::now(), HalEvent::Processes);
+                }
+                if touches_calls {
+                    deferred.processes = true;
                 }
             }
             Ok(Job::Subscribe(tx, events)) => {
@@ -898,20 +991,53 @@ fn run_loop() -> i32 {
             }
         }
 
-        if wd_last_check.elapsed() >= Duration::from_millis(500) && build.is_none() {
-            wd_last_check = Instant::now();
-            if let Some(e) = &state.engine {
-                let energy: f64 = e.meters().tap_sumsq.iter().sum();
-                let delta = energy - wd_last_energy;
-                wd_last_energy = energy;
-                let own = std::process::id() as i32;
-                let outputting = delta <= 0.0 && list_audio_processes().iter().any(|p| p.pid != own && p.running_output);
-                if watchdog.tick(Instant::now(), outputting, delta) {
-                    println!("tap delivered silence while an app is outputting; rebuilding");
-                    let uid = e.output_uid.clone();
-                    build = Some(start_engine(Some(uid), state.settings.clone(), desired_layout(&state.volumes, &list_audio_processes())));
+        if wd_last_check.elapsed() >= Duration::from_millis(500) {
+            let now = Instant::now();
+            wd_last_check = now;
+            let delta = match (&state.engine, &build) {
+                (Some(e), None) => {
+                    let energy: f64 = e.meters().tap_sumsq.iter().sum();
+                    let d = energy - wd_last_energy;
+                    wd_last_energy = energy;
+                    Some(d)
                 }
+                _ => None,
+            };
+            let need_procs = delta.is_some_and(|d| d <= 0.0) || state.prefs.calls_bypass || !state.calls.active().is_empty();
+            let procs = if need_procs { list_audio_processes() } else { Vec::new() };
+            if update_calls(&mut state, now, &procs) {
+                deferred.processes = true;
             }
+            let prev_perm = perm;
+            let poll_perm = if perm == Permission::Granted { Duration::from_secs(10) } else { Duration::from_secs(2) };
+            if last_perm_check.elapsed() >= poll_perm {
+                last_perm_check = now;
+                perm = capture_permission();
+            }
+            if let (Some(delta), Some(e)) = (delta, &state.engine) {
+                let outputting = delta <= 0.0 && others_outputting(&procs, &state.active_bypass);
+                if outputting {
+                    silent_since.get_or_insert(now);
+                } else {
+                    silent_since = None;
+                }
+                let rebuild = if perm == Permission::Granted && prev_perm != Permission::Granted {
+                    println!("audio recording permission granted; rebuilding");
+                    true
+                } else if perm != Permission::Denied && watchdog.tick(now, outputting, delta) {
+                    println!("tap delivered silence while an app is outputting; rebuilding");
+                    true
+                } else {
+                    false
+                };
+                if rebuild {
+                    let uid = e.output_uid.clone();
+                    build = Some(start_engine(Some(uid), state.settings.clone(), layouts(&state, &procs)));
+                }
+            } else if state.engine.is_none() {
+                silent_since = None;
+            }
+            refresh_health(&mut state, build.is_some(), perm, silent_long(silent_since));
         }
 
         let now = Instant::now();
@@ -935,6 +1061,45 @@ fn run_loop() -> i32 {
     }
 }
 
+const SILENCE_FOR_PERMISSION: Duration = Duration::from_secs(2);
+
+fn silent_long(since: Option<Instant>) -> bool {
+    since.is_some_and(|t| t.elapsed() >= SILENCE_FOR_PERMISSION)
+}
+
+fn others_outputting(procs: &[AudioProcess], bypass: &Layout) -> bool {
+    let own = std::process::id() as i32;
+    procs.iter().any(|p| p.pid != own && p.running_output && !bypass.iter().any(|(_, ids)| ids.contains(&p.object_id)))
+}
+
+fn refresh_health(state: &mut DaemonState, building: bool, perm: Permission, silent: bool) {
+    let h = engine_health(state.engine.is_some(), building, state.engine_error.as_deref(), perm, silent);
+    if h != state.status.engine {
+        state.status.engine = h;
+        bump(state, Section::Engine);
+    }
+}
+
+/// Feeds the current process states to the call tracker. Returns true when the set of apps in a
+/// call changed, so the caller re-plans the taps.
+fn update_calls(state: &mut DaemonState, now: Instant, procs: &[AudioProcess]) -> bool {
+    let changed = if state.prefs.calls_bypass {
+        let own = std::process::id() as i32;
+        let present: BTreeSet<String> = procs.iter().map(|p| p.key()).collect();
+        state.calls.update(now, &in_call_keys(procs, own), &present)
+    } else {
+        state.calls.clear()
+    };
+    if changed {
+        let active = state.calls.active();
+        state.status.calls = call_apps(&active, procs);
+        let names: Vec<&str> = state.status.calls.iter().map(|c| c.name.as_str()).collect();
+        println!("apps in a call: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        bump(state, Section::Engine);
+    }
+    changed
+}
+
 fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
     let mut procs = None;
     let mut stale = false;
@@ -944,7 +1109,9 @@ fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
             presets::save_apps(&state.volumes);
             bump(state, Section::AppVolumes);
         }
-        stale = state.engine.is_some() && layout_stale(&state.active_layout, &desired_layout(&state.volumes, &p));
+        let (want_layout, want_bypass) = layouts(state, &p);
+        let live_ids: Vec<u32> = p.iter().map(|x| x.object_id).collect();
+        stale = state.engine.is_some() && (layout_stale(&state.active_layout, &want_layout) || bypass_stale(&state.active_bypass, &want_bypass, &live_ids));
         procs = Some(p);
     }
     let default_uid = default_output_uid().ok();
@@ -962,12 +1129,12 @@ fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
             state.engine.as_ref()?.output_uid.clone()
         }
         Rebuild::Apps => {
-            println!("app taps changed; rebuilding");
+            println!("app taps or calls changed; rebuilding");
             state.engine.as_ref()?.output_uid.clone()
         }
     };
     let procs = procs.unwrap_or_else(list_audio_processes);
-    Some(start_engine(Some(uid), state.settings.clone(), desired_layout(&state.volumes, &procs)))
+    Some(start_engine(Some(uid), state.settings.clone(), layouts(state, &procs)))
 }
 
 fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> EqSettings {
@@ -1173,6 +1340,25 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             }
             Response { ok: true, login: Some(crate::login_item_enabled()), ..Default::default() }
         }
+        Request::Calls { bypass } => {
+            if let Some(on) = bypass
+                && on != state.prefs.calls_bypass
+            {
+                let prefs = DaemonPrefs { calls_bypass: on };
+                if let Some(path) = &state.prefs_path
+                    && let Err(e) = save_prefs(path, &prefs)
+                {
+                    return Response::err(e);
+                }
+                state.prefs = prefs;
+                state.status.calls_bypass = on;
+                if !on && state.calls.clear() {
+                    state.status.calls.clear();
+                }
+                bump(state, Section::Engine);
+            }
+            Response { ok: true, calls_bypass: Some(state.prefs.calls_bypass), calls: Some(state.status.calls.clone()), ..Default::default() }
+        }
         Request::Quit => {
             println!("quit requested");
             flush_current(state);
@@ -1190,7 +1376,7 @@ mod tests {
     use super::*;
 
     fn proc(pid: i32, bundle: &str) -> AudioProcess {
-        AudioProcess { object_id: pid as u32 + 100, pid, bundle_id: bundle.into(), running_output: true }
+        AudioProcess { object_id: pid as u32 + 100, pid, bundle_id: bundle.into(), running_output: true, running_input: false }
     }
 
     #[test]
@@ -1243,7 +1429,7 @@ mod tests {
         v.insert("com.gone".into(), 1.0);
         let me = std::process::id() as i32;
         let procs = vec![proc(1, "com.a"), proc(2, "com.a"), proc(me, "com.gone")];
-        let l = desired_layout(&v, &procs);
+        let l = desired_layout(&v, &procs, &BTreeSet::new());
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].0, "com.a");
         assert_eq!(l[0].1.len(), 2);
@@ -1253,7 +1439,7 @@ mod tests {
             many.insert(format!("com.app{i}"), 1.0);
             ps.push(proc(1000 + i, &format!("com.app{i}")));
         }
-        assert_eq!(desired_layout(&many, &ps).len(), MAX_APPS);
+        assert_eq!(desired_layout(&many, &ps, &BTreeSet::new()).len(), MAX_APPS);
     }
 
     fn corr(name: &str) -> Correction {
@@ -1375,7 +1561,12 @@ mod tests {
             corrections: BTreeMap::new(),
             library: BTreeMap::new(),
             active_layout: Vec::new(),
-            status: Status::default(),
+            active_bypass: Vec::new(),
+            calls: CallTracker::default(),
+            prefs: DaemonPrefs::default(),
+            prefs_path: None,
+            engine_error: None,
+            status: Status { calls_bypass: true, ..Default::default() },
             last_ui_activity: Instant::now(),
             current_dirty: false,
             sync: SyncState::default(),
@@ -1622,5 +1813,119 @@ mod tests {
         call(&mut state, serde_json::json!({"cmd":"hold","on":false}));
         push_state_events(&state, &mut subs);
         assert_eq!(subs.len(), 1, "disconnected subscribers are dropped");
+    }
+
+    #[test]
+    fn engine_health_prefers_a_denial_then_engine_then_error() {
+        use EngineState::*;
+        let st = |h: EngineHealth| h.state;
+        assert_eq!(st(engine_health(true, false, None, Permission::Granted, false)), Running);
+        assert_eq!(st(engine_health(true, true, Some("old"), Permission::Granted, false)), Running, "a rebuild with a live engine stays running");
+        assert_eq!(st(engine_health(false, true, None, Permission::NotDetermined, false)), Starting);
+        assert_eq!(st(engine_health(false, true, Some("boom"), Permission::Granted, false)), Error, "retries after a failure never flap to starting");
+        assert_eq!(engine_health(false, false, Some("boom"), Permission::Granted, false).message.as_deref(), Some("boom"));
+        assert_eq!(st(engine_health(false, false, None, Permission::Granted, false)), Idle);
+        let denied = engine_health(true, false, None, Permission::Denied, false);
+        assert_eq!(denied.state, NoPermission);
+        assert_eq!(denied.message.as_deref(), Some(NO_PERMISSION_HINT));
+        assert_eq!(st(engine_health(false, false, Some("x"), Permission::Denied, false)), NoPermission);
+        assert_eq!(st(engine_health(true, false, None, Permission::Granted, true)), Running, "silence with permission granted is the watchdog's business");
+        assert_eq!(st(engine_health(true, false, None, Permission::Unavailable, true)), NoPermission);
+        assert_eq!(st(engine_health(true, false, None, Permission::NotDetermined, true)), NoPermission);
+        assert_eq!(st(engine_health(false, false, None, Permission::Unavailable, true)), Idle);
+    }
+
+    #[test]
+    fn health_changes_bump_rev_once_and_reach_status_and_state_frames() {
+        let mut state = state_with(current());
+        let r0 = state.sync.rev;
+        refresh_health(&mut state, true, Permission::Granted, false);
+        assert_eq!(state.status.engine.state, EngineState::Starting);
+        let r1 = state.sync.rev;
+        assert!(r1 > r0);
+        refresh_health(&mut state, true, Permission::Granted, false);
+        assert_eq!(state.sync.rev, r1, "no change, no bump");
+        refresh_health(&mut state, false, Permission::Denied, false);
+        assert!(state.sync.rev > r1);
+        let st = handle(Request::Status, &mut state).status.unwrap();
+        assert_eq!(st.engine.state, EngineState::NoPermission);
+        assert_eq!(st.rev, state.sync.rev);
+        let ev = state_event(&state, None);
+        assert_eq!(ev.engine.state, EngineState::NoPermission);
+        assert!(ev.calls_bypass);
+    }
+
+    fn proc_io(pid: i32, bundle: &str, input: bool, output: bool) -> AudioProcess {
+        AudioProcess { running_input: input, running_output: output, ..proc(pid, bundle) }
+    }
+
+    #[test]
+    fn calls_are_tracked_bypassed_and_released_with_the_layouts() {
+        let mut state = state_with(current());
+        state.volumes.insert("us.zoom.xos".into(), 0.5);
+        state.volumes.insert("com.spotify.client".into(), 0.8);
+        let t0 = Instant::now();
+        let in_call = vec![proc_io(10, "us.zoom.xos", true, true), proc_io(11, "us.zoom.xos", false, false), proc_io(20, "com.spotify.client", false, true)];
+        let idle = vec![proc_io(10, "us.zoom.xos", false, false), proc_io(11, "us.zoom.xos", false, false), proc_io(20, "com.spotify.client", false, true)];
+
+        assert!(!update_calls(&mut state, t0, &in_call));
+        let rev = state.sync.rev;
+        assert!(update_calls(&mut state, t0 + Duration::from_millis(1000), &in_call));
+        assert!(state.sync.rev > rev);
+        assert_eq!(state.status.calls.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), vec!["us.zoom.xos"]);
+        let (layout, bypass) = layouts(&state, &in_call);
+        assert_eq!(layout.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), vec!["com.spotify.client"], "a call app leaves its volume tap too");
+        assert_eq!(bypass, vec![("us.zoom.xos".to_string(), vec![110, 111])]);
+        assert!(others_outputting(&in_call, &bypass), "spotify still counts");
+        assert!(!others_outputting(&in_call[..2], &bypass), "the bypassed call app never trips the watchdog");
+
+        assert!(!update_calls(&mut state, t0 + Duration::from_millis(2000), &idle));
+        assert!(update_calls(&mut state, t0 + Duration::from_millis(5000), &idle));
+        assert!(state.status.calls.is_empty());
+        let (layout, bypass) = layouts(&state, &idle);
+        assert_eq!(layout.len(), 2);
+        assert!(bypass.is_empty());
+    }
+
+    #[test]
+    fn calls_request_toggles_the_pref_without_touching_presets() {
+        let mut state = state_with(current());
+        let t0 = Instant::now();
+        let procs = vec![proc_io(10, "us.zoom.xos", true, true)];
+        update_calls(&mut state, t0, &procs);
+        update_calls(&mut state, t0 + Duration::from_secs(1), &procs);
+        assert_eq!(state.status.calls.len(), 1);
+
+        let r = call(&mut state, serde_json::json!({"cmd":"calls"}));
+        assert_eq!((r.calls_bypass, r.calls.map(|c| c.len())), (Some(true), Some(1)));
+        let rev = state.sync.rev;
+        let before = json(&state.persisted);
+        let r = call(&mut state, serde_json::json!({"cmd":"calls","bypass":false}));
+        assert_eq!(r.calls_bypass, Some(false));
+        assert_eq!(r.calls, Some(Vec::new()), "turning it off releases calls in progress");
+        assert!(r.rev.unwrap() > rev);
+        assert!(!state.status.calls_bypass);
+        assert_eq!(json(&state.persisted), before);
+        assert!(!state.current_dirty);
+        assert!(!update_calls(&mut state, t0 + Duration::from_secs(3), &procs), "off means no tracking");
+        let rev = state.sync.rev;
+        assert_eq!(call(&mut state, serde_json::json!({"cmd":"calls","bypass":false})).rev, Some(rev));
+    }
+
+    #[test]
+    fn prefs_default_to_bypass_and_round_trip() {
+        let dir = std::env::temp_dir().join(format!("eqx-prefs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("daemon.json");
+        let _ = std::fs::remove_file(&path);
+        assert!(load_prefs(&path).calls_bypass, "missing file");
+        std::fs::write(&path, "{}").unwrap();
+        assert!(load_prefs(&path).calls_bypass, "missing key");
+        std::fs::write(&path, "garbage").unwrap();
+        assert!(load_prefs(&path).calls_bypass, "unreadable file");
+        save_prefs(&path, &DaemonPrefs { calls_bypass: false }).unwrap();
+        assert!(!load_prefs(&path).calls_bypass);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap(), serde_json::json!({"calls_bypass": false}));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
