@@ -235,16 +235,25 @@ struct Correction: Codable, Equatable, Sendable {
     var bands: [BandParams] = []
     var source: String = ""
     var path: String = ""
+    var strength: Double = 100.0
+    var bass_db: Double = 0.0
+    var tilt_db: Double = 0.0
+    var keep_bass: Bool = false
 
-    enum CodingKeys: String, CodingKey { case name, enabled, preamp_db, bands, source, path }
+    enum CodingKeys: String, CodingKey { case name, enabled, preamp_db, bands, source, path, strength, bass_db, tilt_db, keep_bass }
 
-    init(name: String = "", enabled: Bool = true, preamp_db: Double = 0.0, bands: [BandParams] = [], source: String = "", path: String = "") {
+    init(name: String = "", enabled: Bool = true, preamp_db: Double = 0.0, bands: [BandParams] = [], source: String = "", path: String = "",
+         strength: Double = 100.0, bass_db: Double = 0.0, tilt_db: Double = 0.0, keep_bass: Bool = false) {
         self.name = name
         self.enabled = enabled
         self.preamp_db = preamp_db
         self.bands = bands
         self.source = source
         self.path = path
+        self.strength = strength
+        self.bass_db = bass_db
+        self.tilt_db = tilt_db
+        self.keep_bass = keep_bass
     }
 
     func encode(to encoder: Encoder) throws {
@@ -255,6 +264,10 @@ struct Correction: Codable, Equatable, Sendable {
         try c.encode(bands, forKey: .bands)
         if !source.isEmpty { try c.encode(source, forKey: .source) }
         if !path.isEmpty { try c.encode(path, forKey: .path) }
+        if strength != 100.0 { try c.encode(strength, forKey: .strength) }
+        if bass_db != 0.0 { try c.encode(bass_db, forKey: .bass_db) }
+        if tilt_db != 0.0 { try c.encode(tilt_db, forKey: .tilt_db) }
+        if keep_bass { try c.encode(keep_bass, forKey: .keep_bass) }
     }
 
     /// Older corrections have no path; match those by name only when the name is unambiguous among the hits.
@@ -271,6 +284,10 @@ struct Correction: Codable, Equatable, Sendable {
         bands = (try? c.decode([BandParams].self, forKey: .bands)) ?? []
         source = (try? c.decode(String.self, forKey: .source)) ?? ""
         path = (try? c.decode(String.self, forKey: .path)) ?? ""
+        strength = (try? c.decode(Double.self, forKey: .strength)) ?? 100.0
+        bass_db = (try? c.decode(Double.self, forKey: .bass_db)) ?? 0.0
+        tilt_db = (try? c.decode(Double.self, forKey: .tilt_db)) ?? 0.0
+        keep_bass = (try? c.decode(Bool.self, forKey: .keep_bass)) ?? false
     }
 }
 
