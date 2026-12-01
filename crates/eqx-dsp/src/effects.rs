@@ -560,6 +560,31 @@ impl EffectState {
         }
     }
 
+    pub(crate) fn same_kind(&self, spec: &EffectSpec) -> bool {
+        matches!(
+            (self, spec),
+            (EffectState::Compressor(_), EffectSpec::Compressor(_))
+                | (EffectState::Bass(_), EffectSpec::BassEnhancer(_))
+                | (EffectState::Crossfeed(_), EffectSpec::Crossfeed(_))
+                | (EffectState::Widener(_), EffectSpec::Widener(_))
+                | (EffectState::Exciter(_), EffectSpec::Exciter(_))
+                | (EffectState::Tube(_), EffectSpec::Tube(_))
+                | (EffectState::Loudness(_), EffectSpec::Loudness(_))
+                | (EffectState::MagicBoost(_), EffectSpec::MagicBoost(_))
+        )
+    }
+
+    /// Switches an effect that fell back to 1× over to 4× oversampling, keeping its filter state.
+    pub(crate) fn promote(&mut self) -> bool {
+        match self {
+            EffectState::Exciter(ExciterState { os, .. }) | EffectState::Tube(TubeState { os, .. }) if os[0].latency() == 0 => {
+                *os = oversamplers(Factor::X4);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Delay of this effect's output relative to its input, in samples.
     pub fn latency_samples(&self) -> usize {
         match self {

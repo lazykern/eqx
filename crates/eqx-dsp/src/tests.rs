@@ -959,3 +959,73 @@ fn correction_adjustments_are_optional_in_json() {
     let partial: Correction = serde_json::from_str(r#"{"name":"x","bass_db":2}"#).unwrap();
     assert_eq!(partial.adjust, CorrectionAdjust { bass_db: 2.0, ..Default::default() });
 }
+
+#[test]
+fn edits_around_oversampled_effects_keep_them_at_4x_without_comb() {
+    let e = EffectSpec::Exciter(ExciterParams { amount: 0.0, ..Default::default() });
+    let t = EffectSpec::Tube(TubeParams { drive: 0.0, mix: 1.0, ..Default::default() });
+    let w = EffectSpec::Widener(WidenerParams { width: 1.0, enabled: true });
+    let fx = |effects: Vec<EffectSpec>| EqSettings { effects, limiter_ceiling_db: 20.0, ..Default::default() };
+    let cases = [
+        ("insert front", fx(vec![e.clone(), t.clone()]), fx(vec![w.clone(), e.clone(), t.clone()]), vec![0, 32, 32], false),
+        ("remove front", fx(vec![w.clone(), e.clone(), t.clone()]), fx(vec![e.clone(), t.clone()]), vec![32, 32], false),
+        ("insert middle", fx(vec![e.clone(), t.clone()]), fx(vec![e.clone(), w.clone(), t.clone()]), vec![32, 0, 32], false),
+        ("reorder", fx(vec![e.clone(), t.clone()]), fx(vec![t.clone(), e.clone()]), vec![32, 32], true),
+        ("remove ahead of capped", fx(vec![e.clone(), t.clone(), e.clone()]), fx(vec![t.clone(), e.clone()]), vec![32, 32], true),
+    ];
+    let mut failures = Vec::new();
+    for (label, a, b, want, gated) in &cases {
+        let mut chain = Chain::new(SR);
+        chain.apply(a);
+        let mut buf = sine_stereo(1000.0, 0.1, 0.1, 1.0);
+        let (x, y) = buf.split_at_mut((0.4 * SR) as usize * 2);
+        chain.process_interleaved(x);
+        chain.apply(b);
+        let mut closed = false;
+        for chunk in y.chunks_mut(64) {
+            chain.process_interleaved(chunk);
+            closed |= chain.fx_gate_closing();
+        }
+        if closed != *gated {
+            failures.push(format!("{label}: effects gate closed {closed}, want {gated}"));
+        }
+        if chain.fx_latencies() != *want {
+            failures.push(format!("{label}: latencies {:?}, want {want:?}", chain.fx_latencies()));
+        }
+        for freq in [2250.0, 9750.0] {
+            for (dir, from, to) in [("on", a, b), ("off", b, a)] {
+                let (ratio, l0, l1) = transition_dip(from, to, freq);
+                if ratio < 0.9 || l0 != l1 {
+                    failures.push(format!("{label} {dir} @ {freq} Hz: level {ratio:.3}, latency {l0} -> {l1}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn rapid_effect_list_churn_stays_within_capacity_and_budget() {
+    let kinds = [
+        EffectSpec::Compressor(Default::default()),
+        EffectSpec::Widener(Default::default()),
+        EffectSpec::Exciter(Default::default()),
+        EffectSpec::Tube(Default::default()),
+        EffectSpec::Loudness(Default::default()),
+    ];
+    let mut chain = Chain::new(SR);
+    let mut buf = sine_stereo(500.0, 0.3, 0.3, 0.5);
+    let mut seed = 1u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % n
+    };
+    for chunk in buf.chunks_mut(64) {
+        let len = 1 + next(MAX_EFFECTS);
+        let effects = (0..len).map(|_| kinds[next(kinds.len())].clone()).collect();
+        chain.apply(&EqSettings { effects, ..Default::default() });
+        chain.process_interleaved(chunk);
+    }
+    assert!(buf.iter().all(|x| x.is_finite()));
+    assert!(chain.fx_latencies().iter().sum::<usize>() <= 64);
+}
