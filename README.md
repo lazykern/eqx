@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/icon.png" width="128" alt="eqx icon">
+  <img src="assets/icon.png" width="128" alt="eqx icon">
 </p>
 
 <h1 align="center">eqx</h1>
@@ -10,9 +10,9 @@
 > eqx is unstable. It is a personal project under active development: expect bugs, audio dropouts, and breaking changes to the config files and the socket protocol between versions. There are no prebuilt releases yet; you build it from source.
 
 <p align="center">
-  <img src="docs/images/eqx.gif" width="640" alt="eqx editor window with live spectrum">
+  <img src="assets/eqx.gif" width="640" alt="eqx editor window with live spectrum">
   &nbsp;
-  <img src="docs/images/menu.png" width="200" alt="eqx menu bar menu">
+  <img src="assets/menu.png" width="200" alt="eqx menu bar menu">
 </p>
 
 ## Why eqx
@@ -93,7 +93,7 @@ Every headphone model colors the sound in its own way. A correction uses a lab m
 
 Corrections are saved per output and are never changed by loading or saving a preset. macOS reports any wired headphones in the same jack or adapter as the same output, so when you swap pairs, pick the new pair under Headphone Correction in the menu or on the Headphones page.
 
-![Headphones page](docs/images/headphones.png)
+![Headphones page](assets/headphones.png)
 
 ## How it works
 
@@ -122,7 +122,7 @@ cargo test --workspace
 ./bundle.sh                  # build target/eqx.app without installing
 ```
 
-[docs/STATUS.md](docs/STATUS.md) lists what has been tested on real hardware and what has not.
+[STATUS.md](STATUS.md) lists what has been tested on real hardware and what has not.
 
 ## Known limits
 
