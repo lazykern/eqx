@@ -223,16 +223,16 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusMenu = controller
     }
 
-    private var lastIconState: Int = -1
+    private var lastIconState = ""
 
     private func updateIcon() {
-        let state = !store.connected ? 2 : (store.settings.bypass || store.holdBypass ? 1 : 0)
-        guard state != lastIconState, let btn = statusItem?.button else { return }
-        lastIconState = state
+        let state = store.menuBarIcon
+        guard state.description != lastIconState, let btn = statusItem?.button else { return }
+        lastIconState = state.description
         let img = PixelArt.menuBarIcon()
-        img.accessibilityDescription = state == 0 ? "eqx on" : (state == 1 ? "eqx off" : "eqx not running")
+        img.accessibilityDescription = state.description
         btn.image = img
-        btn.appearsDisabled = state != 0
+        btn.appearsDisabled = state.dimmed
     }
 
     private func openWindow() {

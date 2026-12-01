@@ -16,7 +16,8 @@ enum Palette {
     static let spectrumLine = ink.opacity(0.2)
     static let correction = ink.opacity(0.55)
     static let warning = Color(hex: 0xFFB340)
-    static let clip = Color(hex: 0xFF453A)
+    static let clip = warning
+    static let error = Color(hex: 0xFF453A)
 }
 
 extension Color {
@@ -351,6 +352,30 @@ struct SwitchRow<Label: View>: View {
                 .labelsHidden()
                 .controlSize(small ? .small : .regular)
         }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct NoticeLine: View {
+    var notice: StatusNotice
+    var perform: ((StatusNotice.Action) -> Void)? = nil
+
+    var body: some View {
+        let problem = notice.kind == .problem
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if problem { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.error) }
+                Text(notice.title).foregroundStyle(problem ? Palette.ink : Color.secondary)
+            }
+            .font(.callout)
+            if let d = notice.detail {
+                Text(d).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let perform, let a = notice.action, let t = notice.actionTitle {
+                Button(t) { perform(a) }.controlSize(.small)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 }

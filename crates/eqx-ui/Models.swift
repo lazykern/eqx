@@ -235,16 +235,25 @@ struct Correction: Codable, Equatable, Sendable {
     var bands: [BandParams] = []
     var source: String = ""
     var path: String = ""
+    var strength: Double = 100.0
+    var bass_db: Double = 0.0
+    var tilt_db: Double = 0.0
+    var keep_bass: Bool = false
 
-    enum CodingKeys: String, CodingKey { case name, enabled, preamp_db, bands, source, path }
+    enum CodingKeys: String, CodingKey { case name, enabled, preamp_db, bands, source, path, strength, bass_db, tilt_db, keep_bass }
 
-    init(name: String = "", enabled: Bool = true, preamp_db: Double = 0.0, bands: [BandParams] = [], source: String = "", path: String = "") {
+    init(name: String = "", enabled: Bool = true, preamp_db: Double = 0.0, bands: [BandParams] = [], source: String = "", path: String = "",
+         strength: Double = 100.0, bass_db: Double = 0.0, tilt_db: Double = 0.0, keep_bass: Bool = false) {
         self.name = name
         self.enabled = enabled
         self.preamp_db = preamp_db
         self.bands = bands
         self.source = source
         self.path = path
+        self.strength = strength
+        self.bass_db = bass_db
+        self.tilt_db = tilt_db
+        self.keep_bass = keep_bass
     }
 
     func encode(to encoder: Encoder) throws {
@@ -255,6 +264,10 @@ struct Correction: Codable, Equatable, Sendable {
         try c.encode(bands, forKey: .bands)
         if !source.isEmpty { try c.encode(source, forKey: .source) }
         if !path.isEmpty { try c.encode(path, forKey: .path) }
+        if strength != 100.0 { try c.encode(strength, forKey: .strength) }
+        if bass_db != 0.0 { try c.encode(bass_db, forKey: .bass_db) }
+        if tilt_db != 0.0 { try c.encode(tilt_db, forKey: .tilt_db) }
+        if keep_bass { try c.encode(keep_bass, forKey: .keep_bass) }
     }
 
     /// Older corrections have no path; match those by name only when the name is unambiguous among the hits.
@@ -271,6 +284,10 @@ struct Correction: Codable, Equatable, Sendable {
         bands = (try? c.decode([BandParams].self, forKey: .bands)) ?? []
         source = (try? c.decode(String.self, forKey: .source)) ?? ""
         path = (try? c.decode(String.self, forKey: .path)) ?? ""
+        strength = (try? c.decode(Double.self, forKey: .strength)) ?? 100.0
+        bass_db = (try? c.decode(Double.self, forKey: .bass_db)) ?? 0.0
+        tilt_db = (try? c.decode(Double.self, forKey: .tilt_db)) ?? 0.0
+        keep_bass = (try? c.decode(Bool.self, forKey: .keep_bass)) ?? false
     }
 }
 
@@ -316,6 +333,86 @@ struct EqSettings: Codable, Equatable, Sendable {
     }
 }
 
+enum EngineState: String, Codable, Sendable {
+    case running, starting, idle, no_permission, error
+}
+
+struct EngineHealth: Codable, Equatable, Sendable {
+    var state: EngineState = .idle
+    var message: String? = nil
+
+    init(state: EngineState = .idle, message: String? = nil) {
+        self.state = state
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = (try? c.decode(String.self, forKey: .state)).flatMap(EngineState.init(rawValue:)) ?? .idle
+        message = try? c.decodeIfPresent(String.self, forKey: .message)
+    }
+}
+
+struct CallApp: Codable, Equatable, Sendable {
+    var key: String
+    var name: String
+}
+
+struct StatusNotice: Equatable, Identifiable, Sendable {
+    enum Kind: Sendable { case problem, quiet }
+    enum Action: Sendable { case openPrivacySettings, startDaemon }
+
+    var id: String
+    var kind: Kind
+    var title: String
+    var detail: String? = nil
+    var action: Action? = nil
+
+    var actionTitle: String? {
+        switch action {
+        case .openPrivacySettings: return "Open System Settings"
+        case .startDaemon: return "Start eqx"
+        case nil: return nil
+        }
+    }
+
+    static func callsNote(_ calls: [CallApp]) -> String? {
+        let names = calls.map { $0.name.isEmpty ? $0.key : $0.name }
+        guard let last = names.last else { return nil }
+        if names.count == 1 { return "\(last) is in a call, playing unprocessed" }
+        return "\(names.dropLast().joined(separator: ", ")) and \(last) are in calls, playing unprocessed"
+    }
+
+    /// Problems first; a missing engine report counts as idle.
+    static func all(connected: Bool, engine: EngineHealth, deviceBypass: Bool, calls: [CallApp]) -> [StatusNotice] {
+        guard connected else {
+            return [StatusNotice(id: "offline", kind: .problem, title: "eqx isn't running", detail: "EQ and effects are not being applied.", action: .startDaemon)]
+        }
+        var out: [StatusNotice] = []
+        switch engine.state {
+        case .no_permission:
+            out.append(StatusNotice(id: "permission", kind: .problem, title: "eqx can't hear system audio",
+                                    detail: engine.message ?? "Allow eqx in System Settings › Privacy & Security › Screen & System Audio Recording",
+                                    action: .openPrivacySettings))
+        case .error:
+            out.append(StatusNotice(id: "error", kind: .problem, title: "Audio engine stopped", detail: engine.message))
+        case .starting:
+            out.append(StatusNotice(id: "starting", kind: .quiet, title: "Starting audio"))
+        case .idle:
+            out.append(StatusNotice(id: "idle", kind: .quiet, title: "Not processing audio right now"))
+        case .running:
+            break
+        }
+        if deviceBypass {
+            out.append(StatusNotice(id: "output-off", kind: .quiet, title: "Off for this output", detail: "Turn on Process this output in Headphones & Outputs."))
+        }
+        if let note = callsNote(calls) {
+            out.append(StatusNotice(id: "calls", kind: .quiet, title: note))
+        }
+        return out
+    }
+}
+
 struct Status: Codable, Sendable {
     var output_uid: String = ""
     var output_name: String = ""
@@ -329,6 +426,10 @@ struct Status: Codable, Sendable {
     var rev: UInt64? = nil
     var hold: Bool? = nil
     var compare: String? = nil
+    var engine: EngineHealth? = nil
+    var calls_bypass: Bool? = nil
+    var calls: [CallApp]? = nil
+    var device_bypass: Bool? = nil
 }
 
 struct StateEvent: Decodable, Sendable {
@@ -346,6 +447,12 @@ struct StateEvent: Decodable, Sendable {
     var library: [String: Correction]?
     var device_profiles: [String: String]?
     var app_volumes: [String: Double]?
+    var engine: EngineHealth?
+    var calls_bypass: Bool?
+    var calls: [CallApp]?
+    var device_bypass: Bool?
+    var device_off: [String]?
+    var fallback_preset: String?
 }
 
 struct AppInfo: Codable, Identifiable, Equatable, Sendable {
@@ -391,6 +498,11 @@ struct Response: Codable, Sendable {
     var login: Bool?
     var rev: UInt64?
     var code: String?
+    var device_off: [String]?
+    var fallback_preset: String?
+    var calls_bypass: Bool?
+    var calls: [CallApp]?
+    var warnings: [String]?
 }
 
 struct BiquadEval {

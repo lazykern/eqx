@@ -19,12 +19,15 @@ struct StudioView: View {
                 if !store.connected {
                     OfflineView(store: store)
                 } else {
-                    switch page {
-                    case .sound: SoundPage(store: store)
-                    case .effects: EffectsPage(store: store)
-                    case .headphones: HeadphonesPage(store: store)
-                    case .apps: AppsPage(store: store)
-                    case .settings: SettingsPage(store: store)
+                    VStack(spacing: 0) {
+                        EngineBanner(store: store)
+                        switch page {
+                        case .sound: SoundPage(store: store)
+                        case .effects: EffectsPage(store: store)
+                        case .headphones: HeadphonesPage(store: store)
+                        case .apps: AppsPage(store: store)
+                        case .settings: SettingsPage(store: store)
+                        }
                     }
                 }
             }
@@ -116,7 +119,8 @@ struct SidebarFooter: View {
         VStack(alignment: .leading, spacing: 12) {
             Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, -16)
             HStack {
-                PixelLabel(text: store.connected ? (off ? "eqx off" : "eqx on") : "offline", color: off || !store.connected ? Palette.warning : Palette.accent)
+                PixelLabel(text: store.powerLabel, color: off || !store.connected ? Palette.ink.opacity(0.5) : Palette.accent)
+                    .frame(width: 64, alignment: .leading)
                 Spacer()
                 Toggle("eqx", isOn: Binding(get: { !off }, set: { store.setEnabled($0) }))
                     .toggleStyle(.switch)
@@ -137,8 +141,24 @@ struct SidebarFooter: View {
                 }
                 OutputMeter(store: store)
             }
+            ForEach(store.sidebarNotes) { NoticeLine(notice: $0) }
         }
         .padding(16)
+    }
+}
+
+struct EngineBanner: View {
+    @Bindable var store: EqxStore
+
+    var body: some View {
+        ForEach(store.editorBanners) { n in
+            NoticeLine(notice: n) { store.perform($0) }
+                .padding(12)
+                .background(Palette.raised, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.hairline))
+                .padding(.horizontal, 24)
+                .padding(.top, 22)
+        }
     }
 }
 
