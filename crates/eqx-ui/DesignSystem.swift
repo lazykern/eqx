@@ -64,7 +64,7 @@ final class UiPrefs: @unchecked Sendable {
     static let shared = UiPrefs()
 
     private(set) var accent = "system"
-    private(set) var uiStyle: UiStyle = .classic
+    private(set) var uiStyle: UiStyle = .te
     private(set) var colourCoding: ColourCoding = .param
     private var uiOverride: UiStyle? = ProcessInfo.processInfo.environment["EQX_UI"].flatMap { UiStyle(rawValue: $0.lowercased()) }
 
@@ -92,7 +92,7 @@ final class UiPrefs: @unchecked Sendable {
         let nextAccent = (Self.readValue("accent", in: text) ?? "system").lowercased()
         if nextAccent != accent { accent = nextAccent }
 
-        let nextUi = uiOverride ?? Self.readValue("ui", in: text).flatMap { UiStyle(rawValue: $0.lowercased()) } ?? .classic
+        let nextUi = uiOverride ?? Self.readValue("ui", in: text).flatMap { UiStyle(rawValue: $0.lowercased()) } ?? .te
         if nextUi != uiStyle { uiStyle = nextUi }
 
         let nextCoding = Self.readValue("colour_coding", in: text).flatMap { ColourCoding(rawValue: $0.lowercased()) } ?? .param
