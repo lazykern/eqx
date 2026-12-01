@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use eqx_dsp::{Correction, EqSettings};
 use eqx_dsp::spectrum::Analyzer;
-use eqx_engine::{AudioProcess, Engine, MAX_APPS, MeterSnapshot, default_output_uid, friendly_app_name, is_virtual_loopback, list_audio_processes, list_output_devices, set_default_output};
+use eqx_engine::{
+    AudioProcess, Debouncer, Engine, HalEvent, HalEvents, HalWatcher, LiveEngine, MAX_APPS, MeterSnapshot, Rebuild, default_output_uid, friendly_app_name, is_virtual_loopback, layout_stale,
+    list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild, set_default_output,
+};
 
 use crate::autoeq;
 use crate::presets;
@@ -91,9 +94,46 @@ fn apply_request(name: String, preamp_db: f64, bands: Vec<eqx_dsp::BandParams>) 
     Request::SetCorrection { correction: Some(Correction { name, enabled: true, preamp_db, bands }) }
 }
 
-type Pending = Receiver<Option<Engine>>;
-
 type Layout = Vec<(String, Vec<u32>)>;
+
+const WARMUP_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// A replacement engine being built while the current one keeps playing. It starts gated
+/// (taps already muting their sources, output silent); once it has run a callback the old
+/// engine is dropped and the new one is opened with a short fade-in.
+struct Build {
+    rx: Receiver<Option<Engine>>,
+    engine: Option<Engine>,
+    uid: Option<String>,
+    layout: Layout,
+    since: Instant,
+}
+
+enum BuildStep {
+    Waiting,
+    Ready(Box<Engine>, Layout),
+    Failed(Option<String>),
+}
+
+impl Build {
+    fn poll(&mut self) -> BuildStep {
+        if self.engine.is_none() {
+            match self.rx.try_recv() {
+                Ok(Some(e)) => {
+                    self.engine = Some(e);
+                    self.since = Instant::now();
+                }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => return BuildStep::Failed(self.uid.take()),
+                Err(mpsc::TryRecvError::Empty) => return BuildStep::Waiting,
+            }
+        }
+        let warm = self.engine.as_ref().is_some_and(|e| e.meters().callbacks > 0);
+        if warm || self.since.elapsed() >= WARMUP_TIMEOUT {
+            return BuildStep::Ready(Box::new(self.engine.take().unwrap()), std::mem::take(&mut self.layout));
+        }
+        BuildStep::Waiting
+    }
+}
 
 pub struct Watchdog {
     zero_since: Option<Instant>,
@@ -154,11 +194,12 @@ fn apply_gains(engine: &Engine, layout: &Layout, volumes: &BTreeMap<String, f64>
     }
 }
 
-fn start_engine(uid: Option<String>, settings: EqSettings, layout: &Layout) -> Pending {
+fn start_engine(uid: Option<String>, settings: EqSettings, layout: Layout) -> Build {
     let apps: Vec<Vec<u32>> = layout.iter().map(|(_, ids)| ids.clone()).collect();
     let (tx, rx) = mpsc::channel();
+    let target = uid.clone();
     std::thread::spawn(move || {
-        let r = match Engine::start(uid, &settings, &apps) {
+        let r = match Engine::start_gated(target, &settings, &apps) {
             Ok(e) => {
                 println!("engine on {} @ {} Hz", e.output_uid, e.sample_rate);
                 Some(e)
@@ -170,7 +211,7 @@ fn start_engine(uid: Option<String>, settings: EqSettings, layout: &Layout) -> P
         };
         let _ = tx.send(r);
     });
-    rx
+    Build { rx, engine: None, uid, layout, since: Instant::now() }
 }
 
 pub fn run(no_menubar: bool) -> i32 {
@@ -361,7 +402,7 @@ fn run_loop() -> i32 {
         }
     }
 
-    let mut layout: Layout = desired_layout(&volumes, &list_audio_processes());
+    let layout: Layout = desired_layout(&volumes, &list_audio_processes());
     let mut state = DaemonState {
         settings: settings.clone(),
         persisted: settings.clone(),
@@ -372,7 +413,7 @@ fn run_loop() -> i32 {
         device_profiles,
         corrections,
         library,
-        active_layout: layout.clone(),
+        active_layout: Vec::new(),
         status: Status::default(),
         last_ui_activity: Instant::now() - Duration::from_secs(10),
         current_dirty: false,
@@ -381,9 +422,19 @@ fn run_loop() -> i32 {
     let mut watchdog = Watchdog::new(Instant::now());
     let mut wd_last_energy = 0f64;
     let mut wd_last_check = Instant::now();
-    let mut pending: Option<Pending> = Some(start_engine(None, settings, &layout));
-    let mut last_check = Instant::now();
-    let mut last_apps_check = Instant::now();
+    let (hal_tx, hal_rx) = mpsc::channel::<HalEvent>();
+    let mut watcher = match HalWatcher::new(hal_tx) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            eprintln!("HAL listeners unavailable ({e}); polling only");
+            None
+        }
+    };
+    let mut debounce = Debouncer::default();
+    let mut deferred = HalEvents::default();
+    let mut start_failed = false;
+    let mut build: Option<Build> = Some(start_engine(None, settings, layout));
+    let mut last_fallback = Instant::now();
     let mut last_snap = MeterSnapshot::default();
     let mut last_tick = Instant::now();
     let mut last_silent_push = Instant::now();
@@ -393,32 +444,60 @@ fn run_loop() -> i32 {
     let mut last_current_save = Instant::now() - Duration::from_secs(1);
 
     loop {
-        if let Some(rx) = &pending {
-            match rx.try_recv() {
-                Ok(e) => {
-                    pending = None;
-                    state.engine = e;
-                    analyzer = state.engine.as_ref().map(|e| Analyzer::new(e.sample_rate));
-                    if let Some(e) = state.engine.as_mut() {
-                        state.output_name = resolve_output_name(&e.output_uid);
-                        let _ = e.set_settings(state.settings.clone());
-                        apply_gains(e, &state.active_layout, &state.volumes);
-                        last_snap = e.meters();
-                    } else {
-                        state.output_name.clear();
+        if let Some(b) = build.as_mut() {
+            match b.poll() {
+                BuildStep::Waiting => {}
+                BuildStep::Ready(mut new, layout) => {
+                    build = None;
+                    start_failed = false;
+                    let _ = new.set_settings(state.settings.clone());
+                    apply_gains(&new, &layout, &state.volumes);
+                    state.active_layout = layout;
+                    drop(state.engine.replace(*new));
+                    let e = state.engine.as_ref().unwrap();
+                    e.activate();
+                    state.output_name = resolve_output_name(&e.output_uid);
+                    analyzer = Some(Analyzer::new(e.sample_rate));
+                    last_snap = e.meters();
+                    wd_last_energy = last_snap.tap_sumsq.iter().sum();
+                    if let Some(w) = watcher.as_mut() {
+                        w.watch_device(e.output_device);
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => pending = None,
+                BuildStep::Failed(target) => {
+                    build = None;
+                    start_failed = true;
+                    if state.engine.as_ref().is_some_and(|e| target.as_ref().is_some_and(|t| *t != e.output_uid)) {
+                        drop(state.engine.take());
+                        analyzer = None;
+                        state.output_name.clear();
+                        if let Some(w) = watcher.as_mut() {
+                            w.watch_device(None);
+                        }
+                    }
+                }
             }
         }
 
         let ui_active = !subscribers.is_empty() || state.last_ui_activity.elapsed() < Duration::from_secs(2);
-        let recv_timeout = if ui_active { Duration::from_millis(25) } else { Duration::from_millis(120) };
+        let mut recv_timeout = if ui_active { Duration::from_millis(25) } else { Duration::from_millis(120) };
+        if build.is_some() {
+            recv_timeout = recv_timeout.min(Duration::from_millis(10));
+        }
+        if let Some(d) = debounce.deadline() {
+            recv_timeout = recv_timeout.min(d.saturating_duration_since(Instant::now()));
+        }
         match jobs_rx.recv_timeout(recv_timeout) {
             Ok(Job::Rpc(req, reply)) => {
+                let touches_apps = matches!(req, Request::SetAppVolume { .. } | Request::ClearApp { .. });
                 let resp = handle(req, &mut state);
                 let _ = reply.send(resp);
+                if touches_apps {
+                    if let Some(e) = state.engine.as_ref() {
+                        apply_gains(e, &state.active_layout, &state.volumes);
+                    }
+                    debounce.note(Instant::now(), HalEvent::Processes);
+                }
             }
             Ok(Job::Subscribe(tx)) => {
                 if let Ok(mut line) = serde_json::to_string(&state.status) {
@@ -526,69 +605,75 @@ fn run_loop() -> i32 {
             }
         }
 
-        if wd_last_check.elapsed() >= Duration::from_millis(500) && pending.is_none() {
+        if wd_last_check.elapsed() >= Duration::from_millis(500) && build.is_none() {
             wd_last_check = Instant::now();
             if let Some(e) = &state.engine {
                 let energy: f64 = e.meters().tap_sumsq.iter().sum();
-                let own = std::process::id() as i32;
-                let outputting = list_audio_processes().iter().any(|p| p.pid != own && p.running_output);
                 let delta = energy - wd_last_energy;
                 wd_last_energy = energy;
+                let own = std::process::id() as i32;
+                let outputting = delta <= 0.0 && list_audio_processes().iter().any(|p| p.pid != own && p.running_output);
                 if watchdog.tick(Instant::now(), outputting, delta) {
                     println!("tap delivered silence while an app is outputting; rebuilding");
                     let uid = e.output_uid.clone();
-                    drop(state.engine.take());
-                    analyzer = None;
-                    wd_last_energy = 0.0;
-                    layout = desired_layout(&state.volumes, &list_audio_processes());
-                    state.active_layout = layout.clone();
-                    pending = Some(start_engine(Some(uid), state.settings.clone(), &layout));
+                    build = Some(start_engine(Some(uid), state.settings.clone(), desired_layout(&state.volumes, &list_audio_processes())));
                 }
+            }
+        }
+
+        let now = Instant::now();
+        while let Ok(ev) = hal_rx.try_recv() {
+            debounce.note(now, ev);
+        }
+        let mut due = debounce.take_due(now).unwrap_or_default();
+        let fallback_every = if watcher.is_none() || state.engine.is_none() || start_failed { Duration::from_secs(1) } else { Duration::from_secs(5) };
+        if last_fallback.elapsed() >= fallback_every {
+            last_fallback = now;
+            due = HalEvents::ALL;
+        }
+        due.merge(std::mem::take(&mut deferred));
+        if due.any() {
+            if build.is_some() {
+                deferred = due;
             } else {
-                wd_last_energy = 0.0;
-            }
-        }
-
-        if last_apps_check.elapsed() >= Duration::from_millis(1000) && pending.is_none() && state.engine.is_some() {
-            last_apps_check = Instant::now();
-            let procs = list_audio_processes();
-            if prune_stale_pid_keys(&mut state.volumes, &procs) {
-                presets::save_apps(&state.volumes);
-            }
-            let want = desired_layout(&state.volumes, &procs);
-            if want != state.active_layout {
-                println!("app taps changed: {:?}; rebuilding", want.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>());
-                let uid = state.engine.as_ref().map(|e| e.output_uid.clone());
-                drop(state.engine.take());
-                analyzer = None;
-                state.active_layout = want.clone();
-                layout = want;
-                pending = Some(start_engine(uid, state.settings.clone(), &layout));
-            }
-        }
-
-        if last_check.elapsed() >= Duration::from_millis(750) {
-            last_check = Instant::now();
-            let current = default_output_uid().ok();
-            let want_restart = pending.is_none()
-                && match (&state.engine, &current) {
-                    (Some(e), Some(u)) => *u != e.output_uid && !is_virtual_loopback(u),
-                    (None, Some(u)) => !is_virtual_loopback(u),
-                    _ => false,
-                };
-            if want_restart {
-                println!("output changed to {current:?}; rebuilding");
-                drop(state.engine.take());
-                analyzer = None;
-                if let Some(u) = &current {
-                    switch_output_layers(&mut state, u);
-                }
-                layout = desired_layout(&state.volumes, &list_audio_processes());
-                state.active_layout = layout.clone();
-                pending = Some(start_engine(current, state.settings.clone(), &layout));
+                build = react(&mut state, due);
             }
         }
     }
+}
+
+fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
+    let mut procs = None;
+    let mut stale = false;
+    if due.processes {
+        let p = list_audio_processes();
+        if prune_stale_pid_keys(&mut state.volumes, &p) {
+            presets::save_apps(&state.volumes);
+        }
+        stale = state.engine.is_some() && layout_stale(&state.active_layout, &desired_layout(&state.volumes, &p));
+        procs = Some(p);
+    }
+    let default_uid = default_output_uid().ok();
+    let live = state.engine.as_ref().map(|e| LiveEngine { uid: &e.output_uid, device_rate: e.device_rate });
+    let device_rate = state.engine.as_ref().and_then(|e| e.output_device).and_then(nominal_sample_rate);
+    let plan = plan_rebuild(live, default_uid.as_deref(), device_rate, stale)?;
+    let uid = match &plan {
+        Rebuild::Start(u) | Rebuild::Output(u) => {
+            println!("output is {u}; building engine");
+            switch_output_layers(state, u);
+            u.clone()
+        }
+        Rebuild::SampleRate(r) => {
+            println!("output sample rate changed to {r} Hz; rebuilding");
+            state.engine.as_ref()?.output_uid.clone()
+        }
+        Rebuild::Apps => {
+            println!("app taps changed; rebuilding");
+            state.engine.as_ref()?.output_uid.clone()
+        }
+    };
+    let procs = procs.unwrap_or_else(list_audio_processes);
+    Some(start_engine(Some(uid), state.settings.clone(), desired_layout(&state.volumes, &procs)))
 }
 
 fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> EqSettings {
