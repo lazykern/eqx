@@ -1,3 +1,4 @@
+mod apo;
 mod autoeq;
 mod cli;
 mod daemon;

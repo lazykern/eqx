@@ -1338,9 +1338,11 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         }
         Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
         Request::SetCorrection { correction } => set_correction(state, correction),
-        Request::ImportCorrection { name, text } => match autoeq::parse_parametric(&text) {
-            Ok((_, bands)) if bands.is_empty() => Response::err("no filters found in file"),
-            Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands, ..Default::default() })),
+        Request::ImportCorrection { name, text } => match crate::apo::parse(&text) {
+            Ok(cfg) => {
+                let (c, warnings) = cfg.into_correction(name);
+                Response { warnings, ..set_correction(state, Some(c)) }
+            }
             Err(e) => Response::err(e),
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() },

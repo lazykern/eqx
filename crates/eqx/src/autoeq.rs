@@ -21,45 +21,9 @@ pub struct Entry {
 }
 
 pub fn parse_parametric(text: &str) -> Result<(f64, Vec<BandParams>), String> {
-    let mut preamp = 0.0;
-    let mut bands = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("Preamp:") {
-            preamp = rest.trim().trim_end_matches("dB").trim().parse::<f64>().map_err(|e| format!("bad preamp {rest:?}: {e}"))?;
-            continue;
-        }
-        if !line.starts_with("Filter") {
-            continue;
-        }
-        let toks: Vec<&str> = line.split_whitespace().collect();
-        let Some(on_idx) = toks.iter().position(|t| *t == "ON" || *t == "OFF") else { continue };
-        let enabled = toks[on_idx] == "ON";
-        let Some(kind_tok) = toks.get(on_idx + 1) else { continue };
-        let kind = match *kind_tok {
-            "PK" | "PEQ" | "MODAL" => FilterType::Peak,
-            "LSC" | "LS" => FilterType::LowShelf,
-            "HSC" | "HS" => FilterType::HighShelf,
-            "LP" | "LPQ" => FilterType::LowPass,
-            "HP" | "HPQ" => FilterType::HighPass,
-            "BP" => FilterType::BandPass,
-            "NO" => FilterType::Notch,
-            "AP" => FilterType::AllPass,
-            _ => continue,
-        };
-        let num_after = |key: &str| -> Option<f64> { toks.iter().position(|t| *t == key).and_then(|i| toks.get(i + 1)).and_then(|v| v.parse().ok()) };
-        let Some(freq) = num_after("Fc") else { continue };
-        let gain = num_after("Gain").unwrap_or(0.0);
-        let q = num_after("Q").unwrap_or(std::f64::consts::FRAC_1_SQRT_2);
-        let mut b = BandParams::new(kind, freq, gain, q);
-        b.enabled = enabled;
-        bands.push(b);
-    }
-    if bands.is_empty() {
-        return Err("no filters found; expected AutoEq ParametricEQ.txt format".into());
-    }
-    bands.truncate(MAX_BANDS);
-    Ok((preamp, bands))
+    let mut cfg = crate::apo::parse(text)?;
+    cfg.bands.truncate(MAX_BANDS);
+    Ok((cfg.preamp_db, cfg.bands))
 }
 
 pub fn to_settings(preamp: f64, bands: Vec<BandParams>, base: &EqSettings) -> EqSettings {

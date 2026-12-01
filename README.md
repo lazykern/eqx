@@ -25,7 +25,8 @@
 ## What it does
 
 - EQ for everything your Mac plays: simple presets, a 10-band graphic EQ, or a parametric EQ with up to 64 bands and 8 filter types
-- Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt`, kept separate from your sound presets
+- Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt` or Equalizer APO config, kept separate from your sound presets
+- Import and export [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) `config.txt` files (the format AutoEq, Peace and MacEQ share) as presets or corrections; unsupported lines are reported, not dropped silently
 - Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener
 - Preamp up to +24 dB with a limiter, balance, per-app volume
 - Live spectrum, level-matched A/B compare, press-and-hold to hear the original
@@ -82,17 +83,20 @@ cd ..
 
 ```
 eqx on | off | toggle | status
-eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name> | export [name]
+eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name>
+                | export [name] [--format parametric|apo] | import <config.txt> [--name <preset>]
 eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]...
                 | patch '<json>' | response <hz>...
 eqx fx          list | on <effect> | off <effect>
 eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | profiles
-eqx correction  list | use <saved> | off | search <model> | apply <model> [n] | import <ParametricEQ.txt>
-                | save <model> [n] [--as <preset>] | forget <saved>
+eqx correction  list | use <saved> | off | search <model> | apply <model> [n] | import <ParametricEQ.txt|config.txt>
+                | export [--output <name>] | save <model> [n] [--as <preset>] | forget <saved>
 eqx app         list | vol <app> <50%|0.5> | reset <app>
 eqx daemon      run | quit | doctor | selftest | apptest
 eqx tui | ui | autostart on|off|status | completions <shell> | raw '<json request>'
 ```
+
+Equalizer APO import reads `Preamp`, `Filter` (PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS, HSC with Q, `BW Oct` or a dB/oct slope), `GraphicEQ` (fitted with up to 31 peak filters, up to 16 kHz) and `Channel: L|R|all`. Other commands (`Include`, `Device`, `Convolution`, `Delay`, `Copy`, `Stage`, `If`, `Eval`, custom IIR) are skipped with a warning naming the line. `--format apo` exports at full precision with per-channel bands.
 
 Names (outputs, apps, presets, saved corrections) match on any unique part, case-insensitively. Bands are numbered from 1. `--json` prints the daemon's raw response. Exit codes: 0 ok, 1 the daemon rejected the request, 2 usage error, 3 the daemon isn't running.
 
