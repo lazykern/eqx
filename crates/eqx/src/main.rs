@@ -352,7 +352,7 @@ fn doctor() -> i32 {
 
 fn autoeq_cmd(args: &[String]) -> i32 {
     use proto::{Client, Request};
-    let apply = |preamp: f64, bands: Vec<eqx_dsp::BandParams>, label: &str| -> i32 {
+    let send = |req: Request, done: &str| -> i32 {
         let mut client = match Client::connect() {
             Ok(c) => c,
             Err(e) => {
@@ -360,12 +360,9 @@ fn autoeq_cmd(args: &[String]) -> i32 {
                 return 1;
             }
         };
-        let base = client.call(&Request::Get).ok().and_then(|r| r.settings).unwrap_or_default();
-        let n = bands.len();
-        let settings = autoeq::to_settings(preamp, bands, &EqSettings { effects: base.effects.clone(), ..base });
-        match client.call(&Request::Set { settings }) {
+        match client.call(&req) {
             Ok(r) if r.ok => {
-                println!("applied {label}: {n} filters, preamp {preamp:+.1} dB");
+                println!("{done}");
                 0
             }
             Ok(r) => {
@@ -378,7 +375,13 @@ fn autoeq_cmd(args: &[String]) -> i32 {
             }
         }
     };
+    let apply = |preamp_db: f64, bands: Vec<eqx_dsp::BandParams>, label: &str| -> i32 {
+        let n = bands.len();
+        let correction = eqx_dsp::Correction { name: label.to_string(), enabled: true, preamp_db, bands };
+        send(Request::SetCorrection { correction: Some(correction) }, &format!("applied {label} as headphone correction for the current output: {n} filters, preamp {preamp_db:+.1} dB"))
+    };
     match args.first().map(String::as_str) {
+        Some("clear") => send(Request::SetCorrection { correction: None }, "removed headphone correction for the current output"),
         Some("file") if args.len() > 1 => match std::fs::read_to_string(&args[1]).map_err(|e| e.to_string()).and_then(|t| autoeq::parse_parametric(&t)) {
             Ok((pre, bands)) => apply(pre, bands, &args[1]),
             Err(e) => {
@@ -444,7 +447,7 @@ fn autoeq_cmd(args: &[String]) -> i32 {
             }
         }
         _ => {
-            eprintln!("usage: eqx autoeq search <name> | apply <name> [n] | save <name> [n] [--as <preset>] | file <ParametricEQ.txt>");
+            eprintln!("usage: eqx autoeq search <name> | apply <name> [n] | file <ParametricEQ.txt> | clear | save <name> [n] [--as <preset>]");
             2
         }
     }

@@ -3,11 +3,32 @@ use crate::effects::{BlockProcessor, EffectSpec, EffectState, MAX_AUS, MAX_EFFEC
 use crate::room::Fdn;
 
 pub const MAX_BANDS: usize = 64;
+pub const MAX_CORRECTION_BANDS: usize = 32;
+const MAX_TOTAL_BANDS: usize = MAX_BANDS + MAX_CORRECTION_BANDS;
+
+/// Per-output-device correction (AutoEQ, imported file). Runs before the sound bands and is
+/// never replaced by loading a preset.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Correction {
+    pub name: String,
+    pub enabled: bool,
+    pub preamp_db: f64,
+    pub bands: Vec<BandParams>,
+}
+
+impl Default for Correction {
+    fn default() -> Self {
+        Self { name: String::new(), enabled: true, preamp_db: 0.0, bands: Vec::new() }
+    }
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EqSettings {
     pub bands: Vec<BandParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<Correction>,
     pub preamp_db: f64,
     #[serde(default)]
     pub auto_preamp: bool,
@@ -21,11 +42,21 @@ pub struct EqSettings {
 
 impl Default for EqSettings {
     fn default() -> Self {
-        Self { bands: Vec::new(), preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, effects: Vec::new(), solo_band: None }
+        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, effects: Vec::new(), solo_band: None }
     }
 }
 
 impl EqSettings {
+    pub fn active_correction(&self) -> Option<&Correction> {
+        self.correction.as_ref().filter(|c| c.enabled)
+    }
+
+    /// Correction bands followed by sound bands, in processing order.
+    pub fn processing_bands(&self) -> impl Iterator<Item = &BandParams> {
+        let corr = self.active_correction().map(|c| &c.bands[..c.bands.len().min(MAX_CORRECTION_BANDS)]).unwrap_or(&[]);
+        corr.iter().chain(self.bands[..self.bands.len().min(MAX_BANDS)].iter())
+    }
+
     /// Returns the effective preamp gain in dB, computing automatic clipping
     /// headroom across 20 Hz..20 kHz when `auto_preamp` is enabled.
     pub fn effective_preamp_db(&self, sample_rate: f64) -> f64 {
@@ -33,10 +64,9 @@ impl EqSettings {
             return 0.0;
         }
         if !self.auto_preamp {
-            return self.preamp_db;
+            return self.preamp_db + self.active_correction().map_or(0.0, |c| c.preamp_db);
         }
-        let n = self.bands.len().min(MAX_BANDS);
-        let coeffs: Vec<Coeffs> = self.bands[..n].iter().map(|b| Coeffs::design(b, sample_rate)).collect();
+        let coeffs: Vec<Coeffs> = self.processing_bands().map(|b| Coeffs::design(b, sample_rate)).collect();
         let mut max_boost = 0.0f64;
         for i in 0..128 {
             let t = i as f64 / 127.0;
@@ -82,11 +112,11 @@ impl Chain {
         let block_alpha = (1.0 - (-16.0 / (0.005 * sr)).exp()) as f32;
         let mut c = Self {
             sample_rate,
-            coeffs: Vec::with_capacity(MAX_BANDS),
-            target_coeffs: Vec::with_capacity(MAX_BANDS),
-            channels: Vec::with_capacity(MAX_BANDS),
-            left: Vec::with_capacity(MAX_BANDS),
-            right: Vec::with_capacity(MAX_BANDS),
+            coeffs: Vec::with_capacity(MAX_TOTAL_BANDS),
+            target_coeffs: Vec::with_capacity(MAX_TOTAL_BANDS),
+            channels: Vec::with_capacity(MAX_TOTAL_BANDS),
+            left: Vec::with_capacity(MAX_TOTAL_BANDS),
+            right: Vec::with_capacity(MAX_TOTAL_BANDS),
             effects: Vec::with_capacity(MAX_EFFECTS),
             fdn: Fdn::new(),
             room_active: false,
@@ -118,12 +148,13 @@ impl Chain {
 
     pub fn apply(&mut self, s: &EqSettings) {
         self.bypass = s.bypass;
-        let n = if s.bypass { 0 } else { s.bands.len().min(MAX_BANDS) };
+        let corr_n = if s.bypass { 0 } else { s.active_correction().map_or(0, |c| c.bands.len().min(MAX_CORRECTION_BANDS)) };
+        let n = if s.bypass { 0 } else { corr_n + s.bands.len().min(MAX_BANDS) };
         let same_len = n == self.coeffs.len() && self.processed_samples > 0;
         self.target_coeffs.clear();
         self.channels.clear();
-        let active_solo = s.solo_band.filter(|&i| i < n);
-        for (idx, b) in s.bands[..n].iter().enumerate() {
+        let active_solo = s.solo_band.filter(|&i| i < s.bands.len().min(MAX_BANDS)).map(|i| i + corr_n);
+        for (idx, b) in s.processing_bands().take(n).enumerate() {
             let c = if active_solo.is_some_and(|solo| solo != idx) {
                 Coeffs::IDENTITY
             } else {

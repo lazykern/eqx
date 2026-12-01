@@ -4,7 +4,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use eqx_dsp::{AuParamValue, AuSpec, EffectSpec, EqSettings, MAX_AUS};
+use eqx_dsp::{AuParamValue, AuSpec, Correction, EffectSpec, EqSettings, MAX_AUS};
 use eqx_dsp::spectrum::Analyzer;
 use eqx_engine::au::{AuHandle, create_au, list_effect_units};
 use eqx_engine::{AudioProcess, Engine, MAX_APPS, MeterSnapshot, default_output_uid, friendly_app_name, is_virtual_loopback, list_audio_processes, list_output_devices, set_default_output};
@@ -208,6 +208,7 @@ struct DaemonState {
     au_slots: AuSlots,
     volumes: BTreeMap<String, f64>,
     device_profiles: BTreeMap<String, String>,
+    corrections: BTreeMap<String, Correction>,
     active_layout: Layout,
     status: Status,
     last_ui_activity: Instant,
@@ -235,12 +236,41 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
     Response { ok: true, settings: Some(s), ..Default::default() }
 }
 
-fn maybe_apply_device_profile(state: &mut DaemonState, uid: &str) {
-    if let Some(preset) = state.device_profiles.get(uid).cloned()
-        && let Ok(loaded) = presets::load(&preset)
+fn current_output_uid(state: &DaemonState) -> Option<String> {
+    state.engine.as_ref().map(|e| e.output_uid.clone()).or_else(|| default_output_uid().ok())
+}
+
+fn settings_for_output(base: &EqSettings, uid: &str, device_profiles: &BTreeMap<String, String>, corrections: &BTreeMap<String, Correction>) -> (EqSettings, Option<String>) {
+    let correction = corrections.get(uid).cloned();
+    if let Some(preset) = device_profiles.get(uid)
+        && let Ok(loaded) = presets::load(preset)
     {
-        let _ = apply_settings(state, loaded, Some(preset));
+        let s = EqSettings { balance: base.balance, limiter_ceiling_db: base.limiter_ceiling_db, correction, ..loaded };
+        return (s, Some(preset.clone()));
     }
+    (EqSettings { correction, ..base.clone() }, None)
+}
+
+fn switch_output_layers(state: &mut DaemonState, uid: &str) {
+    let (s, preset) = settings_for_output(&state.settings, uid, &state.device_profiles, &state.corrections);
+    let name = preset.unwrap_or_else(|| state.active_preset.clone());
+    let _ = apply_settings(state, s, Some(name));
+}
+
+fn set_correction(state: &mut DaemonState, correction: Option<Correction>) -> Response {
+    let Some(uid) = current_output_uid(state) else {
+        return Response::err("no output device");
+    };
+    match &correction {
+        Some(c) => state.corrections.insert(uid, c.clone()),
+        None => state.corrections.remove(&uid),
+    };
+    presets::save_corrections(&state.corrections);
+    let s = EqSettings { correction, ..state.settings.clone() };
+    let name = state.active_preset.clone();
+    let mut r = apply_settings(state, s, Some(name));
+    r.corrections = Some(state.corrections.clone());
+    r
 }
 
 fn run_loop() -> i32 {
@@ -270,14 +300,15 @@ fn run_loop() -> i32 {
 
     let volumes: BTreeMap<String, f64> = presets::load_apps();
     let device_profiles = presets::load_device_profiles();
+    let corrections = presets::load_corrections();
     let mut settings = presets::sanitize(presets::load_current());
     let mut active_preset = String::new();
-    if let Ok(uid) = default_output_uid()
-        && let Some(p) = device_profiles.get(&uid)
-        && let Ok(loaded) = presets::load(p)
-    {
-        settings = presets::sanitize(loaded);
-        active_preset = p.clone();
+    if let Ok(uid) = default_output_uid() {
+        let (s, preset) = settings_for_output(&settings, &uid, &device_profiles, &corrections);
+        settings = presets::sanitize(s);
+        if let Some(p) = preset {
+            active_preset = p;
+        }
     }
 
     let mut layout: Layout = desired_layout(&volumes, &list_audio_processes());
@@ -289,6 +320,7 @@ fn run_loop() -> i32 {
         au_slots: Vec::new(),
         volumes,
         device_profiles,
+        corrections,
         active_layout: layout.clone(),
         status: Status::default(),
         last_ui_activity: Instant::now() - Duration::from_secs(10),
@@ -490,7 +522,7 @@ fn run_loop() -> i32 {
                 drop(state.engine.take());
                 analyzer = None;
                 if let Some(u) = &current {
-                    maybe_apply_device_profile(&mut state, u);
+                    switch_output_layers(&mut state, u);
                 }
                 layout = desired_layout(&state.volumes, &list_audio_processes());
                 state.active_layout = layout.clone();
@@ -500,10 +532,34 @@ fn run_loop() -> i32 {
     }
 }
 
+fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> EqSettings {
+    match scope {
+        LoadScope::All => EqSettings {
+            balance: current.balance,
+            limiter_ceiling_db: current.limiter_ceiling_db,
+            correction: current.correction.clone(),
+            ..loaded
+        },
+        LoadScope::EqOnly => EqSettings { bands: loaded.bands, preamp_db: loaded.preamp_db, auto_preamp: loaded.auto_preamp, solo_band: None, ..current.clone() },
+        LoadScope::FxOnly => EqSettings { effects: loaded.effects, ..current.clone() },
+    }
+}
+
 fn handle(req: Request, state: &mut DaemonState) -> Response {
     match req {
         Request::Get => Response { ok: true, settings: Some(state.settings.clone()), ..Default::default() },
-        Request::Set { settings: s } => apply_settings(state, s, None),
+        Request::Set { settings: s } => {
+            if s.correction != state.settings.correction
+                && let Some(uid) = current_output_uid(state)
+            {
+                match &s.correction {
+                    Some(c) => state.corrections.insert(uid, c.clone()),
+                    None => state.corrections.remove(&uid),
+                };
+                presets::save_corrections(&state.corrections);
+            }
+            apply_settings(state, s, None)
+        }
         Request::Status => {
             state.last_ui_activity = Instant::now();
             Response { ok: true, status: Some(state.status.clone()), ..Default::default() }
@@ -583,23 +639,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
         Request::ListPresets => Response { ok: true, presets: Some(presets::list()), ..Default::default() },
         Request::LoadPreset { name, scope } => match presets::load(&name) {
             Ok(loaded) => {
-                let merged = match scope {
-                    LoadScope::All => EqSettings {
-                        balance: state.settings.balance,
-                        limiter_ceiling_db: state.settings.limiter_ceiling_db,
-                        ..loaded
-                    },
-                    LoadScope::EqOnly => EqSettings {
-                        bands: loaded.bands,
-                        preamp_db: loaded.preamp_db,
-                        auto_preamp: loaded.auto_preamp,
-                        ..state.settings.clone()
-                    },
-                    LoadScope::FxOnly => EqSettings {
-                        effects: loaded.effects,
-                        ..state.settings.clone()
-                    },
-                };
+                let merged = merge_preset(&state.settings, loaded, scope);
                 apply_settings(state, merged, Some(name))
             }
             Err(e) => Response::err(e),
@@ -644,12 +684,16 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Err(e) => Response::err(e),
         },
         Request::AutoEqApply { path, name } => match autoeq::fetch_entry_by_path(&path) {
-            Ok((preamp, bands)) => {
-                let next = autoeq::to_settings(preamp, bands, &state.settings);
-                apply_settings(state, next, Some(name))
-            }
+            Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands })),
             Err(e) => Response::err(e),
         },
+        Request::SetCorrection { correction } => set_correction(state, correction),
+        Request::ImportCorrection { name, text } => match autoeq::parse_parametric(&text) {
+            Ok((_, bands)) if bands.is_empty() => Response::err("no filters found in file"),
+            Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands })),
+            Err(e) => Response::err(e),
+        },
+        Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), ..Default::default() },
     }
 }
 
@@ -722,5 +766,40 @@ mod tests {
             ps.push(proc(1000 + i, &format!("com.app{i}")));
         }
         assert_eq!(desired_layout(&many, &ps).len(), MAX_APPS);
+    }
+
+    fn corr(name: &str) -> Correction {
+        Correction { name: name.into(), enabled: true, preamp_db: -3.0, bands: vec![eqx_dsp::BandParams::new(eqx_dsp::FilterType::Peak, 3000.0, -4.0, 2.0)] }
+    }
+
+    #[test]
+    fn loading_a_preset_never_touches_the_correction() {
+        let current = EqSettings { correction: Some(corr("HD 650")), balance: 0.2, ..Default::default() };
+        let loaded = presets::load("Bass boost").unwrap();
+        for scope in [LoadScope::All, LoadScope::EqOnly, LoadScope::FxOnly] {
+            let m = merge_preset(&current, loaded.clone(), scope);
+            assert_eq!(m.correction, current.correction, "{scope:?}");
+            assert_eq!(m.balance, 0.2);
+        }
+        assert_eq!(merge_preset(&current, loaded.clone(), LoadScope::All).bands, loaded.bands);
+    }
+
+    #[test]
+    fn output_switch_picks_that_devices_correction_and_keeps_sound() {
+        let base = EqSettings { bands: presets::load("Vocal").unwrap().bands, correction: Some(corr("old")), ..Default::default() };
+        let mut corrections = BTreeMap::new();
+        corrections.insert("hp".to_string(), corr("HD 650"));
+        let none = BTreeMap::new();
+        let (s, preset) = settings_for_output(&base, "hp", &none, &corrections);
+        assert_eq!(s.correction.unwrap().name, "HD 650");
+        assert_eq!(s.bands, base.bands);
+        assert!(preset.is_none());
+        let (s, _) = settings_for_output(&base, "speakers", &none, &corrections);
+        assert!(s.correction.is_none());
+        let mut profiles = BTreeMap::new();
+        profiles.insert("hp".to_string(), "Bass boost".to_string());
+        let (s, preset) = settings_for_output(&base, "hp", &profiles, &corrections);
+        assert_eq!(preset.as_deref(), Some("Bass boost"));
+        assert_eq!(s.correction.unwrap().name, "HD 650");
     }
 }

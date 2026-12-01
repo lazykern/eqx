@@ -124,6 +124,9 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
                 dev.to_string()
             };
             spans.push(Span::styled(format!(" ● {short_dev} · {:.0}k · [{ab}]", s.sample_rate / 1000.0), Style::default().fg(th.fg)));
+            if let Some(c) = app.settings.active_correction() {
+                spans.push(Span::styled(format!(" + {}", c.name), Style::default().fg(th.muted)));
+            }
             if app.settings.bypass {
                 spans.push(Span::styled(" [BYPASS]", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
             }

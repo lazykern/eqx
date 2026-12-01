@@ -264,8 +264,33 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+struct Correction: Codable, Equatable, Sendable {
+    var name: String = ""
+    var enabled: Bool = true
+    var preamp_db: Double = 0.0
+    var bands: [BandParams] = []
+
+    enum CodingKeys: String, CodingKey { case name, enabled, preamp_db, bands }
+
+    init(name: String = "", enabled: Bool = true, preamp_db: Double = 0.0, bands: [BandParams] = []) {
+        self.name = name
+        self.enabled = enabled
+        self.preamp_db = preamp_db
+        self.bands = bands
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+        preamp_db = (try? c.decode(Double.self, forKey: .preamp_db)) ?? 0.0
+        bands = (try? c.decode([BandParams].self, forKey: .bands)) ?? []
+    }
+}
+
 struct EqSettings: Codable, Equatable, Sendable {
     var bands: [BandParams] = []
+    var correction: Correction? = nil
     var preamp_db: Double = 0.0
     var auto_preamp: Bool = false
     var balance: Double = 0.0
@@ -275,8 +300,12 @@ struct EqSettings: Codable, Equatable, Sendable {
     var solo_band: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case bands, preamp_db, auto_preamp, balance, limiter_ceiling_db, bypass, effects, solo_band
+        case bands, correction, preamp_db, auto_preamp, balance, limiter_ceiling_db, bypass, effects, solo_band
     }
+
+    var activeCorrection: Correction? { correction.flatMap { $0.enabled ? $0 : nil } }
+
+    var processingBands: [BandParams] { (activeCorrection?.bands ?? []) + bands }
 
     init() {}
 
@@ -290,6 +319,7 @@ struct EqSettings: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         bands = (try? c.decode([BandParams].self, forKey: .bands)) ?? []
+        correction = try? c.decodeIfPresent(Correction.self, forKey: .correction)
         preamp_db = (try? c.decode(Double.self, forKey: .preamp_db)) ?? 0.0
         auto_preamp = (try? c.decode(Bool.self, forKey: .auto_preamp)) ?? false
         balance = (try? c.decode(Double.self, forKey: .balance)) ?? 0.0
@@ -367,6 +397,7 @@ struct Response: Codable, Sendable {
     var outputs: [OutputItem]?
     var device_profiles: [String: String]?
     var autoeq_hits: [AutoEqHit]?
+    var corrections: [String: Correction]?
 }
 
 struct BiquadEval {
@@ -436,12 +467,13 @@ struct BiquadEval {
 
     static func effectivePreampDb(_ s: EqSettings, sampleRate: Double) -> Double {
         if s.bypass { return 0.0 }
-        if !s.auto_preamp { return s.preamp_db }
+        if !s.auto_preamp { return s.preamp_db + (s.activeCorrection?.preamp_db ?? 0.0) }
+        let all = s.processingBands
         var maxBoost = 0.0
         for i in 0..<96 {
             let t = Double(i) / 95.0
             let hz = 20.0 * pow(20_000.0 / 20.0, t)
-            let mag = s.bands.reduce(0.0) { $0 + magnitudeDb(band: $1, freq: hz, sampleRate: sampleRate) }
+            let mag = all.reduce(0.0) { $0 + magnitudeDb(band: $1, freq: hz, sampleRate: sampleRate) }
             if mag.isFinite && mag > maxBoost { maxBoost = mag }
         }
         return min(max(-maxBoost, -24.0), 0.0)

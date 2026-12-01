@@ -155,6 +155,7 @@ fn bypass_is_transparent_and_settings_roundtrip_json() {
         bypass: true,
         effects: vec![],
         solo_band: None,
+        correction: None,
     };
     let mut chain = Chain::new(SR);
     chain.apply(&s);
@@ -640,4 +641,62 @@ fn solo_band_isolates_only_selected_band() {
     chain.process_interleaved(&mut hi);
     let g_hi = 20.0 * (tail_rms(&hi, 0) / (0.2 / 2f64.sqrt())).log10();
     assert!((g_hi + 12.0).abs() < 0.3, "band 1 should remain active at -12dB, got {g_hi}");
+}
+
+fn tone_gain_db(s: &EqSettings, freq: f64) -> f64 {
+    let mut chain = Chain::new(SR);
+    chain.apply(s);
+    let n = 48_000;
+    let mut buf: Vec<f32> = (0..n).flat_map(|i| {
+        let v = (0.1 * (2.0 * std::f64::consts::PI * freq * i as f64 / SR).sin()) as f32;
+        [v, v]
+    }).collect();
+    chain.process_interleaved(&mut buf);
+    let tail = &buf[buf.len() / 2..];
+    let rms = (tail.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / tail.len() as f64).sqrt();
+    20.0 * (rms / (0.1 / 2f64.sqrt())).log10()
+}
+
+fn correction(gain: f64) -> Correction {
+    Correction { name: "HP".into(), enabled: true, preamp_db: 0.0, bands: vec![BandParams::new(FilterType::Peak, 1000.0, gain, 1.0)] }
+}
+
+#[test]
+fn correction_and_sound_bands_stack() {
+    let s = EqSettings {
+        bands: vec![BandParams::new(FilterType::Peak, 1000.0, -3.0, 1.0)],
+        correction: Some(correction(-6.0)),
+        ..Default::default()
+    };
+    assert!((tone_gain_db(&s, 1000.0) + 9.0).abs() < 0.3);
+    let off = EqSettings { correction: Some(Correction { enabled: false, ..correction(-6.0) }), ..s.clone() };
+    assert!((tone_gain_db(&off, 1000.0) + 3.0).abs() < 0.3);
+}
+
+#[test]
+fn solo_band_indexes_sound_bands_and_mutes_correction() {
+    let s = EqSettings {
+        bands: vec![BandParams::new(FilterType::Peak, 1000.0, -3.0, 1.0), BandParams::new(FilterType::Peak, 1000.0, -4.0, 1.0)],
+        correction: Some(correction(-6.0)),
+        solo_band: Some(1),
+        ..Default::default()
+    };
+    assert!((tone_gain_db(&s, 1000.0) + 4.0).abs() < 0.3);
+}
+
+#[test]
+fn auto_preamp_and_manual_preamp_include_correction() {
+    let mut s = EqSettings { correction: Some(correction(6.0)), auto_preamp: true, ..Default::default() };
+    assert!((s.effective_preamp_db(SR) + 6.0).abs() < 0.2);
+    s.auto_preamp = false;
+    s.preamp_db = -1.0;
+    s.correction.as_mut().unwrap().preamp_db = -5.0;
+    assert_eq!(s.effective_preamp_db(SR), -6.0);
+}
+
+#[test]
+fn settings_without_correction_field_still_parse() {
+    let s: EqSettings = serde_json::from_str(r#"{"bands":[],"preamp_db":-2.0,"balance":0.0,"limiter_ceiling_db":-0.3,"bypass":false,"effects":[]}"#).unwrap();
+    assert!(s.correction.is_none());
+    assert!(!serde_json::to_string(&s).unwrap().contains("correction"));
 }

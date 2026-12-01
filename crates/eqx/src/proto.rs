@@ -4,7 +4,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use eqx_dsp::EqSettings;
+use eqx_dsp::{Correction, EqSettings};
 use serde::{Deserialize, Serialize};
 
 pub fn config_dir() -> PathBuf {
@@ -46,6 +46,9 @@ pub enum Request {
     SetDeviceProfile { uid: String, preset: Option<String> },
     AutoEqSearch { query: String },
     AutoEqApply { path: String, name: String },
+    SetCorrection { correction: Option<Correction> },
+    ImportCorrection { name: String, text: String },
+    ListCorrections,
     Subscribe,
 }
 
@@ -70,6 +73,8 @@ pub struct Response {
     pub device_profiles: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub autoeq_hits: Option<Vec<AutoEqHit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrections: Option<BTreeMap<String, Correction>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]

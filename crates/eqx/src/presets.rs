@@ -52,6 +52,7 @@ pub fn save(name: &str, s: &EqSettings) -> Result<(), String> {
     fs::create_dir_all(presets_dir()).map_err(|e| e.to_string())?;
     let mut clean = s.clone();
     clean.solo_band = None;
+    clean.correction = None;
     let text = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
     fs::write(presets_dir().join(format!("{name}.json")), text).map_err(|e| e.to_string())
 }
@@ -78,6 +79,17 @@ pub fn save_device_profiles(m: &std::collections::BTreeMap<String, String>) {
     let _ = fs::create_dir_all(config_dir());
     if let Ok(t) = serde_json::to_string_pretty(m) {
         let _ = fs::write(config_dir().join("device_profiles.json"), t);
+    }
+}
+
+pub fn load_corrections() -> std::collections::BTreeMap<String, eqx_dsp::Correction> {
+    fs::read_to_string(config_dir().join("corrections.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_corrections(m: &std::collections::BTreeMap<String, eqx_dsp::Correction>) {
+    let _ = fs::create_dir_all(config_dir());
+    if let Ok(t) = serde_json::to_string_pretty(m) {
+        let _ = fs::write(config_dir().join("corrections.json"), t);
     }
 }
 
@@ -197,6 +209,16 @@ pub fn sanitize(mut s: EqSettings) -> EqSettings {
         b.freq = b.freq.clamp(10.0, 24_000.0);
         b.gain_db = b.gain_db.clamp(-24.0, 24.0);
         b.q = b.q.clamp(0.1, 20.0);
+    }
+    if let Some(c) = s.correction.as_mut() {
+        c.bands.truncate(eqx_dsp::MAX_CORRECTION_BANDS);
+        for b in &mut c.bands {
+            b.freq = b.freq.clamp(10.0, 24_000.0);
+            b.gain_db = b.gain_db.clamp(-24.0, 24.0);
+            b.q = b.q.clamp(0.1, 20.0);
+        }
+        c.preamp_db = c.preamp_db.clamp(-30.0, 24.0);
+        c.name.truncate(120);
     }
     s.preamp_db = s.preamp_db.clamp(-30.0, 24.0);
     s.balance = s.balance.clamp(-1.0, 1.0);
