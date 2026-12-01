@@ -8,8 +8,9 @@ use eqx_dsp::{Coeffs, Correction, CorrectionAdjust, EqSettings};
 use eqx_dsp::spectrum::Analyzer;
 use serde::{Deserialize, Serialize};
 use eqx_engine::{
-    AudioProcess, CallTracker, Debouncer, Engine, HalEvent, HalEvents, HalWatcher, LiveEngine, MAX_APPS, MeterSnapshot, Permission, Rebuild, bypass_stale, capture_permission, default_output_uid,
-    friendly_app_name, in_call_keys, is_virtual_loopback, layout_stale, list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild, set_default_output,
+    AudioProcess, CallTracker, Debouncer, Engine, HalEvent, HalEvents, HalWatcher, LiveEngine, MAX_APPS, MeterSnapshot, Permission, Phase, PowerEvent, Rebuild, WakeGate, allow_idle_sleep, bypass_stale,
+    capture_permission, default_output_uid, friendly_app_name, in_call_keys, is_virtual_loopback, layout_stale, list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild,
+    set_default_output, watch_power,
 };
 
 use crate::autoeq;
@@ -21,6 +22,7 @@ use crate::proto::{
 enum Job {
     Rpc(Request, Sender<Response>),
     Subscribe(SyncSender<String>, bool, bool),
+    Power(PowerEvent),
 }
 
 fn serve(stream: UnixStream, jobs: Sender<Job>) {
@@ -237,12 +239,22 @@ pub fn engine_health(has_engine: bool, building: bool, last_error: Option<&str>,
 #[serde(default)]
 pub struct DaemonPrefs {
     pub calls_bypass: bool,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub off_outputs: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_preset: Option<String>,
 }
 
 impl Default for DaemonPrefs {
     fn default() -> Self {
-        Self { calls_bypass: true }
+        Self { calls_bypass: true, off_outputs: BTreeSet::new(), fallback_preset: None }
     }
+}
+
+/// eqx is off on an output the user turned off; the decision follows the output the settings
+/// were resolved for, not the engine's, which lags behind during a rebuild.
+pub fn output_is_off(off_outputs: &BTreeSet<String>, uid: Option<&str>) -> bool {
+    uid.is_some_and(|u| off_outputs.contains(u))
 }
 
 fn prefs_path() -> std::path::PathBuf {
@@ -363,6 +375,7 @@ struct DaemonState {
     active_preset: String,
     engine: Option<Engine>,
     output_name: String,
+    settings_uid: Option<String>,
     volumes: BTreeMap<String, f64>,
     device_profiles: BTreeMap<String, String>,
     corrections: BTreeMap<String, Correction>,
@@ -502,9 +515,13 @@ fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
     }
 }
 
+fn device_bypass(state: &DaemonState) -> bool {
+    output_is_off(&state.prefs.off_outputs, state.settings_uid.as_deref())
+}
+
 fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
     let mut s = persisted.clone();
-    if state.sync.hold {
+    if state.sync.hold || device_bypass(state) {
         s.bypass = true;
         return s;
     }
@@ -631,6 +648,9 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         engine: state.status.engine.clone(),
         calls_bypass: state.prefs.calls_bypass,
         calls: state.status.calls.clone(),
+        device_bypass: state.status.device_bypass,
+        device_off: state.prefs.off_outputs.iter().cloned().collect(),
+        fallback_preset: state.prefs.fallback_preset.clone(),
         presets: newer(sync.sections.presets).then(presets::list),
         corrections: newer(sync.sections.corrections).then(|| state.corrections.clone()),
         library: newer(sync.sections.corrections).then(|| state.library.clone()),
@@ -693,7 +713,7 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
 
 fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool) -> Response {
     let s = presets::sanitize(s);
-    let live = if persist { live_for(state, &s) } else { s.clone() };
+    let live = if persist { live_for(state, &s) } else { EqSettings { bypass: s.bypass || device_bypass(state), ..s.clone() } };
     if let Some(e) = state.engine.as_mut()
         && let Err(err) = e.set_settings(live.clone())
     {
@@ -732,21 +752,101 @@ fn current_output_uid(state: &DaemonState) -> Option<String> {
     state.engine.as_ref().map(|e| e.output_uid.clone()).or_else(|| default_output_uid().ok())
 }
 
-fn settings_for_output(base: &EqSettings, uid: &str, device_profiles: &BTreeMap<String, String>, corrections: &BTreeMap<String, Correction>) -> (EqSettings, Option<String>) {
+/// The bound preset of the output, else the fallback preset, else the current settings; the
+/// output's correction always comes along.
+fn settings_for_output(base: &EqSettings, uid: &str, device_profiles: &BTreeMap<String, String>, fallback: Option<&str>, corrections: &BTreeMap<String, Correction>) -> (EqSettings, Option<String>) {
     let correction = corrections.get(uid).cloned();
-    if let Some(preset) = device_profiles.get(uid)
+    if let Some(preset) = device_profiles.get(uid).map(String::as_str).or(fallback)
         && let Ok(loaded) = presets::load(preset)
     {
         let s = EqSettings { balance: base.balance, limiter_ceiling_db: base.limiter_ceiling_db, correction, ..loaded };
-        return (s, Some(preset.clone()));
+        return (s, Some(preset.to_string()));
     }
     (EqSettings { correction, ..base.clone() }, None)
 }
 
+/// Loads the output's layers once per output change. Rebuilding on the same output (a wake,
+/// a failed start, a rate change) keeps the user's edits.
 fn switch_output_layers(state: &mut DaemonState, uid: &str) {
-    let (s, preset) = settings_for_output(&state.persisted, uid, &state.device_profiles, &state.corrections);
+    if state.settings_uid.as_deref() == Some(uid) {
+        return;
+    }
+    let was_off = device_bypass(state);
+    state.settings_uid = Some(uid.to_string());
+    let (s, preset) = settings_for_output(&state.persisted, uid, &state.device_profiles, state.prefs.fallback_preset.as_deref(), &state.corrections);
     let name = preset.unwrap_or_else(|| state.active_preset.clone());
     let _ = apply_settings(state, s, Some(name));
+    note_device_bypass(state, was_off);
+}
+
+fn note_device_bypass(state: &mut DaemonState, was_off: bool) {
+    let off = device_bypass(state);
+    state.status.device_bypass = off;
+    if off != was_off {
+        bump(state, Section::Engine);
+    }
+}
+
+fn device_options(state: &DaemonState) -> Response {
+    Response {
+        ok: true,
+        device_profiles: Some(state.device_profiles.clone()),
+        device_off: Some(state.prefs.off_outputs.iter().cloned().collect()),
+        fallback_preset: state.prefs.fallback_preset.clone(),
+        ..Default::default()
+    }
+}
+
+fn store_prefs(state: &mut DaemonState, prefs: DaemonPrefs) -> Result<(), String> {
+    if let Some(path) = &state.prefs_path {
+        save_prefs(path, &prefs)?;
+    }
+    state.prefs = prefs;
+    Ok(())
+}
+
+fn set_device_off(state: &mut DaemonState, uid: String, off: bool) -> Response {
+    if uid.is_empty() {
+        return Response::err("no output");
+    }
+    if state.prefs.off_outputs.contains(&uid) == off {
+        return device_options(state);
+    }
+    let was_off = device_bypass(state);
+    let mut prefs = state.prefs.clone();
+    if off {
+        prefs.off_outputs.insert(uid);
+    } else {
+        prefs.off_outputs.remove(&uid);
+    }
+    if let Err(e) = store_prefs(state, prefs) {
+        return Response::err(e);
+    }
+    bump(state, Section::DeviceProfiles);
+    let b = before(state);
+    let r = play(state);
+    commit(state, b);
+    note_device_bypass(state, was_off);
+    match r {
+        Ok(()) => device_options(state),
+        Err(e) => Response::err(e),
+    }
+}
+
+fn set_fallback_preset(state: &mut DaemonState, preset: Option<String>) -> Response {
+    let preset = preset.filter(|p| !p.is_empty());
+    if let Some(p) = &preset
+        && let Err(e) = presets::load(p)
+    {
+        return Response::err(e);
+    }
+    if state.prefs.fallback_preset != preset {
+        if let Err(e) = store_prefs(state, DaemonPrefs { fallback_preset: preset, ..state.prefs.clone() }) {
+            return Response::err(e);
+        }
+        bump(state, Section::DeviceProfiles);
+    }
+    device_options(state)
 }
 
 /// The library keeps the measurement as imported; listening adjustments belong to the output.
@@ -826,6 +926,15 @@ fn run_loop() -> i32 {
     let _ = std::fs::set_permissions(&sock, std::os::unix::fs::PermissionsExt::from_mode(0o600));
 
     let (jobs_tx, jobs_rx): (Sender<Job>, Receiver<Job>) = mpsc::channel();
+    let power_tx = jobs_tx.clone();
+    if let Err(e) = watch_power(move |ev| {
+        let _ = power_tx.send(Job::Power(ev));
+    }) {
+        eprintln!("sleep and wake notifications unavailable ({e})");
+    }
+    if let Err(e) = allow_idle_sleep() {
+        eprintln!("cannot let the Mac idle-sleep while eqx runs ({e})");
+    }
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let tx = jobs_tx.clone();
@@ -840,18 +949,18 @@ fn run_loop() -> i32 {
     for c in corrections.values() {
         library.entry(c.name.clone()).or_insert_with(|| library_entry(c));
     }
+    let prefs_file = prefs_path();
+    let prefs = load_prefs(&prefs_file);
     let mut settings = presets::sanitize(presets::load_current());
     let mut active_preset = std::fs::read_to_string(config_dir().join("current_preset")).map(|t| t.trim().to_string()).unwrap_or_default();
-    if let Ok(uid) = default_output_uid() {
-        let (s, preset) = settings_for_output(&settings, &uid, &device_profiles, &corrections);
+    let settings_uid = default_output_uid().ok();
+    if let Some(uid) = &settings_uid {
+        let (s, preset) = settings_for_output(&settings, uid, &device_profiles, prefs.fallback_preset.as_deref(), &corrections);
         settings = presets::sanitize(s);
         if let Some(p) = preset {
             active_preset = p;
         }
     }
-
-    let prefs_file = prefs_path();
-    let prefs = load_prefs(&prefs_file);
     let rev_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let mut state = DaemonState {
         settings: settings.clone(),
@@ -859,6 +968,7 @@ fn run_loop() -> i32 {
         active_preset,
         engine: None,
         output_name: String::new(),
+        settings_uid,
         volumes,
         device_profiles,
         corrections,
@@ -874,6 +984,11 @@ fn run_loop() -> i32 {
         current_dirty: false,
         sync: SyncState { rev: rev_seed, ..Default::default() },
     };
+    state.settings = live_for(&state, &state.persisted);
+    state.status.device_bypass = device_bypass(&state);
+    if state.status.device_bypass {
+        println!("eqx is off for this output");
+    }
 
     let mut watchdog = Watchdog::new(Instant::now());
     let mut wd_last_energy = 0f64;
@@ -889,7 +1004,8 @@ fn run_loop() -> i32 {
     let mut debounce = Debouncer::default();
     let mut deferred = HalEvents::default();
     let mut start_failed = false;
-    let mut build: Option<Build> = Some(start_engine(None, settings, layouts(&state, &list_audio_processes())));
+    let mut gate = WakeGate::default();
+    let mut build: Option<Build> = Some(start_engine(None, state.settings.clone(), layouts(&state, &list_audio_processes())));
     let mut perm = capture_permission();
     let mut last_perm_check = Instant::now();
     let mut silent_since: Option<Instant> = None;
@@ -911,6 +1027,11 @@ fn run_loop() -> i32 {
                 BuildStep::Ready(mut new, layout, bypass) => {
                     build = None;
                     start_failed = false;
+                    if gate.phase() != Phase::Awake {
+                        watchdog = Watchdog::new(Instant::now());
+                        silent_since = None;
+                    }
+                    gate.finished(Instant::now(), true);
                     state.engine_error = None;
                     let _ = new.set_settings(state.settings.clone());
                     apply_gains(&new, &layout, &state.volumes);
@@ -930,6 +1051,7 @@ fn run_loop() -> i32 {
                 BuildStep::Failed(target, err) => {
                     build = None;
                     start_failed = true;
+                    gate.finished(Instant::now(), false);
                     state.engine_error = Some(err);
                     if state.engine.as_ref().is_some_and(|e| target.as_ref().is_some_and(|t| *t != e.output_uid)) {
                         drop(state.engine.take());
@@ -949,7 +1071,7 @@ fn run_loop() -> i32 {
         if build.is_some() {
             recv_timeout = recv_timeout.min(Duration::from_millis(10));
         }
-        if let Some(d) = debounce.deadline() {
+        if let Some(d) = debounce.deadline().into_iter().chain(gate.deadline()).min() {
             recv_timeout = recv_timeout.min(d.saturating_duration_since(Instant::now()));
         }
         match jobs_rx.recv_timeout(recv_timeout) {
@@ -969,6 +1091,26 @@ fn run_loop() -> i32 {
                 }
             }
             Ok(Job::Subscribe(tx, events, meters)) => add_subscriber(&state.status, tx, events, meters, &mut subscribers, &mut event_subs),
+            Ok(Job::Power(PowerEvent::WillSleep(ack))) => {
+                println!("system is going to sleep; stopping the engine");
+                gate.sleep();
+                build = None;
+                deferred = HalEvents::default();
+                if state.engine.take().is_some() {
+                    analyzer = None;
+                    state.output_name.clear();
+                    if let Some(w) = watcher.as_mut() {
+                        w.watch_device(None);
+                    }
+                }
+                silent_since = None;
+                drop(ack);
+                refresh_health(&mut state, false, effective_permission(perm, audio_seen), false);
+            }
+            Ok(Job::Power(PowerEvent::Woke)) => {
+                println!("system woke; starting the engine in {} ms", eqx_engine::WAKE_SETTLE.as_millis());
+                gate.wake(Instant::now());
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 flush_current(&mut state);
@@ -1106,13 +1248,13 @@ fn run_loop() -> i32 {
                 let rebuild = if perm == Permission::Granted && prev_perm != Permission::Granted {
                     println!("audio recording permission granted; rebuilding");
                     true
-                } else if eff_perm != Permission::Denied && watchdog.tick(now, outputting, delta) {
+                } else if eff_perm != Permission::Denied && !gate.holds_rebuilds() && watchdog.tick(now, outputting, delta) {
                     println!("tap delivered silence while an app is outputting; rebuilding");
                     true
                 } else {
                     false
                 };
-                if rebuild {
+                if rebuild && !gate.holds_rebuilds() {
                     let uid = e.output_uid.clone();
                     let procs = if procs.is_empty() { list_audio_processes() } else { procs };
                     build = Some(start_engine(Some(uid), state.settings.clone(), layouts(&state, &procs)));
@@ -1134,7 +1276,12 @@ fn run_loop() -> i32 {
             due = HalEvents::ALL;
         }
         due.merge(std::mem::take(&mut deferred));
-        if due.any() {
+        if gate.take_due(now) {
+            build = build.or_else(|| wake_build(&mut state));
+            if build.is_none() {
+                gate.nothing_to_start();
+            }
+        } else if due.any() && !gate.holds_rebuilds() {
             if build.is_some() {
                 deferred = due;
             } else {
@@ -1224,6 +1371,17 @@ fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
     };
     let procs = procs.unwrap_or_else(list_audio_processes);
     Some(start_engine(Some(uid), state.settings.clone(), layouts(state, &procs)))
+}
+
+/// After a wake the engine is normally gone (stopped on sleep), so this is a plain start on the
+/// default output. If sleep was missed and the old engine is still there, it is rebuilt make-before-break.
+fn wake_build(state: &mut DaemonState) -> Option<Build> {
+    if let Some(b) = react(state, HalEvents::ALL) {
+        return Some(b);
+    }
+    let uid = state.engine.as_ref()?.output_uid.clone();
+    println!("rebuilding on {uid} after wake");
+    Some(start_engine(Some(uid), state.settings.clone(), layouts(state, &list_audio_processes())))
 }
 
 fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> EqSettings {
@@ -1386,7 +1544,9 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             }
             Err(e) => Response::err(e),
         },
-        Request::ListDeviceProfiles => Response { ok: true, device_profiles: Some(state.device_profiles.clone()), ..Default::default() },
+        Request::ListDeviceProfiles => device_options(state),
+        Request::SetDeviceOff { uid, off } => set_device_off(state, uid, off),
+        Request::SetFallbackPreset { preset } => set_fallback_preset(state, preset),
         Request::SetDeviceProfile { uid, preset } => {
             let prev = state.device_profiles.clone();
             match preset {
@@ -1404,7 +1564,7 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             if prev != state.device_profiles {
                 bump(state, Section::DeviceProfiles);
             }
-            Response { ok: true, device_profiles: Some(state.device_profiles.clone()), ..Default::default() }
+            device_options(state)
         }
         Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
         Request::SetCorrection { correction } => set_correction(state, correction),
@@ -1444,13 +1604,9 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             if let Some(on) = bypass
                 && on != state.prefs.calls_bypass
             {
-                let prefs = DaemonPrefs { calls_bypass: on };
-                if let Some(path) = &state.prefs_path
-                    && let Err(e) = save_prefs(path, &prefs)
-                {
+                if let Err(e) = store_prefs(state, DaemonPrefs { calls_bypass: on, ..state.prefs.clone() }) {
                     return Response::err(e);
                 }
-                state.prefs = prefs;
                 state.status.calls_bypass = on;
                 if !on && state.calls.clear() {
                     state.status.calls.clear();
@@ -1583,17 +1739,36 @@ mod tests {
         let mut corrections = BTreeMap::new();
         corrections.insert("hp".to_string(), corr("HD 650"));
         let none = BTreeMap::new();
-        let (s, preset) = settings_for_output(&base, "hp", &none, &corrections);
+        let (s, preset) = settings_for_output(&base, "hp", &none, None, &corrections);
         assert_eq!(s.correction.unwrap().name, "HD 650");
         assert_eq!(s.bands, base.bands);
         assert!(preset.is_none());
-        let (s, _) = settings_for_output(&base, "speakers", &none, &corrections);
+        let (s, _) = settings_for_output(&base, "speakers", &none, None, &corrections);
         assert!(s.correction.is_none());
         let mut profiles = BTreeMap::new();
         profiles.insert("hp".to_string(), "Bass boost".to_string());
-        let (s, preset) = settings_for_output(&base, "hp", &profiles, &corrections);
+        let (s, preset) = settings_for_output(&base, "hp", &profiles, None, &corrections);
         assert_eq!(preset.as_deref(), Some("Bass boost"));
         assert_eq!(s.correction.unwrap().name, "HD 650");
+    }
+
+    #[test]
+    fn fallback_preset_covers_only_outputs_without_a_binding() {
+        let _sb = Sandbox::new("fallback");
+        let base = EqSettings { bands: presets::load("Vocal").unwrap().bands, balance: 0.2, ..Default::default() };
+        let corrections = BTreeMap::from([("hp".to_string(), corr("HD 650"))]);
+        let profiles = BTreeMap::from([("hp".to_string(), "Bass boost".to_string())]);
+        let (s, preset) = settings_for_output(&base, "hp", &profiles, Some("Flat"), &corrections);
+        assert_eq!(preset.as_deref(), Some("Bass boost"), "a binding wins over the fallback");
+        assert_eq!(s.correction.unwrap().name, "HD 650");
+        let (s, preset) = settings_for_output(&base, "tv", &profiles, Some("Flat"), &corrections);
+        assert_eq!(preset.as_deref(), Some("Flat"));
+        assert_eq!(s.bands, presets::load("Flat").unwrap().bands);
+        assert_eq!(s.balance, 0.2, "balance stays with the listener");
+        assert!(s.correction.is_none());
+        let (s, preset) = settings_for_output(&base, "tv", &profiles, Some("no such preset"), &corrections);
+        assert!(preset.is_none(), "a missing fallback keeps the current sound");
+        assert_eq!(s.bands, base.bands);
     }
 
     fn wire_set(line: &str) -> (serde_json::Value, bool) {
@@ -1656,6 +1831,7 @@ mod tests {
             active_preset: "Custom".into(),
             engine: None,
             output_name: String::new(),
+            settings_uid: Some("hp-uid".into()),
             volumes: BTreeMap::new(),
             device_profiles: BTreeMap::new(),
             corrections: BTreeMap::new(),
@@ -2040,10 +2216,119 @@ mod tests {
         assert!(load_prefs(&path).calls_bypass, "missing key");
         std::fs::write(&path, "garbage").unwrap();
         assert!(load_prefs(&path).calls_bypass, "unreadable file");
-        save_prefs(&path, &DaemonPrefs { calls_bypass: false }).unwrap();
+        save_prefs(&path, &DaemonPrefs { calls_bypass: false, ..Default::default() }).unwrap();
         assert!(!load_prefs(&path).calls_bypass);
         assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&path).unwrap()).unwrap(), serde_json::json!({"calls_bypass": false}));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn prefs_from_older_versions_parse_and_new_fields_round_trip() {
+        let old: DaemonPrefs = serde_json::from_str(r#"{"calls_bypass":false}"#).unwrap();
+        assert_eq!(old, DaemonPrefs { calls_bypass: false, ..Default::default() });
+        let unknown: DaemonPrefs = serde_json::from_str(r#"{"calls_bypass":true,"from_the_future":1}"#).unwrap();
+        assert!(unknown.off_outputs.is_empty());
+        let p = DaemonPrefs { calls_bypass: true, off_outputs: BTreeSet::from(["hdmi".to_string()]), fallback_preset: Some("Flat".into()) };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v, serde_json::json!({"calls_bypass": true, "off_outputs": ["hdmi"], "fallback_preset": "Flat"}));
+        assert_eq!(serde_json::from_value::<DaemonPrefs>(v).unwrap(), p);
+    }
+
+    #[test]
+    fn output_off_follows_the_resolved_output() {
+        let off = BTreeSet::from(["hdmi".to_string()]);
+        assert!(output_is_off(&off, Some("hdmi")));
+        assert!(!output_is_off(&off, Some("hp")));
+        assert!(!output_is_off(&off, None));
+        assert!(!output_is_off(&BTreeSet::new(), Some("hdmi")));
+    }
+
+    #[test]
+    fn calls_toggle_keeps_the_device_prefs() {
+        let mut state = state_with(current());
+        state.prefs.off_outputs.insert("hdmi".into());
+        state.prefs.fallback_preset = Some("Flat".into());
+        assert!(call(&mut state, serde_json::json!({"cmd":"calls","bypass":false})).ok);
+        assert!(!state.prefs.calls_bypass);
+        assert!(state.prefs.off_outputs.contains("hdmi"));
+        assert_eq!(state.prefs.fallback_preset.as_deref(), Some("Flat"));
+    }
+
+    #[test]
+    fn off_for_the_current_output_bypasses_live_only_and_is_reported() {
+        let mut state = state_with(current());
+        let persisted = json(&state.persisted);
+        let rev = state.sync.rev;
+        let r = call(&mut state, serde_json::json!({"cmd":"set_device_off","uid":"hp-uid","off":true}));
+        assert!(r.ok, "{:?}", r.error);
+        assert_eq!(r.device_off, Some(vec!["hp-uid".to_string()]));
+        assert!(state.settings.bypass, "the engine plays unprocessed");
+        assert!(!state.persisted.bypass, "the user's own bypass is untouched");
+        assert_eq!(json(&state.persisted), persisted);
+        assert!(!state.current_dirty, "nothing to save");
+        assert!(state.status.device_bypass);
+        assert!(state.sync.rev > rev && state.sync.sections.device_profiles > rev);
+        let ev = state_event(&state, Some(rev));
+        assert!(ev.device_bypass && !ev.settings.bypass && ev.live.as_ref().is_some_and(|l| l.bypass));
+        assert_eq!(ev.device_off, vec!["hp-uid".to_string()]);
+
+        set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-6},"transient":true}"#);
+        assert!(state.settings.bypass, "a transient drag does not switch an off output back on");
+        set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-5}}"#);
+        assert!(state.settings.bypass && !state.persisted.bypass);
+        set(&mut state, r#"{"cmd":"hold","on":true}"#);
+        set(&mut state, r#"{"cmd":"hold","on":false}"#);
+        assert!(state.settings.bypass, "ending hold keeps the output off");
+
+        let rev = state.sync.rev;
+        let r = call(&mut state, serde_json::json!({"cmd":"set_device_off","uid":"hp-uid","off":false}));
+        assert_eq!(r.device_off, Some(Vec::new()));
+        assert!(!state.settings.bypass && !state.status.device_bypass);
+        assert!(state.sync.rev > rev);
+        let rev = state.sync.rev;
+        assert!(call(&mut state, serde_json::json!({"cmd":"set_device_off","uid":"hp-uid","off":false})).ok);
+        assert_eq!(state.sync.rev, rev, "no change, no revision");
+    }
+
+    #[test]
+    fn off_for_another_output_applies_when_it_becomes_active() {
+        let _sb = Sandbox::new("devoff");
+        let mut state = state_with(current());
+        assert!(call(&mut state, serde_json::json!({"cmd":"set_device_off","uid":"hdmi","off":true})).ok);
+        assert!(!state.settings.bypass && !state.status.device_bypass);
+        let rev = state.sync.rev;
+        switch_output_layers(&mut state, "hdmi");
+        assert!(state.settings.bypass && !state.persisted.bypass && state.status.device_bypass);
+        assert!(state.sync.rev > rev);
+        switch_output_layers(&mut state, "hp-uid");
+        assert!(!state.settings.bypass && !state.status.device_bypass);
+        assert!(call(&mut state, serde_json::json!({"cmd":"set_device_off","uid":"","off":true})).error.is_some());
+    }
+
+    #[test]
+    fn fallback_preset_is_validated_and_used_for_unbound_outputs() {
+        let _sb = Sandbox::new("fallback-req");
+        let mut state = state_with(current());
+        assert!(call(&mut state, serde_json::json!({"cmd":"set_fallback_preset","preset":"no such preset"})).error.is_some());
+        assert!(state.prefs.fallback_preset.is_none());
+        let rev = state.sync.rev;
+        let r = call(&mut state, serde_json::json!({"cmd":"set_fallback_preset","preset":"Flat"}));
+        assert_eq!(r.fallback_preset.as_deref(), Some("Flat"));
+        assert!(state.sync.sections.device_profiles > rev);
+        assert_eq!(state_event(&state, None).fallback_preset.as_deref(), Some("Flat"));
+        assert_eq!(state.active_preset, "Custom", "setting a fallback does not load it");
+
+        switch_output_layers(&mut state, "tv");
+        assert_eq!(state.active_preset, "Flat");
+        assert_eq!(state.persisted.bands, presets::load("Flat").unwrap().bands);
+        set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-3}}"#);
+        switch_output_layers(&mut state, "tv");
+        assert_eq!(state.persisted.preamp_db, -3.0, "rebuilding on the same output keeps edits");
+
+        let r = call(&mut state, serde_json::json!({"cmd":"set_fallback_preset","preset":null}));
+        assert!(r.ok && r.fallback_preset.is_none() && state.prefs.fallback_preset.is_none());
+        let r = call(&mut state, serde_json::json!({"cmd":"list_device_profiles"}));
+        assert!(r.device_profiles.is_some() && r.device_off.is_some() && r.fallback_preset.is_none());
     }
 
     struct Sandbox(std::path::PathBuf);
