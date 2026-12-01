@@ -24,7 +24,9 @@ Out of scope: a virtual device in System Settings and microphone EQ. Both need a
 
 ## Not verified
 
-- Behaviour after sleep and wake (the watchdog logic is unit-tested, not exercised on a real wake).
+- Sleep and wake: the engine stops before sleep and restarts about 1.5 s after wake, with retries. Only the state machine is unit-tested.
+- Idle sleep while eqx runs and nothing plays (eqx now tells Core Audio that sleeping is allowed).
+- Per-output off (e.g. an HDMI TV) and the fallback preset when outputs change.
 - Core Audio listeners and make-before-break rebuilds on real output and app changes: whether the swap is gap-free.
 - The fade-in after a rebuild.
 - Rebuild when the output's sample rate changes.

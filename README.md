@@ -92,7 +92,7 @@ eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name>
 eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]... [--transient]
                 | patch '<json>' | reset [--scope eq|effects|all] | response <hz>...
 eqx fx          list | on <effect> | off <effect>
-eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | profiles
+eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | off|on [--output <name>] | fallback <preset>|none | profiles
 eqx correction  list | show [--output <name>] | use <saved> | off | forget <saved>
                 | adjust [--strength %] [--bass DB] [--tilt DB] [--keep-bass on|off] [--reset]
                 | search <model> | apply <model> [n] | save <model> [n] [--as <preset>]
@@ -144,7 +144,7 @@ The daemon captures system audio with Core Audio process taps and a private aggr
 | `crates/eqx-ui` | SwiftUI menu bar app and editor window |
 | `bundle.sh` | Builds and signs `eqx.app` |
 
-State lives in `~/.config/eqx`: `current.json`, `current_preset`, `presets/`, `corrections.json`, `correction_library.json`, `device_profiles.json`, `apps.json`, `daemon.json` (daemon settings such as calls passthrough), `ui.toml` (theme and accent), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
+State lives in `~/.config/eqx`: `current.json`, `current_preset`, `presets/`, `corrections.json`, `correction_library.json`, `device_profiles.json`, `apps.json`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback preset), `ui.toml` (theme and accent), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
 
 ## Development
 
