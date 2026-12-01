@@ -1,6 +1,6 @@
 # eqx
 
-A system-wide equalizer for macOS.
+A free, open-source system-wide equalizer and audio effects for macOS.
 
 > [!WARNING]
 > eqx is unstable. It is a personal project under active development: expect bugs, audio dropouts, and breaking changes to the config files and the socket protocol between versions. There are no prebuilt releases yet; you build it from source.
