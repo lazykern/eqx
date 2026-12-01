@@ -16,7 +16,7 @@ enum Palette {
     static let spectrumLine = ink.opacity(0.2)
     static let correction = ink.opacity(0.55)
     static let warning = Color(hex: 0xFFB340)
-    static let clip = Color(hex: 0xFF453A)
+    static let clip = warning
     static let error = Color(hex: 0xFF453A)
 }
 
