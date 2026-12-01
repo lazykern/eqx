@@ -716,7 +716,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Response { ok: true, audio_units: Some(items), ..Default::default() }
         }
         Request::AddAudioUnit { subtype, manufacturer } => {
-            let n = state.settings.effects.iter().filter(|e| matches!(e, EffectSpec::AudioUnit(_))).count();
+            let n = state.persisted.effects.iter().filter(|e| matches!(e, EffectSpec::AudioUnit(_))).count();
             if n >= MAX_AUS {
                 return Response::err(format!("at most {MAX_AUS} AudioUnits"));
             }
