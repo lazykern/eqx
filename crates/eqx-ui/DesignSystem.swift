@@ -139,6 +139,16 @@ enum Page: String, CaseIterable, Identifiable {
         case .settings: return "gearshape"
         }
     }
+
+    var short: String {
+        switch self {
+        case .sound: return "Sound"
+        case .effects: return "Effects"
+        case .headphones: return "Headphones"
+        case .apps: return "Apps"
+        case .settings: return "Settings"
+        }
+    }
 }
 
 func formatHz(_ f: Double) -> String {
@@ -349,5 +359,87 @@ struct SwitchRow<Label: View>: View {
                 .controlSize(small ? .small : .regular)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct PixelLabel: View {
+    var text: String
+    var color: Color = Palette.ink.opacity(0.5)
+
+    var body: some View {
+        Text(text.uppercased()).font(.pixel(11)).tracking(0.5).foregroundStyle(color)
+    }
+}
+
+struct HairlinePanel: ViewModifier {
+    var selected = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? Palette.accent : Palette.hairline, lineWidth: 1))
+    }
+}
+
+extension View {
+    func panel(selected: Bool = false) -> some View { modifier(HairlinePanel(selected: selected)) }
+}
+
+struct ModeStrip<T: Hashable>: View {
+    var items: [(T, String)]
+    @Binding var selection: T
+
+    var body: some View {
+        HStack(spacing: 20) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                let selected = item.0 == selection
+                Button { selection = item.0 } label: {
+                    VStack(spacing: 5) {
+                        Text(item.1.uppercased()).font(.pixel(11)).foregroundStyle(selected ? Palette.accent : Palette.ink.opacity(0.5))
+                        Rectangle().fill(selected ? Palette.accent : .clear).frame(height: 2)
+                    }
+                    .fixedSize()
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+}
+
+struct SectionHeader<Trailing: View>: View {
+    var title: String
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            PixelLabel(text: title)
+            Spacer()
+            trailing()
+        }
+    }
+}
+
+extension SectionHeader where Trailing == EmptyView {
+    init(_ title: String) { self.init(title: title) { EmptyView() } }
+}
+
+struct InfoButton: View {
+    var text: String
+    @State private var shown = false
+
+    var body: some View {
+        Button { shown.toggle() } label: { Image(systemName: "info.circle") }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .help("About this")
+            .popover(isPresented: $shown, arrowEdge: .bottom) {
+                Text(text)
+                    .font(.callout)
+                    .frame(width: 320, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(14)
+            }
     }
 }

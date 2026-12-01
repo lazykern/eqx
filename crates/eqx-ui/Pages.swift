@@ -10,12 +10,8 @@ struct EffectsPage: View {
         Form {
             if store.settings.effects.isEmpty {
                 Section {
-                    HStack {
-                        Text("No effects yet. Effects run after the EQ, in the order shown here.")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        AddEffectMenu(store: store).fixedSize()
-                    }
+                    Text("No effects yet. Add one with Add Effect; effects run after the EQ, in the order shown here.")
+                        .foregroundStyle(.secondary)
                 }
             }
             ForEach(Array(store.settings.effects.enumerated()), id: \.element.id) { idx, eff in
@@ -43,6 +39,7 @@ struct EffectsPage: View {
                         }
                         .toggleStyle(.switch)
                         .controlSize(.small)
+                        .help(eff.kind.blurb)
                         Spacer()
                         Menu {
                             Button("Move Up") { store.moveEffect(from: idx, by: -1) }.disabled(idx == 0)
@@ -54,8 +51,6 @@ struct EffectsPage: View {
                         .fixedSize()
                         .accessibilityLabel("Options for \(eff.title)")
                     }
-                } footer: {
-                    Text(eff.kind.blurb).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -146,7 +141,7 @@ struct HeadphonesPage: View {
                     if let s = store.suggestion {
                         SuggestionBanner(store: store, suggestion: s)
                     }
-                    Text("Off for this output. To use one, search for your headphone model below or import an EqualizerAPO / AutoEq ParametricEQ.txt file.")
+                    Text("Off for this output. Search for your model below, or import a ParametricEQ.txt file.")
                         .foregroundStyle(.secondary)
                     HStack {
                         Spacer()
@@ -154,13 +149,10 @@ struct HeadphonesPage: View {
                     }
                 }
             } header: {
-                Text("Headphone Correction · \(store.currentOutputName)")
-            } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Every headphone model has its own tuning: some are bassy, some are sharp. A correction uses a lab measurement of your model to even that out, so your headphones sound closer to a neutral reference and sound presets behave the same on any pair.")
-                    Text("It's optional. Results depend on fit (especially for in-ears) and unit-to-unit variation, and you may simply prefer your headphones as they are. Hold “Hold to hear original” on the Sound page to compare. Corrections are saved per output and are never changed by loading a preset.")
+                HStack {
+                    Text("Headphone Correction · \(store.currentOutputName)")
+                    InfoButton(text: "Every headphone model has its own tuning: some are bassy, some are sharp. A correction uses a lab measurement of your model to even that out, so your headphones sound closer to a neutral reference and sound presets behave the same on any pair.\n\nIt's optional. Results depend on fit (especially for in-ears) and unit-to-unit variation. Hold “Hold to hear original” on the Sound page to compare. Corrections are saved per output and are never changed by loading a preset.")
                 }
-                .font(.caption).foregroundStyle(.secondary)
             }
 
             if !store.savedCorrections.isEmpty {
@@ -180,10 +172,10 @@ struct HeadphonesPage: View {
                         }
                     }
                 } header: {
-                    Text("Your Headphones")
-                } footer: {
-                    Text("macOS can't tell which wired headphones are plugged in, so when you swap pairs on the same jack or adapter, pick them here or from the menu bar.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Text("Your Headphones")
+                        InfoButton(text: "macOS can't tell which wired headphones are plugged in, so when you swap pairs on the same jack or adapter, pick them here or from the menu bar.")
+                    }
                 }
             }
 
@@ -224,10 +216,10 @@ struct HeadphonesPage: View {
                     OutputRow(store: store, output: out)
                 }
             } header: {
-                Text("Outputs")
-            } footer: {
-                Text("Click an output to play through it. The menu next to each one picks a sound preset to load whenever that output becomes active.")
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text("Outputs")
+                    InfoButton(text: "Click an output to play through it. The menu next to each one picks a sound preset to load whenever that output becomes active.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -309,9 +301,11 @@ struct AppsPage: View {
                 ForEach(store.apps) { app in
                     AppVolumeRow(store: store, app: app, compact: false)
                 }
-            } footer: {
-                Text("Volume is relative to the system volume. Up to 8 apps can be adjusted; above 100% is boosted and protected by the limiter.")
-                    .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                HStack {
+                    Text("Playing Now")
+                    InfoButton(text: "Volume is relative to the system volume. Up to 8 apps can be adjusted; above 100% is boosted and protected by the limiter.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -385,10 +379,10 @@ struct SettingsPage: View {
                     .fixedSize()
                 }
             } header: {
-                Text("Accent")
-            } footer: {
-                Text("Used for the parts that are live: the EQ curve, switches, the selected band and meter peaks. The terminal UI uses it too (:accent).")
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text("Accent")
+                    InfoButton(text: "Used only for what is live: the EQ curve, switches, the selected band and meter peaks. The terminal UI shares it (:accent).")
+                }
             }
             Section("General") {
                 SwitchRow(isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) })) {

@@ -49,7 +49,6 @@ enum EffectKind: String, CaseIterable, Identifiable {
         }
     }
 
-    static let quick: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed]
     static let builtins: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed, .widener, .room, .exciter, .tube, .magicBoost]
 
     func makeDefault() -> EffectSpec? {

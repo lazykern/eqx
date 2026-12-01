@@ -10,45 +10,36 @@ struct StudioView: View {
     private var page: Page { Page(rawValue: pageRaw) ?? .sound }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: Binding(get: { Optional(pageRaw) }, set: { if let v = $0 { pageRaw = v } })) {
-                ForEach(Page.allCases) { p in
-                    Label(p.title, systemImage: p.symbol).tag(p.rawValue)
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Palette.panel)
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
-            .safeAreaInset(edge: .top) { Color.clear.frame(height: 12) }
-            .safeAreaInset(edge: .bottom) {
-                SidebarFooter(store: store)
-            }
-        } detail: {
+        HStack(spacing: 0) {
+            Sidebar(store: store, pageRaw: $pageRaw)
+                .frame(width: 200)
+            Rectangle().fill(Palette.hairline).frame(width: 1)
             VStack(spacing: 0) {
-                HeaderBar(store: store, title: page.title, onSave: { saving = true }) {
+                HeaderBar(store: store, title: page.short, onSave: { saving = true }) {
                     if page == .effects { AddEffectMenu(store: store).menuStyle(.borderlessButton).fixedSize() }
                 }
-                Divider()
+                Rectangle().fill(Palette.hairline).frame(height: 1)
                 Group {
-                if !store.connected {
-                    OfflineView(store: store)
-                } else {
-                    switch page {
-                    case .sound: SoundPage(store: store)
-                    case .effects: EffectsPage(store: store)
-                    case .headphones: HeadphonesPage(store: store)
-                    case .apps: AppsPage(store: store)
-                    case .settings: SettingsPage(store: store)
+                    if !store.connected {
+                        OfflineView(store: store)
+                    } else {
+                        switch page {
+                        case .sound: SoundPage(store: store)
+                        case .effects: EffectsPage(store: store)
+                        case .headphones: HeadphonesPage(store: store)
+                        case .apps: AppsPage(store: store)
+                        case .settings: SettingsPage(store: store)
+                        }
                     }
-                }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(Palette.canvas)
-            .ignoresSafeArea(.container, edges: .top)
             .overlay(alignment: .top) { MessageBanner(store: store).padding(.horizontal, 20) }
             .animation(.easeOut(duration: 0.15), value: store.message.isEmpty)
         }
+        .ignoresSafeArea(.container, edges: .top)
+        .background(Palette.canvas)
         .toolbar(.hidden, for: .windowToolbar)
         .tint(Palette.accent)
         .sheet(isPresented: $saving) { SavePresetSheet(store: store, isPresented: $saving) }
@@ -56,6 +47,56 @@ struct StudioView: View {
         .onAppear { if !onboarded { showOnboarding = true } }
         .onReceive(NotificationCenter.default.publisher(for: .eqxShowOnboarding)) { _ in showOnboarding = true }
         .onReceive(NotificationCenter.default.publisher(for: .eqxSavePreset)) { _ in saving = true }
+    }
+}
+
+struct Sidebar: View {
+    @Bindable var store: EqxStore
+    @Binding var pageRaw: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("eqx")
+                .font(.pixel(22))
+                .foregroundStyle(Palette.ink)
+                .padding(.leading, 20)
+                .padding(.top, 46)
+                .padding(.bottom, 22)
+            ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
+                SidebarItem(page: p, selected: p.rawValue == pageRaw) { pageRaw = p.rawValue }
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+            }
+            Spacer()
+            SidebarFooter(store: store)
+        }
+        .background(Palette.panel)
+    }
+}
+
+struct SidebarItem: View {
+    var page: Page
+    var selected: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Rectangle().fill(selected ? Palette.accent : .clear).frame(width: 2, height: 18)
+                Image(systemName: page.symbol)
+                    .frame(width: 16)
+                    .foregroundStyle(selected ? Palette.accent : Palette.ink.opacity(0.45))
+                Text(page.short.uppercased())
+                    .font(.pixel(11))
+                    .foregroundStyle(selected ? Palette.ink : Palette.ink.opacity(0.55))
+                Spacer()
+            }
+            .padding(.vertical, 9)
+            .background(selected ? Palette.raised : .clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(page.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -67,7 +108,7 @@ struct HeaderBar<Extra: View>: View {
 
     var body: some View {
         HStack(spacing: 18) {
-            Text(title).font(.title3.weight(.semibold))
+            Text(title.uppercased()).font(.pixel(22)).foregroundStyle(Palette.ink)
             Spacer()
             extra()
             PresetMenu(store: store, onSave: onSave)
@@ -76,19 +117,9 @@ struct HeaderBar<Extra: View>: View {
             OutputMenu(store: store)
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-            HStack(spacing: 6) {
-                Text(store.settings.bypass ? "Off" : "On")
-                    .foregroundStyle(store.settings.bypass ? Palette.warning : .secondary)
-                    .monospacedDigit()
-                Toggle("eqx", isOn: Binding(get: { !store.settings.bypass }, set: { store.setEnabled($0) }))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .labelsHidden()
-            }
-            .help("Turn eqx on or off (⌃⌥⌘E)")
         }
-        .padding(.horizontal, 20)
-        .frame(height: 52)
+        .padding(.horizontal, 24)
+        .frame(height: 60)
     }
 }
 
@@ -96,27 +127,31 @@ struct SidebarFooter: View {
     @Bindable var store: EqxStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let c = store.settings.activeCorrection {
-                Label(c.name, systemImage: "headphones")
-                    .font(.caption)
-                    .lineLimit(1)
-                    .help("Headphone correction for this output")
+        let off = store.settings.bypass
+        VStack(alignment: .leading, spacing: 12) {
+            Rectangle().fill(Palette.hairline).frame(height: 1).padding(.horizontal, -16)
+            HStack {
+                PixelLabel(text: store.connected ? (off ? "eqx off" : "eqx on") : "offline", color: off || !store.connected ? Palette.warning : Palette.accent)
+                Spacer()
+                Toggle("eqx", isOn: Binding(get: { !off }, set: { store.setEnabled($0) }))
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .labelsHidden()
+                    .disabled(!store.connected)
             }
-            HStack(spacing: 8) {
-                Text(store.connected ? store.currentOutputName : "Not connected")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if store.connected { OutputMeter(store: store) }
-            }
-            if store.settings.bypass && store.connected {
-                Text("eqx is off").font(.caption.weight(.semibold)).foregroundStyle(Palette.warning)
+            .help("Turn eqx on or off (⌃⌥⌘E)")
+            if store.connected {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.currentOutputName).font(.callout).foregroundStyle(Palette.ink).lineLimit(1)
+                    Text(store.settings.activeCorrection?.name ?? "No correction")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                OutputMeter(store: store)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
+        .padding(16)
     }
 }
 
