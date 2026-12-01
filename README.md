@@ -1,6 +1,10 @@
-# eqx
+<p align="center">
+  <img src="docs/images/icon.png" width="128" alt="eqx icon">
+</p>
 
-A free, open-source system-wide equalizer and audio effects for macOS.
+<h1 align="center">eqx</h1>
+
+<p align="center">A free, open-source system-wide equalizer and audio effects for macOS.</p>
 
 > [!WARNING]
 > eqx is unstable. It is a personal project under active development: expect bugs, audio dropouts, and breaking changes to the config files and the socket protocol between versions. There are no prebuilt releases yet; you build it from source.
