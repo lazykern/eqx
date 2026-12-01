@@ -505,7 +505,7 @@ impl Chain {
                 slot.on = ramp(slot.on, target, step);
                 let (wa, wb) = if drives_fdn {
                     room_used = true;
-                    self.fdn.process(a, b)
+                    self.fdn.process(a, b, smoothstep(slot.on))
                 } else {
                     slot.st.render(a, b)
                 };

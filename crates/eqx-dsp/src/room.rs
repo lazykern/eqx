@@ -100,14 +100,14 @@ impl Fdn {
     }
 
     #[inline]
-    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+    pub fn process(&mut self, l: f32, r: f32, send: f32) -> (f32, f32) {
         if self.clear_pos == CLEAN {
             self.clear_pos = 0;
         }
         let d = self.target_mix - self.mix;
         self.mix = if d.abs() < 1e-7 { self.target_mix } else { self.mix + d * self.mix_alpha };
-        self.pre_l[self.pre_pos] = l;
-        self.pre_r[self.pre_pos] = r;
+        self.pre_l[self.pre_pos] = l * send;
+        self.pre_r[self.pre_pos] = r * send;
         let rd = (self.pre_pos + CAP - self.pre_len) & MASK;
         let (dl, dr) = (self.pre_l[rd], self.pre_r[rd]);
         self.pre_pos = (self.pre_pos + 1) & MASK;

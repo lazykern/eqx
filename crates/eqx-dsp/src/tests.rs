@@ -714,7 +714,7 @@ fn switch_steps(a: &EqSettings, b: &EqSettings, amp_l: f64, amp_r: f64) -> (f32,
     let fr = |s: f64| (s * SR) as usize;
     let mut chain = Chain::new(SR);
     chain.apply(a);
-    let (x, y) = out.split_at_mut(fr(0.6) * 2);
+    let (x, y) = out.split_at_mut((fr(0.6) + 60) * 2);
     chain.process_interleaved(x);
     chain.apply(b);
     chain.process_interleaved(y);
@@ -722,11 +722,19 @@ fn switch_steps(a: &EqSettings, b: &EqSettings, amp_l: f64, amp_r: f64) -> (f32,
     (steady, max_step(&out, fr(0.6)..fr(1.0)))
 }
 
+fn click_failures(label: &str, a: &EqSettings, b: &EqSettings, amp_l: f64, amp_r: f64) -> Vec<String> {
+    [(a, b, "on"), (b, a, "off")]
+        .into_iter()
+        .filter_map(|(from, to, dir)| {
+            let (steady, switch) = switch_steps(from, to, amp_l, amp_r);
+            (switch >= steady * 1.5 + 1e-4).then(|| format!("{label} {dir}: step {switch} vs steady {steady}"))
+        })
+        .collect()
+}
+
 fn assert_smooth(label: &str, a: &EqSettings, b: &EqSettings, amp_l: f64, amp_r: f64) {
-    for (from, to, dir) in [(a, b, "on"), (b, a, "off")] {
-        let (steady, switch) = switch_steps(from, to, amp_l, amp_r);
-        assert!(switch < steady * 1.5 + 1e-4, "{label} {dir}: step {switch} vs steady {steady}");
-    }
+    let f = click_failures(label, a, b, amp_l, amp_r);
+    assert!(f.is_empty(), "{f:#?}");
 }
 
 fn boost_200() -> BandParams {
@@ -770,13 +778,14 @@ fn effect_toggles_and_level_changes_are_click_free() {
         EffectSpec::MagicBoost(MagicBoostParams { amount: 1.0, clarity: 1.0, ..Default::default() }),
         EffectSpec::Room(RoomParams { mix: 0.6, ..Default::default() }),
     ];
+    let mut failures = Vec::new();
     for e in effects {
         let on = EqSettings { effects: vec![e.clone()], ..Default::default() };
         let mut d = e.clone();
         d.set_enabled(false);
         let off = EqSettings { effects: vec![d], ..Default::default() };
-        assert_smooth(&format!("{} toggle", e.name()), &on, &off, 0.2, 0.05);
-        assert_smooth(&format!("{} add/remove", e.name()), &on, &EqSettings::default(), 0.2, 0.05);
+        failures.extend(click_failures(&format!("{} toggle", e.name()), &on, &off, 0.2, 0.05));
+        failures.extend(click_failures(&format!("{} add/remove", e.name()), &on, &EqSettings::default(), 0.2, 0.05));
     }
     let level = |makeup: f64, width: f64, mix: f64, room: f64| EqSettings {
         effects: vec![
@@ -787,7 +796,8 @@ fn effect_toggles_and_level_changes_are_click_free() {
         ],
         ..Default::default()
     };
-    assert_smooth("levels", &level(0.0, 1.0, 0.0, 0.0), &level(12.0, 0.0, 1.0, 0.8), 0.2, 0.05);
+    failures.extend(click_failures("levels", &level(0.0, 1.0, 0.0, 0.0), &level(12.0, 0.0, 1.0, 0.8), 0.2, 0.05));
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
