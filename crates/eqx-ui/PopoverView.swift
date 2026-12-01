@@ -4,162 +4,301 @@ struct PopoverView: View {
     @Bindable var store: EqxStore
     var onOpenEditor: () -> Void
 
-    private let favorites = ["Flat", "Bass boost", "Vocal", "Warm", "Treble boost", "Podcast - speech"]
+    private let favorites = ["Flat", "Bass boost", "Vocal", "Warm", "Podcast - speech"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Divider()
             if store.connected {
-                VStack(alignment: .leading, spacing: 16) {
-                    output
-                    sound
-                    effects
-                    if !store.apps.isEmpty { apps }
+                MenuSeparator()
+                outputs
+                MenuSeparator()
+                sound
+                MenuSeparator()
+                effects
+                if !store.apps.isEmpty {
+                    MenuSeparator()
+                    apps
                 }
-                .padding(14)
-                .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("eqx isn't running.").foregroundStyle(.secondary).padding(14)
+                Text("eqx isn't running.")
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
             }
-            Divider()
+            MenuSeparator()
             footer
         }
-        .frame(width: 340)
+        .padding(.vertical, 6)
+        .frame(width: 300)
         .onAppear { store.refreshLogin() }
     }
 
     private var header: some View {
-        HStack {
-            Text("eqx").font(.headline)
-            if store.settings.bypass {
-                Text("Off").font(.caption).foregroundStyle(.secondary)
-            }
+        HStack(spacing: 8) {
+            Text("eqx").font(.system(size: 13, weight: .bold))
             Spacer()
-            OutputMeter(store: store)
+            if store.connected && !store.settings.bypass { OutputMeter(store: store) }
             Toggle("Enabled", isOn: Binding(get: { !store.settings.bypass }, set: { store.setEnabled($0) }))
                 .toggleStyle(.switch)
+                .controlSize(.small)
                 .labelsHidden()
+                .disabled(!store.connected)
                 .help("Turn eqx on or off (⌃⌥⌘E)")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .frame(height: 30)
     }
 
-    private func title(_ s: String) -> some View {
-        Text(s).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-    }
-
-    private var output: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            title("Output")
-            Menu {
-                ForEach(store.outputs) { o in
-                    Button {
-                        store.setOutput(o.uid)
-                    } label: {
-                        if o.is_default { Label(o.name, systemImage: "checkmark") } else { Text(o.name) }
-                    }
+    private var outputs: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MenuHeading("Output")
+            ForEach(store.outputs) { o in
+                MenuRow(action: { store.setOutput(o.uid) }) {
+                    DeviceIcon(symbol: Self.symbol(for: o.name), selected: o.is_default)
+                    Text(o.name).lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-            } label: {
-                Text(store.currentOutputName).lineLimit(1)
             }
             if let c = store.settings.correction {
-                SwitchRow(isOn: Binding(get: { c.enabled }, set: { store.setCorrectionEnabled($0) }), small: true) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Headphone tuning")
-                        Text(c.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
+                MenuToggleRow(title: "Headphone tuning", detail: c.name, isOn: Binding(get: { c.enabled }, set: { store.setCorrectionEnabled($0) }))
             } else if let s = store.suggestion {
-                HStack {
+                MenuRow(action: { store.applyAutoEq(s.hit) }) {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("Tune for your headphones?").font(.callout)
+                        Text("Tune for your headphones")
                         Text(s.hit.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    Spacer()
-                    Button("Try") { store.applyAutoEq(s.hit) }
-                        .controlSize(.small)
-                        .help("Evens out the built-in tuning of \(s.hit.name) using a lab measurement. Optional; turn it off any time.")
-                        .disabled(store.autoEqApplying != nil)
+                    Spacer(minLength: 0)
                 }
+                .help("Evens out the built-in tuning of \(s.hit.name) using a lab measurement. Optional; turn it off any time.")
+                .disabled(store.autoEqApplying != nil)
             }
         }
     }
 
     private var sound: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                title("Sound")
-                Spacer()
-                Menu {
-                    ForEach(store.presets, id: \.self) { p in Button(p) { store.loadPreset(p) } }
-                } label: {
-                    Text(store.activePreset).lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            MenuHeading("Sound")
+            ForEach(favorites.filter { store.presets.contains($0) }, id: \.self) { p in
+                MenuRow(action: { store.loadPreset(p) }) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .opacity(store.activePreset == p ? 1 : 0)
+                        .frame(width: 14)
+                    Text(p == "Podcast - speech" ? "Speech" : p)
+                    Spacer(minLength: 0)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .accessibilityAddTraits(store.activePreset == p ? .isSelected : [])
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-                ForEach(favorites.filter { store.presets.contains($0) }, id: \.self) { p in
-                    let active = store.activePreset == p
-                    Button {
-                        store.loadPreset(p)
-                    } label: {
-                        Text(p == "Podcast - speech" ? "Speech" : p)
-                            .font(.callout)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(active ? Color.accentColor : .clear))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(active ? .isSelected : [])
+            Menu {
+                ForEach(store.presets.filter { !favorites.contains($0) }, id: \.self) { p in
+                    Toggle(p, isOn: Binding(get: { store.activePreset == p }, set: { _ in store.loadPreset(p) }))
+                }
+            } label: {
+                MenuRowLabel {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .opacity(favorites.contains(store.activePreset) ? 0 : 1)
+                        .frame(width: 14)
+                    Text(favorites.contains(store.activePreset) ? "More" : store.activePreset).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                 }
             }
+            .menuStyle(.button)
+            .buttonStyle(MenuRowStyle())
+            .menuIndicator(.hidden)
         }
     }
 
     private var effects: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            title("Effects")
+        VStack(alignment: .leading, spacing: 0) {
+            MenuHeading("Effects")
             ForEach(EffectKind.quick) { k in
-                SwitchRow(isOn: Binding(get: { store.isEffectOn(k) }, set: { store.setEffect(k, on: $0) }), small: true) {
-                    Text(k.title)
-                }
-                .help(k.blurb)
+                MenuToggleRow(title: k.title, detail: nil, isOn: Binding(get: { store.isEffectOn(k) }, set: { store.setEffect(k, on: $0) }))
+                    .help(k.blurb)
             }
         }
     }
 
     private var apps: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            title("Apps")
-            ForEach(store.apps.prefix(6)) { app in
-                AppVolumeRow(store: store, app: app, compact: true)
+        VStack(alignment: .leading, spacing: 0) {
+            MenuHeading("Apps")
+            ForEach(store.apps.prefix(5)) { app in
+                PanelAppRow(store: store, app: app)
             }
         }
     }
 
     private var footer: some View {
-        HStack {
-            Button("Open eqx…", action: onOpenEditor)
-            Spacer()
+        VStack(alignment: .leading, spacing: 0) {
+            MenuRow(action: onOpenEditor) {
+                Text("Open eqx…")
+                Spacer(minLength: 0)
+            }
             Menu {
                 Toggle("Start at Login", isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) }))
                 Button("Open Editor in Terminal") { store.openTerminalEditor() }
-                Divider()
-                Button("Quit eqx") { store.quitAll() }
             } label: {
-                Image(systemName: "power")
+                MenuRowLabel {
+                    Text("Options")
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Quit")
+            .menuStyle(.button)
+            .buttonStyle(MenuRowStyle())
+            .menuIndicator(.hidden)
+            MenuRow(action: { store.quitAll() }) {
+                Text("Quit eqx")
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    static func symbol(for name: String) -> String {
+        let n = name.lowercased()
+        if n.contains("airpods") { return "airpods" }
+        if n.contains("headphone") || n.contains("headset") || n.contains("buds") { return "headphones" }
+        if n.contains("macbook") || n.contains("built-in") { return "laptopcomputer" }
+        if n.contains("display") || n.contains("hdmi") || n.contains("tv") { return "tv" }
+        return "hifispeaker"
+    }
+}
+
+struct MenuSeparator: View {
+    var body: some View {
+        Divider().padding(.horizontal, 14).padding(.vertical, 5)
+    }
+}
+
+struct MenuHeading: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .frame(height: 24, alignment: .center)
+    }
+}
+
+struct MenuRowLabel<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 8) { content() }
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+    }
+}
+
+struct MenuRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        MenuRowBody(pressed: configuration.isPressed) { configuration.label }
+    }
+}
+
+private struct MenuRowBody<Content: View>: View {
+    var pressed: Bool
+    @ViewBuilder var content: () -> Content
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        content()
+            .padding(.horizontal, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(enabled && (hovering || pressed) ? (pressed ? 0.16 : 0.1) : 0))
+            )
+            .padding(.horizontal, 5)
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.5)
+            .onHover { hovering = $0 }
+    }
+}
+
+struct MenuRow<Content: View>: View {
+    var action: () -> Void
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        Button(action: action) { MenuRowLabel(content: content) }
+            .buttonStyle(MenuRowStyle())
+    }
+}
+
+struct MenuToggleRow: View {
+    var title: String
+    var detail: String?
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            Toggle(title, isOn: $isOn)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .frame(minHeight: 26)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct DeviceIcon: View {
+    var symbol: String
+    var selected: Bool
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .frame(width: 24, height: 24)
+            .background(Circle().fill(selected ? Color.accentColor : Color.primary.opacity(0.1)))
+            .padding(.vertical, 2)
+    }
+}
+
+struct PanelAppRow: View {
+    @Bindable var store: EqxStore
+    var app: AppInfo
+
+    var body: some View {
+        let muted = app.controlled && app.gain == 0
+        HStack(spacing: 8) {
+            Image(nsImage: store.icon(for: app))
+                .resizable()
+                .frame(width: 18, height: 18)
+                .opacity(muted ? 0.4 : 1)
+                .onTapGesture { store.toggleAppMute(app) }
+                .help(muted ? "Click to unmute" : "Click to mute")
+            Text(app.display_name).lineLimit(1).frame(width: 78, alignment: .leading)
+            Slider(value: Binding(get: { app.gain }, set: { v in
+                store.setAppVolume(key: app.key, gain: abs(v - 1) < 0.04 ? 1 : (v * 100).rounded() / 100)
+            }), in: 0...2)
+            .controlSize(.mini)
+            .accessibilityLabel("\(app.display_name) volume")
+            Text("\(Int((app.gain * 100).rounded()))%")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(app.gain > 1 ? Palette.warning : .secondary)
+                .frame(width: 36, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 26)
+        .contextMenu {
+            Button(muted ? "Unmute" : "Mute") { store.toggleAppMute(app) }
+            Button("Reset to 100%") { store.clearApp(key: app.key) }.disabled(!app.controlled)
+        }
     }
 }

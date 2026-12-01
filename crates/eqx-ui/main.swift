@@ -190,23 +190,37 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.openWindow()
         })))
         host.onResize = { [weak self] in self?.positionPanel() }
-        let effect = NSVisualEffectView()
-        effect.material = .menu
-        effect.state = .active
-        effect.blendingMode = .behindWindow
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = 14
-        effect.layer?.borderWidth = 0.5
-        effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
-        effect.layer?.cornerCurve = .continuous
-        effect.layer?.masksToBounds = true
         host.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(host)
+        let container: NSView
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 12
+            let wrap = NSView()
+            wrap.addSubview(host)
+            glass.contentView = wrap
+            glass.wantsLayer = true
+            glass.layer?.cornerRadius = 12
+            glass.layer?.cornerCurve = .continuous
+            glass.layer?.masksToBounds = true
+            container = glass
+        } else {
+            let effect = NSVisualEffectView()
+            effect.material = .menu
+            effect.state = .active
+            effect.blendingMode = .behindWindow
+            effect.wantsLayer = true
+            effect.layer?.cornerRadius = 10
+            effect.layer?.cornerCurve = .continuous
+            effect.layer?.masksToBounds = true
+            effect.addSubview(host)
+            container = effect
+        }
+        let parent = host.superview!
         NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            host.topAnchor.constraint(equalTo: effect.topAnchor),
-            host.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+            host.topAnchor.constraint(equalTo: parent.topAnchor),
+            host.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
         ])
         let p = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 400), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         p.isFloatingPanel = true
@@ -216,7 +230,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.hasShadow = true
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        p.contentView = effect
+        p.contentView = container
         NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: p, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let panel = self.panel, panel.isVisible else { return }
@@ -234,8 +248,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let screen = bw.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
         var x = anchor.midX - size.width / 2
         x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
-        let y = anchor.minY - 10 - size.height
+        let y = anchor.minY - 6 - size.height
         panel.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: true)
+        panel.invalidateShadow()
     }
 
     private func showPanel() {
@@ -244,7 +259,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.refreshAll()
         positionPanel()
         panel.makeKeyAndOrderFront(nil)
-        statusItem?.button?.highlight(true)
+        DispatchQueue.main.async { [weak self] in self?.statusItem?.button?.highlight(true) }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor [weak self] in self?.hidePanel() }
         }
