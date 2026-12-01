@@ -41,7 +41,7 @@ enum DaemonLauncher {
             config.arguments = args
             NSWorkspace.shared.openApplication(at: bundle, configuration: config) { _, error in
                 DispatchQueue.main.async {
-                    if let error { store.message = "Could not start eqx: \(error.localizedDescription)" } else { store.refreshNow() }
+                    if let error { store.message = "Could not start eqx: \(error.localizedDescription)" } else { store.refreshAll() }
                 }
             }
             return
@@ -56,7 +56,7 @@ enum DaemonLauncher {
         p.arguments = args
         do {
             try p.run()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { store.refreshNow() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { store.refreshAll() }
         } catch {
             store.message = "Could not start eqx: \(error.localizedDescription)"
         }
@@ -64,6 +64,12 @@ enum DaemonLauncher {
 }
 
 extension EqxStore {
+    /// Only `status` (active preset) is fetched on the main thread, with a short timeout; the rest loads in the background.
+    func refreshForMenu() {
+        if let st = SocketClient.call(["cmd": "status"], timeoutMs: 50)?.status { status = st }
+        refreshAll()
+    }
+
     var otherEffectsOnCount: Int {
         settings.effects.filter { $0.isEnabled && !EffectKind.quick.contains($0.kind) }.count
     }

@@ -19,7 +19,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        store.refreshNow()
+        store.refreshForMenu()
         store.start()
         store.refreshLogin()
         rebuild()
