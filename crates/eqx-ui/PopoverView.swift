@@ -26,6 +26,7 @@ struct PopoverView: View {
             footer
         }
         .frame(width: 340)
+        .onAppear { store.refreshLogin() }
     }
 
     private var header: some View {
@@ -147,6 +148,9 @@ struct PopoverView: View {
             Button("Open eqx…", action: onOpenEditor)
             Spacer()
             Menu {
+                Toggle("Start at Login", isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) }))
+                Button("Open Editor in Terminal") { store.openTerminalEditor() }
+                Divider()
                 Button("Quit eqx") { store.quitAll() }
             } label: {
                 Image(systemName: "power")

@@ -50,6 +50,7 @@ pub enum Request {
     ImportCorrection { name: String, text: String },
     ListCorrections,
     Quit,
+    LoginItem { #[serde(default)] on: Option<bool> },
     Subscribe,
 }
 
@@ -76,6 +77,8 @@ pub struct Response {
     pub autoeq_hits: Option<Vec<AutoEqHit>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrections: Option<BTreeMap<String, Correction>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]

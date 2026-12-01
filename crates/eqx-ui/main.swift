@@ -59,6 +59,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        store.endTransientModes(sync: true)
         store.stop()
     }
 
@@ -67,6 +68,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     func windowWillClose(_ notification: Notification) {
+        store.endTransientModes(sync: false)
         if isAgent {
             NSApp.setActivationPolicy(.accessory)
             if popover?.isShown != true { store.stop() }

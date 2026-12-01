@@ -287,6 +287,20 @@ final class EqxStore {
         pushImmediate()
     }
 
+    /// Ends compare and hold-to-bypass so the daemon keeps the real settings, not the level-matched ones.
+    func endTransientModes(sync: Bool) {
+        guard comparing || holdBypass else { return }
+        comparing = false
+        compareOther = nil
+        compareIsB = false
+        holdBypass = false
+        if sync {
+            _ = SocketClient.callSet(settings: settings)
+        } else {
+            pushImmediate()
+        }
+    }
+
     func setLevelMatch(_ on: Bool) {
         levelMatch = on
         pushImmediate()
@@ -584,6 +598,40 @@ final class EqxStore {
             let to = idx + delta
             guard idx < s.effects.count, to >= 0, to < s.effects.count else { return }
             s.effects.swapAt(idx, to)
+        }
+    }
+
+    var startAtLogin = false
+
+    func refreshLogin() {
+        DispatchQueue.global(qos: .utility).async {
+            let r = SocketClient.call(["cmd": "login_item"])
+            Task { @MainActor [weak self] in if let v = r?.login { self?.startAtLogin = v } }
+        }
+    }
+
+    func setStartAtLogin(_ on: Bool) {
+        startAtLogin = on
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(["cmd": "login_item", "on": on], timeoutMs: 5000)
+            Task { @MainActor [weak self] in
+                if let r, !r.ok { self?.message = r.error ?? "Could not change Start at login" }
+                if let v = r?.login { self?.startAtLogin = v }
+            }
+        }
+    }
+
+    func openTerminalEditor() {
+        let exe = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("eqx").path ?? "eqx"
+        let dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/eqx")
+        let script = dir.appendingPathComponent("eqx-tui.command")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try "#!/bin/sh\nexec \"\(exe)\" tui\n".write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            NSWorkspace.shared.open(script)
+        } catch {
+            message = "Could not open the terminal editor: \(error.localizedDescription)"
         }
     }
 

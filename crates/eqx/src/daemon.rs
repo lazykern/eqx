@@ -579,16 +579,8 @@ fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> E
 fn handle(req: Request, state: &mut DaemonState) -> Response {
     match req {
         Request::Get => Response { ok: true, settings: Some(state.settings.clone()), ..Default::default() },
-        Request::Set { settings: s } => {
-            if s.correction != state.settings.correction
-                && let Some(uid) = current_output_uid(state)
-            {
-                match &s.correction {
-                    Some(c) => state.corrections.insert(uid, c.clone()),
-                    None => state.corrections.remove(&uid),
-                };
-                presets::save_corrections(&state.corrections);
-            }
+        Request::Set { settings: mut s } => {
+            s.correction = state.settings.correction.clone();
             let same_sound = serde_json::to_value((&s.bands, &s.effects)).ok() == serde_json::to_value((&state.settings.bands, &state.settings.effects)).ok();
             let name = same_sound.then(|| state.active_preset.clone());
             apply_settings(state, s, name)
@@ -728,6 +720,14 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Err(e) => Response::err(e),
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), ..Default::default() },
+        Request::LoginItem { on } => {
+            if let Some(on) = on
+                && let Err(e) = crate::set_login_item(on)
+            {
+                return Response::err(e);
+            }
+            Response { ok: true, login: Some(crate::login_item_enabled()), ..Default::default() }
+        }
         Request::Quit => {
             println!("quit requested");
             std::thread::spawn(|| {
