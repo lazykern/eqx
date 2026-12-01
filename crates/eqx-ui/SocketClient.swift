@@ -71,14 +71,15 @@ final class SocketClient: @unchecked Sendable {
         return try? JSONDecoder().decode(Response.self, from: buf[..<nl])
     }
 
-    static func callSet(settings: EqSettings) -> Response? {
+    static func callSet(settings: EqSettings, transient: Bool = false) -> Response? {
         struct SetEnvelope: Encodable {
             let cmd = "set"
             let settings: EqSettings
+            let transient: Bool?
         }
         guard let fd = connectFd(timeoutMs: 1500) else { return nil }
         defer { close(fd) }
-        guard var json = try? JSONEncoder().encode(SetEnvelope(settings: settings)) else { return nil }
+        guard var json = try? JSONEncoder().encode(SetEnvelope(settings: settings, transient: transient ? true : nil)) else { return nil }
         json.append(0x0A)
         guard writeAll(fd: fd, data: json) else { return nil }
 

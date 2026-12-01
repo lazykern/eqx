@@ -225,8 +225,9 @@ final class EqxStore {
         pushWorkItem?.cancel()
         lastLocalEdit = Date()
         let snapshot = outgoing(settings)
+        let transient = snapshot != settings
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.callSet(settings: snapshot)
+            let r = SocketClient.callSet(settings: snapshot, transient: transient)
             Task { @MainActor [weak self] in
                 if let r, !r.ok { self?.message = r.error ?? "Could not apply settings" }
             }
@@ -236,8 +237,9 @@ final class EqxStore {
     private func pushDebounced() {
         pushWorkItem?.cancel()
         let snapshot = outgoing(settings)
+        let transient = snapshot != settings
         let item = DispatchWorkItem { [weak self] in
-            let r = SocketClient.callSet(settings: snapshot)
+            let r = SocketClient.callSet(settings: snapshot, transient: transient)
             Task { @MainActor [weak self] in
                 if let r, !r.ok { self?.message = r.error ?? "Could not apply settings" }
             }
@@ -362,7 +364,7 @@ final class EqxStore {
         DispatchQueue.global(qos: .userInitiated).async {
             if needsRestore { _ = SocketClient.callSet(settings: plain) }
             let r = SocketClient.call(["cmd": "save_preset", "name": name])
-            if needsRestore { _ = SocketClient.callSet(settings: heard) }
+            if needsRestore { _ = SocketClient.callSet(settings: heard, transient: true) }
             let list = SocketClient.call(["cmd": "list_presets"])
             Task { @MainActor [weak self] in
                 guard let self else { return }

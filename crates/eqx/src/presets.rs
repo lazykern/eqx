@@ -1,5 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use eqx_dsp::{BandParams, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, RoomParams, WidenerParams, ROOM_PRESETS};
 
@@ -49,12 +55,10 @@ pub fn save(name: &str, s: &EqSettings) -> Result<(), String> {
     if !valid_name(name) {
         return Err("invalid preset name (letters, digits, space, - _ only)".into());
     }
-    fs::create_dir_all(presets_dir()).map_err(|e| e.to_string())?;
     let mut clean = s.clone();
     clean.solo_band = None;
     clean.correction = None;
-    let text = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
-    fs::write(presets_dir().join(format!("{name}.json")), text).map_err(|e| e.to_string())
+    save_json(&presets_dir().join(format!("{name}.json")), &clean)
 }
 
 pub fn delete(name: &str) -> Result<(), String> {
@@ -71,48 +75,117 @@ pub fn delete(name: &str) -> Result<(), String> {
     }
 }
 
-pub fn load_device_profiles() -> std::collections::BTreeMap<String, String> {
-    fs::read_to_string(config_dir().join("device_profiles.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+pub fn load_device_profiles() -> BTreeMap<String, String> {
+    load_json(&config_dir().join("device_profiles.json")).unwrap_or_default()
 }
 
-pub fn save_device_profiles(m: &std::collections::BTreeMap<String, String>) {
-    let _ = fs::create_dir_all(config_dir());
-    if let Ok(t) = serde_json::to_string_pretty(m) {
-        let _ = fs::write(config_dir().join("device_profiles.json"), t);
-    }
+pub fn save_device_profiles(m: &BTreeMap<String, String>) {
+    persist(&config_dir().join("device_profiles.json"), m);
 }
 
-pub fn load_corrections() -> std::collections::BTreeMap<String, eqx_dsp::Correction> {
-    fs::read_to_string(config_dir().join("corrections.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+pub fn load_corrections() -> BTreeMap<String, eqx_dsp::Correction> {
+    load_json(&config_dir().join("corrections.json")).unwrap_or_default()
 }
 
-pub fn load_library() -> std::collections::BTreeMap<String, eqx_dsp::Correction> {
-    fs::read_to_string(config_dir().join("correction_library.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+pub fn load_library() -> BTreeMap<String, eqx_dsp::Correction> {
+    load_json(&config_dir().join("correction_library.json")).unwrap_or_default()
 }
 
-pub fn save_library(m: &std::collections::BTreeMap<String, eqx_dsp::Correction>) {
-    let _ = fs::create_dir_all(config_dir());
-    if let Ok(t) = serde_json::to_string_pretty(m) {
-        let _ = fs::write(config_dir().join("correction_library.json"), t);
-    }
+pub fn save_library(m: &BTreeMap<String, eqx_dsp::Correction>) {
+    persist(&config_dir().join("correction_library.json"), m);
 }
 
-pub fn save_corrections(m: &std::collections::BTreeMap<String, eqx_dsp::Correction>) {
-    let _ = fs::create_dir_all(config_dir());
-    if let Ok(t) = serde_json::to_string_pretty(m) {
-        let _ = fs::write(config_dir().join("corrections.json"), t);
-    }
+pub fn save_corrections(m: &BTreeMap<String, eqx_dsp::Correction>) {
+    persist(&config_dir().join("corrections.json"), m);
 }
 
 pub fn load_current() -> EqSettings {
-    fs::read_to_string(config_dir().join("current.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(graphic_10_flat)
+    load_json(&config_dir().join("current.json")).unwrap_or_else(graphic_10_flat)
 }
 
 pub fn save_current(s: &EqSettings) {
-    let _ = fs::create_dir_all(config_dir());
-    if let Ok(t) = serde_json::to_string_pretty(s) {
-        let _ = fs::write(config_dir().join("current.json"), t);
+    persist(&config_dir().join("current.json"), s);
+}
+
+pub fn save_current_preset(name: &str) {
+    if let Err(e) = write_atomic(&config_dir().join("current_preset"), name.as_bytes()) {
+        eprintln!("cannot save current_preset: {e}");
     }
+}
+
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let resolved = fs::canonicalize(path).ok();
+    let path = resolved.as_deref().unwrap_or(path);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let file_name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?.to_string_lossy();
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{file_name}.tmp.{}", std::process::id()));
+    let result = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    match result {
+        Ok(()) => {
+            if let Ok(d) = fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn persist<T: Serialize + ?Sized>(path: &Path, value: &T) {
+    if let Err(e) = save_json(path, value) {
+        eprintln!("cannot save {}: {e}", path.display());
+    }
+}
+
+fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = match fs::read(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", path.display());
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            match quarantine(path) {
+                Ok(bad) => eprintln!("cannot parse {}: {e}; moved to {} and using defaults", path.display(), bad.display()),
+                Err(qe) => eprintln!("cannot parse {}: {e}; could not move it aside: {qe}", path.display()),
+            }
+            None
+        }
+    }
+}
+
+fn quarantine(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?.to_string_lossy().into_owned();
+    let mut bad = path.with_file_name(format!("{name}.bad"));
+    if bad.exists() {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        bad = path.with_file_name(format!("{name}.bad.{ts}"));
+        let mut n = 1;
+        while bad.exists() {
+            bad = path.with_file_name(format!("{name}.bad.{ts}.{n}"));
+            n += 1;
+        }
+    }
+    fs::rename(path, &bad)?;
+    Ok(bad)
 }
 
 fn band(kind: FilterType, freq: f64, gain: f64, q: f64) -> BandParams {
@@ -198,15 +271,12 @@ pub fn builtin() -> Vec<(&'static str, EqSettings)> {
     ]
 }
 
-pub fn load_apps() -> std::collections::BTreeMap<String, f64> {
-    fs::read_to_string(config_dir().join("apps.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+pub fn load_apps() -> BTreeMap<String, f64> {
+    load_json(&config_dir().join("apps.json")).unwrap_or_default()
 }
 
-pub fn save_apps(m: &std::collections::BTreeMap<String, f64>) {
-    let _ = fs::create_dir_all(config_dir());
-    if let Ok(t) = serde_json::to_string_pretty(m) {
-        let _ = fs::write(config_dir().join("apps.json"), t);
-    }
+pub fn save_apps(m: &BTreeMap<String, f64>) {
+    persist(&config_dir().join("apps.json"), m);
 }
 
 pub fn graphic_10_flat() -> EqSettings {
@@ -289,5 +359,60 @@ mod tests {
         assert!(!valid_name("a/b"));
         assert!(valid_name("Bass boost_2"));
         assert!(load("../../etc/passwd").is_err());
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("eqx-test-{tag}-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn write_atomic_replaces_contents_and_leaves_no_temp_files() {
+        let d = temp_dir("atomic");
+        let p = d.join("sub").join("x.json");
+        write_atomic(&p, b"first").unwrap();
+        write_atomic(&p, b"second").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "second");
+        let names: Vec<_> = fs::read_dir(p.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("x.json")]);
+        assert!(write_atomic(&d.join("new-dir").join("y"), b"z").is_ok());
+        fs::write(d.join("blocker"), "").unwrap();
+        assert!(write_atomic(&d.join("blocker").join("y"), b"z").is_err());
+        let link = d.join("link.json");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        write_atomic(&link, b"via link").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "via link");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn corrupt_file_is_quarantined_before_falling_back() {
+        let d = temp_dir("quarantine");
+        let p = d.join("corrections.json");
+        assert!(load_json::<BTreeMap<String, f64>>(&p).is_none());
+        assert!(!d.join("corrections.json.bad").exists());
+
+        fs::write(&p, "{\"a\": 1.0, \"b\"").unwrap();
+        assert!(load_json::<BTreeMap<String, f64>>(&p).is_none());
+        assert!(!p.exists());
+        assert_eq!(fs::read_to_string(d.join("corrections.json.bad")).unwrap(), "{\"a\": 1.0, \"b\"");
+
+        fs::write(&p, "garbage").unwrap();
+        assert!(load_json::<BTreeMap<String, f64>>(&p).is_none());
+        assert_eq!(fs::read_to_string(d.join("corrections.json.bad")).unwrap(), "{\"a\": 1.0, \"b\"");
+        let stamped: Vec<String> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("corrections.json.bad.")).collect();
+        assert_eq!(stamped.len(), 1);
+        assert_eq!(fs::read_to_string(d.join(&stamped[0])).unwrap(), "garbage");
+
+        fs::write(&p, b"{\"a\": \xff").unwrap();
+        assert!(load_json::<BTreeMap<String, f64>>(&p).is_none());
+        assert!(!p.exists());
+
+        let m: BTreeMap<String, f64> = [("x".to_string(), 2.0)].into();
+        save_json(&p, &m).unwrap();
+        assert_eq!(load_json::<BTreeMap<String, f64>>(&p), Some(m));
+        fs::remove_dir_all(&d).unwrap();
     }
 }

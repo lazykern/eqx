@@ -90,7 +90,7 @@ pub fn perform(a: &Action) -> Result<String, String> {
             let mut c = Client::connect()?;
             let mut s = c.call(&Request::Get)?.settings.ok_or("no settings")?;
             s.bypass = !s.bypass;
-            let r = c.call(&Request::Set { settings: s.clone() })?;
+            let r = c.call(&Request::set(&s))?;
             if r.ok { Ok(format!("equalizer {}", if s.bypass { "off" } else { "on" })) } else { Err(r.error.unwrap_or_default()) }
         }
         Action::LoadPreset(name) => {
@@ -119,7 +119,10 @@ pub fn perform(a: &Action) -> Result<String, String> {
             std::process::Command::new("open").arg(&script).status().map_err(|e| e.to_string())?;
             Ok("opened".into())
         }
-        Action::Quit => std::process::exit(0),
+        Action::Quit => {
+            let _ = Client::connect().and_then(|mut c| c.call(&Request::Quit));
+            std::process::exit(0)
+        }
     }
 }
 

@@ -33,7 +33,7 @@ impl Api for Fake {
         }
         let mut r = Response::ok();
         match req {
-            Request::Set { settings } => r.settings = Some(settings.clone()),
+            Request::Set { settings, .. } => r.settings = serde_json::from_value(settings.clone()).ok(),
             Request::Get => r.settings = self.remote.clone(),
             Request::ListPresets => r.presets = Some(vec!["Flat".into(), "Bass boost".into()]),
             Request::LoadPreset { name, .. } => {

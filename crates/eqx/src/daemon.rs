@@ -37,26 +37,59 @@ fn serve(stream: UnixStream, jobs: Sender<Job>) {
                 break;
             }
             Ok(req) => {
+                let req = match run_network_part(req) {
+                    Ok(req) => req,
+                    Err(resp) => {
+                        if !write_resp(&mut writer, &resp) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 let (tx, rx) = mpsc::channel();
                 if jobs.send(Job::Rpc(req, tx)).is_err() {
                     break;
                 }
                 let resp = rx.recv_timeout(Duration::from_secs(8)).unwrap_or_else(|_| Response::err("daemon busy"));
-                let mut out = serde_json::to_string(&resp).unwrap_or_else(|_| "{\"ok\":false}".into());
-                out.push('\n');
-                if writer.write_all(out.as_bytes()).is_err() {
+                if !write_resp(&mut writer, &resp) {
                     break;
                 }
             }
             Err(e) => {
-                let mut out = serde_json::to_string(&Response::err(format!("bad request: {e}"))).unwrap_or_else(|_| "{\"ok\":false}".into());
-                out.push('\n');
-                if writer.write_all(out.as_bytes()).is_err() {
+                if !write_resp(&mut writer, &Response::err(format!("bad request: {e}"))) {
                     break;
                 }
             }
         }
     }
+}
+
+fn write_resp(writer: &mut UnixStream, resp: &Response) -> bool {
+    let mut out = serde_json::to_string(resp).unwrap_or_else(|_| "{\"ok\":false}".into());
+    out.push('\n');
+    writer.write_all(out.as_bytes()).is_ok()
+}
+
+fn run_network_part(req: Request) -> Result<Request, Box<Response>> {
+    match req {
+        Request::AutoEqSearch { query } => Err(Box::new(match autoeq::fetch_index_cached() {
+            Ok(entries) => {
+                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query)
+                    .into_iter()
+                    .take(50)
+                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
+                    .collect();
+                Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
+            }
+            Err(e) => Response::err(e),
+        })),
+        Request::AutoEqApply { path, name } => autoeq::fetch_entry_by_path(&path).map(|(preamp_db, bands)| apply_request(name, preamp_db, bands)).map_err(|e| Box::new(Response::err(e))),
+        req => Ok(req),
+    }
+}
+
+fn apply_request(name: String, preamp_db: f64, bands: Vec<eqx_dsp::BandParams>) -> Request {
+    Request::SetCorrection { correction: Some(Correction { name, enabled: true, preamp_db, bands }) }
 }
 
 type Pending = Receiver<Option<Engine>>;
@@ -232,6 +265,7 @@ fn supervise_menubar_ui(bin: &std::path::Path) {
 
 struct DaemonState {
     settings: EqSettings,
+    persisted: EqSettings,
     active_preset: String,
     engine: Option<Engine>,
     output_name: String,
@@ -243,6 +277,7 @@ struct DaemonState {
     active_layout: Layout,
     status: Status,
     last_ui_activity: Instant,
+    current_dirty: bool,
 }
 
 fn resolve_output_name(uid: &str) -> String {
@@ -253,6 +288,10 @@ fn resolve_output_name(uid: &str) -> String {
 }
 
 fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>) -> Response {
+    apply_settings_with(state, s, preset_name, true)
+}
+
+fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool) -> Response {
     let s = presets::sanitize(s);
     if let Some(e) = state.engine.as_mut() {
         sync_audio_units(e, &s, &mut state.au_slots);
@@ -260,12 +299,22 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
             return Response::err(err);
         }
     }
-    presets::save_current(&s);
+    if persist {
+        state.persisted = s.clone();
+        state.current_dirty = true;
+    }
     state.settings = s.clone();
     state.active_preset = preset_name.unwrap_or_else(|| "Custom".into());
-    let _ = std::fs::write(config_dir().join("current_preset"), &state.active_preset);
     state.status.active_preset = state.active_preset.clone();
     Response { ok: true, settings: Some(s), ..Default::default() }
+}
+
+fn flush_current(state: &mut DaemonState) {
+    if state.current_dirty {
+        state.current_dirty = false;
+        presets::save_current(&state.persisted);
+        presets::save_current_preset(&state.active_preset);
+    }
 }
 
 fn current_output_uid(state: &DaemonState) -> Option<String> {
@@ -284,7 +333,7 @@ fn settings_for_output(base: &EqSettings, uid: &str, device_profiles: &BTreeMap<
 }
 
 fn switch_output_layers(state: &mut DaemonState, uid: &str) {
-    let (s, preset) = settings_for_output(&state.settings, uid, &state.device_profiles, &state.corrections);
+    let (s, preset) = settings_for_output(&state.persisted, uid, &state.device_profiles, &state.corrections);
     let name = preset.unwrap_or_else(|| state.active_preset.clone());
     let _ = apply_settings(state, s, Some(name));
 }
@@ -304,7 +353,7 @@ fn set_correction(state: &mut DaemonState, correction: Option<Correction>) -> Re
         }
     };
     presets::save_corrections(&state.corrections);
-    let s = EqSettings { correction, ..state.settings.clone() };
+    let s = EqSettings { correction, ..state.persisted.clone() };
     let name = state.active_preset.clone();
     let mut r = apply_settings(state, s, Some(name));
     r.corrections = Some(state.corrections.clone());
@@ -357,6 +406,7 @@ fn run_loop() -> i32 {
     let mut layout: Layout = desired_layout(&volumes, &list_audio_processes());
     let mut state = DaemonState {
         settings: settings.clone(),
+        persisted: settings.clone(),
         active_preset,
         engine: None,
         output_name: String::new(),
@@ -368,6 +418,7 @@ fn run_loop() -> i32 {
         active_layout: layout.clone(),
         status: Status::default(),
         last_ui_activity: Instant::now() - Duration::from_secs(10),
+        current_dirty: false,
     };
 
     let mut watchdog = Watchdog::new(Instant::now());
@@ -382,6 +433,7 @@ fn run_loop() -> i32 {
     let mut analyzer: Option<Analyzer> = None;
     let mut spec_buf: Vec<f32> = Vec::new();
     let mut subscribers: Vec<SyncSender<String>> = Vec::new();
+    let mut last_current_save = Instant::now() - Duration::from_secs(1);
 
     loop {
         if let Some(rx) = &pending {
@@ -422,7 +474,15 @@ fn run_loop() -> i32 {
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                flush_current(&mut state);
+                return 0;
+            }
+        }
+
+        if state.current_dirty && last_current_save.elapsed() >= Duration::from_millis(500) {
+            last_current_save = Instant::now();
+            flush_current(&mut state);
         }
 
         let tick_interval = if ui_active { Duration::from_millis(33) } else { Duration::from_millis(200) };
@@ -589,14 +649,54 @@ fn merge_preset(current: &EqSettings, loaded: EqSettings, scope: LoadScope) -> E
     }
 }
 
+fn merge_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
+    let serde_json::Value::Object(patch) = patch else {
+        *target = patch;
+        return;
+    };
+    if !target.is_object() {
+        *target = serde_json::Value::Object(Default::default());
+    }
+    let obj = target.as_object_mut().unwrap();
+    for (k, v) in patch {
+        if v.is_null() {
+            obj.remove(&k);
+        } else {
+            merge_patch(obj.entry(k).or_insert(serde_json::Value::Null), v);
+        }
+    }
+}
+
+/// Applies a `Set` payload over the current settings. A payload that replaces `bands` without
+/// naming `solo_band` clears the solo, which is what full-object clients (that omit a `None`
+/// solo) have always meant. The correction is never changed by `Set`.
+fn patch_settings(current: &EqSettings, patch: serde_json::Value) -> Result<EqSettings, String> {
+    if !patch.is_object() {
+        return Err("settings must be a JSON object".into());
+    }
+    let clears_solo = patch.get("bands").is_some() && patch.get("solo_band").is_none();
+    let mut v = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    merge_patch(&mut v, patch);
+    let mut s: EqSettings = serde_json::from_value(v).map_err(|e| format!("bad settings: {e}"))?;
+    if clears_solo {
+        s.solo_band = None;
+    }
+    s.correction = current.correction.clone();
+    Ok(s)
+}
+
 fn handle(req: Request, state: &mut DaemonState) -> Response {
     match req {
-        Request::Get => Response { ok: true, settings: Some(state.settings.clone()), ..Default::default() },
-        Request::Set { settings: mut s } => {
-            s.correction = state.settings.correction.clone();
+        Request::Get => Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() },
+        Request::Set { settings: patch, transient } => {
+            let base = if transient { &state.settings } else { &state.persisted };
+            let s = match patch_settings(base, patch) {
+                Ok(s) => s,
+                Err(e) => return Response::err(e),
+            };
             let same_sound = serde_json::to_value((&s.bands, &s.effects)).ok() == serde_json::to_value((&state.settings.bands, &state.settings.effects)).ok();
             let name = same_sound.then(|| state.active_preset.clone());
-            apply_settings(state, s, name)
+            apply_settings_with(state, s, name, !transient)
         }
         Request::Status => {
             state.last_ui_activity = Instant::now();
@@ -616,7 +716,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Response { ok: true, audio_units: Some(items), ..Default::default() }
         }
         Request::AddAudioUnit { subtype, manufacturer } => {
-            let n = state.settings.effects.iter().filter(|e| matches!(e, EffectSpec::AudioUnit(_))).count();
+            let n = state.persisted.effects.iter().filter(|e| matches!(e, EffectSpec::AudioUnit(_))).count();
             if n >= MAX_AUS {
                 return Response::err(format!("at most {MAX_AUS} AudioUnits"));
             }
@@ -628,7 +728,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
                 Ok((h, _)) => h.parameters(),
                 Err(e) => return Response::err(e),
             };
-            let mut s = state.settings.clone();
+            let mut s = state.persisted.clone();
             s.effects.push(EffectSpec::AudioUnit(AuSpec { enabled: true, name: info.name, subtype, manufacturer, params }));
             apply_settings(state, s, None)
         }
@@ -677,16 +777,16 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
         Request::ListPresets => Response { ok: true, presets: Some(presets::list()), ..Default::default() },
         Request::LoadPreset { name, scope } => match presets::load(&name) {
             Ok(loaded) => {
-                let merged = merge_preset(&state.settings, loaded, scope);
+                let merged = merge_preset(&state.persisted, loaded, scope);
                 apply_settings(state, merged, Some(name))
             }
             Err(e) => Response::err(e),
         },
-        Request::SavePreset { name } => match presets::save(&name, &state.settings) {
+        Request::SavePreset { name } => match presets::save(&name, &state.persisted) {
             Ok(()) => {
                 state.active_preset = name;
                 state.status.active_preset = state.active_preset.clone();
-                let _ = std::fs::write(config_dir().join("current_preset"), &state.active_preset);
+                presets::save_current_preset(&state.active_preset);
                 Response::ok()
             }
             Err(e) => Response::err(e),
@@ -711,21 +811,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             presets::save_device_profiles(&state.device_profiles);
             Response { ok: true, device_profiles: Some(state.device_profiles.clone()), ..Default::default() }
         }
-        Request::AutoEqSearch { query } => match autoeq::fetch_index_cached() {
-            Ok(entries) => {
-                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query)
-                    .into_iter()
-                    .take(50)
-                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
-                    .collect();
-                Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
-            }
-            Err(e) => Response::err(e),
-        },
-        Request::AutoEqApply { path, name } => match autoeq::fetch_entry_by_path(&path) {
-            Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands })),
-            Err(e) => Response::err(e),
-        },
+        Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
         Request::SetCorrection { correction } => set_correction(state, correction),
         Request::ImportCorrection { name, text } => match autoeq::parse_parametric(&text) {
             Ok((_, bands)) if bands.is_empty() => Response::err("no filters found in file"),
@@ -748,6 +834,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
         }
         Request::Quit => {
             println!("quit requested");
+            flush_current(state);
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(150));
                 std::process::exit(0);
@@ -833,6 +920,25 @@ mod tests {
     }
 
     #[test]
+    fn non_network_requests_pass_through_untouched() {
+        assert!(matches!(run_network_part(Request::Status), Ok(Request::Status)));
+    }
+
+    #[test]
+    fn fetched_autoeq_profile_becomes_a_set_correction_for_the_loop() {
+        let (pre, bands) = autoeq::parse_parametric("Preamp: -4.5 dB\nFilter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4\n").unwrap();
+        match apply_request("HD 650".into(), pre, bands) {
+            Request::SetCorrection { correction: Some(c) } => {
+                assert_eq!(c.name, "HD 650");
+                assert!(c.enabled);
+                assert_eq!(c.preamp_db, -4.5);
+                assert_eq!(c.bands.len(), 1);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
     fn loading_a_preset_never_touches_the_correction() {
         let current = EqSettings { correction: Some(corr("HD 650")), balance: 0.2, ..Default::default() };
         let loaded = presets::load("Bass boost").unwrap();
@@ -861,5 +967,108 @@ mod tests {
         let (s, preset) = settings_for_output(&base, "hp", &profiles, &corrections);
         assert_eq!(preset.as_deref(), Some("Bass boost"));
         assert_eq!(s.correction.unwrap().name, "HD 650");
+    }
+
+    fn wire_set(line: &str) -> (serde_json::Value, bool) {
+        match serde_json::from_str(line).unwrap() {
+            Request::Set { settings, transient } => (settings, transient),
+            r => panic!("{r:?}"),
+        }
+    }
+
+    fn current() -> EqSettings {
+        EqSettings { bands: presets::load("Vocal").unwrap().bands, correction: Some(corr("HD 650")), preamp_db: -2.0, balance: 0.3, limiter_ceiling_db: -1.0, solo_band: Some(1), ..Default::default() }
+    }
+
+    #[test]
+    fn partial_set_only_changes_the_named_fields() {
+        let cur = current();
+        let (patch, transient) = wire_set(r#"{"cmd":"set","settings":{"preamp_db":3}}"#);
+        assert!(!transient);
+        let s = patch_settings(&cur, patch).unwrap();
+        assert_eq!(s.preamp_db, 3.0);
+        assert_eq!(s.bands, cur.bands);
+        assert_eq!(s.balance, 0.3);
+        assert_eq!(s.limiter_ceiling_db, -1.0);
+        assert_eq!(s.solo_band, Some(1));
+        assert_eq!(s.correction, cur.correction);
+    }
+
+    #[test]
+    fn full_object_set_behaves_like_a_replace() {
+        let cur = current();
+        let mut sent = EqSettings { bands: presets::load("Bass boost").unwrap().bands, preamp_db: 1.5, bypass: true, correction: Some(corr("other")), ..Default::default() };
+        let line = serde_json::to_string(&Request::set(&sent)).unwrap();
+        assert!(!line.contains("transient"));
+        let (patch, _) = wire_set(&line);
+        let s = patch_settings(&cur, patch).unwrap();
+        sent.correction = cur.correction.clone();
+        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::to_value(&sent).unwrap());
+        assert_eq!(s.solo_band, None, "an omitted solo_band alongside bands still clears the solo");
+    }
+
+    #[test]
+    fn merge_patch_follows_rfc7396() {
+        let mut v = serde_json::json!({"a": {"b": 1, "c": 2}, "d": [1, 2], "e": 1});
+        merge_patch(&mut v, serde_json::json!({"a": {"b": 5, "c": null}, "d": [3], "f": {"g": 1}}));
+        assert_eq!(v, serde_json::json!({"a": {"b": 5}, "d": [3], "e": 1, "f": {"g": 1}}));
+    }
+
+    #[test]
+    fn set_rejects_non_objects_and_reads_transient() {
+        assert!(patch_settings(&current(), serde_json::json!([1])).is_err());
+        assert!(patch_settings(&current(), serde_json::json!({"preamp_db": "loud"})).is_err());
+        let (_, transient) = wire_set(r#"{"cmd":"set","settings":{"bypass":true},"transient":true}"#);
+        assert!(transient);
+    }
+
+    fn state_with(settings: EqSettings) -> DaemonState {
+        DaemonState {
+            settings: settings.clone(),
+            persisted: settings,
+            active_preset: "Custom".into(),
+            engine: None,
+            output_name: String::new(),
+            au_slots: Vec::new(),
+            volumes: BTreeMap::new(),
+            device_profiles: BTreeMap::new(),
+            corrections: BTreeMap::new(),
+            library: BTreeMap::new(),
+            active_layout: Vec::new(),
+            status: Status::default(),
+            last_ui_activity: Instant::now(),
+            current_dirty: false,
+        }
+    }
+
+    fn set(state: &mut DaemonState, line: &str) {
+        let r = handle(serde_json::from_str(line).unwrap(), state);
+        assert!(r.ok, "{:?}", r.error);
+    }
+
+    #[test]
+    fn transient_sets_play_but_never_reach_the_persisted_copy() {
+        let mut state = state_with(current());
+        set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-4}}"#);
+        assert!(state.current_dirty);
+        state.current_dirty = false;
+        set(&mut state, r#"{"cmd":"set","settings":{"bypass":true},"transient":true}"#);
+        assert!(state.settings.bypass);
+        assert!(!state.persisted.bypass);
+        assert_eq!(state.persisted.preamp_db, -4.0);
+        assert!(!state.current_dirty);
+        let got = handle(Request::Get, &mut state).settings.unwrap();
+        assert!(!got.bypass, "get returns the persisted settings so other clients never adopt a transient state");
+
+        let r = handle(Request::LoadPreset { name: "Bass boost".into(), scope: LoadScope::FxOnly }, &mut state);
+        assert!(r.ok);
+        assert!(!state.persisted.bypass, "other edits build on the persisted settings, not the transient ones");
+        assert!(!state.settings.bypass);
+
+        set(&mut state, r#"{"cmd":"set","settings":{"bypass":true},"transient":true}"#);
+        set(&mut state, r#"{"cmd":"set","settings":{"balance":0.1}}"#);
+        assert!(!state.persisted.bypass, "a partial non-transient set patches the persisted settings");
+        assert_eq!(state.persisted.balance, 0.1);
+        assert!(state.current_dirty);
     }
 }
