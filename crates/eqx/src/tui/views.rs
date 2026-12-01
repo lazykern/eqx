@@ -112,13 +112,6 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     h.tabs = tab_rects;
     app.hit.set(h);
 
-    let ab = if !app.comparing() {
-        ""
-    } else if app.ab_is_b {
-        " · B"
-    } else {
-        " · A"
-    };
     match &app.status {
         Some(s) if !s.output_uid.is_empty() => {
             let dev = if s.output_name.is_empty() { &s.output_uid } else { &s.output_name };
@@ -129,12 +122,19 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             } else {
                 dev.to_string()
             };
-            spans.push(Span::styled(format!(" ● {short_dev} · {:.0}k{ab}", s.sample_rate / 1000.0), Style::default().fg(th.fg)));
+            spans.push(Span::styled(format!(" ● {short_dev} · {:.0}k", s.sample_rate / 1000.0), Style::default().fg(th.fg)));
             if let Some(c) = app.settings.active_correction() {
                 spans.push(Span::styled(format!(" + {}", c.name), Style::default().fg(th.muted)));
             }
             if app.settings.bypass {
                 spans.push(Span::styled(" · OFF", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
+            }
+            if let Some(slot) = app.compare {
+                let m = if app.match_loudness { " matched" } else { "" };
+                spans.push(Span::styled(format!(" · A/B: {slot:?}{m}"), Style::default().fg(th.accent).add_modifier(Modifier::BOLD)));
+            }
+            if app.hold {
+                spans.push(Span::styled(" · HOLD: original", Style::default().fg(th.warn).add_modifier(Modifier::BOLD | Modifier::REVERSED)));
             }
         }
         Some(_) => {
@@ -524,7 +524,10 @@ fn draw_master_inspector(f: &mut Frame, area: Rect, app: &App) {
     if app.comparing() {
         lines.push(Line::from(vec![
             Span::styled("Compare ", Style::default().fg(th.muted)),
-            Span::styled(if app.ab_is_b { "B" } else { "A" }, Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{:?}{}", app.compare.unwrap_or(crate::proto::Slot::A), if app.match_loudness { " (level-matched)" } else { "" }),
+                Style::default().fg(th.accent).add_modifier(Modifier::BOLD),
+            ),
         ]));
     }
     let mut h = app.hit.get();

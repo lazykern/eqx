@@ -6,8 +6,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use crate::presets;
-use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, Response, Status};
-use crate::tui::input::{handle_key, handle_mouse, help_chain, palette_matches, parse_value, tab_chain};
+use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::tui::input::{apply_state, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, refresh, refresh_tab_data, tab_chain};
 use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
 use crate::tui::theme::ThemeKind;
@@ -20,11 +20,13 @@ struct Fake {
     remote: Option<EqSettings>,
     corr: Option<Correction>,
     library: BTreeMap<String, Correction>,
+    rev: u64,
+    stale: bool,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { sent: vec![], fail: false, remote: None, corr: None, library: BTreeMap::new() }
+        Self { sent: vec![], fail: false, remote: None, corr: None, library: BTreeMap::new(), rev: 0, stale: false }
     }
 
     fn corrections(&self) -> BTreeMap<String, Correction> {
@@ -54,10 +56,33 @@ impl Api for Fake {
         if self.fail {
             return Err("daemon gone".into());
         }
+        if self.stale && matches!(req, Request::Set { base_rev: Some(_), .. }) {
+            self.stale = false;
+            return Ok(Response { code: Some("stale".into()), rev: Some(self.rev), ..Response::err("stale") });
+        }
+        if !matches!(req, Request::Get | Request::Status | Request::ListPresets | Request::ListOutputs | Request::ListApps | Request::ListCorrections | Request::ListDeviceProfiles) {
+            self.rev += 1;
+        }
+        let mut r = self.answer(req)?;
+        r.rev = Some(self.rev);
+        Ok(r)
+    }
+
+    fn call_slow(&mut self, req: &Request) -> Result<Response, String> {
+        self.call(req)
+    }
+}
+
+impl Fake {
+    fn answer(&mut self, req: &Request) -> Result<Response, String> {
         let mut r = Response::ok();
         match req {
             Request::Set { settings, .. } => r.settings = serde_json::from_value(settings.clone()).ok(),
             Request::Get => r.settings = self.remote.clone(),
+            Request::Reset { scope } => {
+                let flat = EqSettings { auto_preamp: true, ..presets::graphic_10_flat() };
+                r.settings = Some(if *scope == ResetScope::Effects { EqSettings { effects: vec![], ..presets::graphic_10_flat() } } else { flat });
+            }
             Request::ListPresets => r.presets = Some(vec!["Flat".into(), "Bass boost".into()]),
             Request::LoadPreset { name, .. } => {
                 if let Ok(s) = presets::load(name) {
@@ -96,10 +121,6 @@ impl Api for Fake {
             _ => {}
         }
         Ok(r)
-    }
-
-    fn call_slow(&mut self, req: &Request) -> Result<Response, String> {
-        self.call(req)
     }
 }
 
@@ -288,14 +309,127 @@ fn undo_coalescing_and_ab_compare_preserve_settings() {
     assert_eq!(app.settings.bands[0].gain_db, 0.0);
     ctrl(&mut app, &mut c, 'r');
     assert_eq!(app.settings.bands[0].gain_db, 2.5);
+}
 
+fn frame(rev: u64, settings: EqSettings) -> StateEvent {
+    StateEvent { event: "state".into(), rev, settings, match_loudness: true, ..Default::default() }
+}
+
+#[test]
+fn state_frames_replace_polling_and_stale_frames_are_ignored() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    app.apps = vec![AppInfo { key: "com.spotify.client".into(), display_name: "Spotify".into(), pid: 1, running: true, controlled: false, gain: 1.0 }];
+    let mut s = presets::graphic_10_flat();
+    s.bands[0].gain_db = 3.0;
+    let mut ev = frame(5, s);
+    ev.presets = Some(vec!["Mine".into()]);
+    ev.library = Some(BTreeMap::from([("HD 650".into(), corr("HD 650", 4))]));
+    ev.corrections = Some(BTreeMap::new());
+    ev.device_profiles = Some(BTreeMap::from([("hp".into(), "Mine".into())]));
+    ev.app_volumes = Some(BTreeMap::from([("com.spotify.client".into(), 0.5)]));
+    ev.hold = true;
+    ev.compare = Some(Slot::B);
+    apply_state(&mut app, ev);
+    assert!(app.events_live);
+    assert_eq!(app.rev, 5);
+    assert_eq!(app.settings.bands[0].gain_db, 3.0);
+    assert_eq!(app.preset_names, ["Mine"]);
+    assert!(app.library.contains_key("HD 650"));
+    assert_eq!(app.device_profiles.get("hp").map(String::as_str), Some("Mine"));
+    assert!(app.apps[0].controlled && app.apps[0].gain == 0.5);
+
+    let mut old = presets::graphic_10_flat();
+    old.bands[0].gain_db = -9.0;
+    apply_state(&mut app, frame(4, old));
+    assert_eq!(app.settings.bands[0].gain_db, 3.0, "an older frame never rolls settings back");
+
+    app.last_edit = std::time::Instant::now() - std::time::Duration::from_secs(10);
+    refresh(&mut c, &mut app);
+    app.tab = Tab::Presets;
+    refresh_tab_data(&mut app, &mut c);
+    app.tab = Tab::Outputs;
+    refresh_tab_data(&mut app, &mut c);
+    assert!(c.sent.iter().all(|r| !matches!(r, Request::Get | Request::ListPresets | Request::ListCorrections | Request::ListDeviceProfiles)), "{:?}", c.sent);
+    assert!(c.sent.iter().any(|r| matches!(r, Request::ListOutputs)), "outputs are not in frames, keep polling them");
+
+    app.status = Some(Status { output_uid: "spk".into(), output_name: "Speakers".into(), sample_rate: 48000.0, ..Default::default() });
+    let ev = StateEvent { hold: true, compare: Some(Slot::B), ..frame(6, app.settings.clone()) };
+    apply_state(&mut app, ev);
+    let out = render(&app);
+    assert!(out.contains("HOLD: original"), "{out}");
+    assert!(out.contains("A/B: B matched"));
+
+    disconnected(&mut app);
+    assert!(!app.events_live && app.rev == 0, "a restarted daemon starts counting again");
+}
+
+#[test]
+fn sets_carry_base_rev_and_a_stale_set_adopts_daemon_state() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    c.rev = 7;
+    apply_state(&mut app, frame(7, presets::graphic_10_flat()));
+    key(&mut app, &mut c, KeyCode::Right);
+    assert!(matches!(c.sent.last(), Some(Request::Set { base_rev: Some(7), .. })));
+    assert_eq!(app.rev, 8);
+
+    let mut theirs = presets::graphic_10_flat();
+    theirs.bands[0].gain_db = -5.0;
+    c.remote = Some(theirs);
+    c.stale = true;
+    key(&mut app, &mut c, KeyCode::Right);
+    assert_eq!(app.settings.bands[0].gain_db, -5.0);
+    assert!(app.message.contains("changed elsewhere"), "{}", app.message);
+    key(&mut app, &mut c, KeyCode::Right);
+    assert_eq!(app.settings.bands[0].gain_db, -4.5);
+}
+
+#[test]
+fn compare_hold_and_reset_go_through_the_daemon() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    key(&mut app, &mut c, KeyCode::Char('C'));
+    assert!(matches!(c.sent.last(), Some(Request::CompareStore { slot: Slot::B })));
     key(&mut app, &mut c, KeyCode::Char('A'));
-    assert!(app.ab_is_b);
-    assert_eq!(app.settings.bands[0].gain_db, 2.5);
-    key(&mut app, &mut c, KeyCode::Left);
-    assert_eq!(app.settings.bands[0].gain_db, 2.0);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: Some(Slot::B), match_loudness: None })));
+    assert_eq!(app.compare, Some(Slot::B));
     key(&mut app, &mut c, KeyCode::Char('A'));
-    assert_eq!(app.settings.bands[0].gain_db, 2.5);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: Some(Slot::A), .. })));
+    key(&mut app, &mut c, KeyCode::Char('C'));
+    assert!(matches!(c.sent.last(), Some(Request::CompareStore { slot: Slot::B })));
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "match");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: Some(Slot::A), match_loudness: Some(false) })));
+    assert!(!app.match_loudness);
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "compare off");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: None, .. })));
+    assert_eq!(app.compare, None);
+
+    key(&mut app, &mut c, KeyCode::Char('O'));
+    assert!(matches!(c.sent.last(), Some(Request::Hold { on: true })));
+    assert!(app.hold);
+    key(&mut app, &mut c, KeyCode::Char('O'));
+    assert!(matches!(c.sent.last(), Some(Request::Hold { on: false })));
+    assert!(!app.hold);
+
+    app.settings.bands[0].gain_db = 4.0;
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "flat eq");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Reset { scope: ResetScope::Eq })));
+    assert_eq!(app.settings.bands[0].gain_db, 0.0);
+    key(&mut app, &mut c, KeyCode::Char('u'));
+    assert_eq!(app.settings.bands[0].gain_db, 4.0, "reset is undoable");
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "flat");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Reset { scope: ResetScope::All })));
 }
 
 #[test]

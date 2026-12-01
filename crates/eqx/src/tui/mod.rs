@@ -15,14 +15,15 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use eqx_dsp::EqSettings;
 
-use crate::proto::{Client, Request, Status, socket_path};
-use crate::tui::input::{adopt_correction, autoeq_results, handle_key, handle_mouse, refresh, refresh_tab_data};
+use crate::proto::{Client, Request, StateEvent, Status, socket_path};
+use crate::tui::input::{adopt_correction, apply_state, apply_status, autoeq_results, disconnected, handle_key, handle_mouse, refresh, refresh_tab_data};
 use crate::tui::state::{App, AsyncReq, AsyncRes};
 use crate::tui::theme::load_theme;
 use crate::tui::views::draw;
 
 enum SubEvent {
     Status(Box<Status>),
+    State(Box<StateEvent>),
     Disconnected,
 }
 
@@ -31,7 +32,7 @@ fn spawn_subscriber() -> mpsc::Receiver<SubEvent> {
     std::thread::spawn(move || {
         let path = socket_path();
         loop {
-            match Client::subscribe_stream(&path) {
+            match Client::subscribe_events(&path) {
                 Ok(mut reader) => {
                     let mut line = String::new();
                     loop {
@@ -42,8 +43,13 @@ fn spawn_subscriber() -> mpsc::Receiver<SubEvent> {
                                 break;
                             }
                             Ok(_) => {
-                                if let Ok(st) = serde_json::from_str::<Status>(&line)
-                                    && tx.send(SubEvent::Status(Box::new(st))).is_err()
+                                let ev = if let Ok(ev) = serde_json::from_str::<StateEvent>(&line) {
+                                    Some(SubEvent::State(Box::new(ev)))
+                                } else {
+                                    serde_json::from_str::<Status>(&line).ok().map(|st| SubEvent::Status(Box::new(st)))
+                                };
+                                if let Some(ev) = ev
+                                    && tx.send(ev).is_err()
                                 {
                                     return;
                                 }
@@ -147,12 +153,9 @@ pub fn run() -> i32 {
     let exit = loop {
         while let Ok(ev) = sub_rx.try_recv() {
             match ev {
+                SubEvent::State(ev) => apply_state(&mut app, *ev),
                 SubEvent::Status(st) => {
-                    if st.sample_rate > 0.0 {
-                        app.sample_rate = st.sample_rate;
-                    }
-                    app.peaks.update(&st);
-                    app.status = Some(*st);
+                    apply_status(&mut app, *st);
                     if !was_up {
                         app.last_edit = Instant::now() - Duration::from_secs(10);
                         last_refresh = Instant::now() - Duration::from_secs(10);
@@ -161,7 +164,7 @@ pub fn run() -> i32 {
                     was_up = true;
                 }
                 SubEvent::Disconnected => {
-                    app.status = None;
+                    disconnected(&mut app);
                     was_up = false;
                 }
             }

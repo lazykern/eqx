@@ -263,10 +263,6 @@ impl Client {
         Ok(Client { path, conn: Some(conn) })
     }
 
-    pub fn subscribe_stream(path: &std::path::Path) -> Result<BufReader<UnixStream>, String> {
-        Self::subscribe_with(path, false)
-    }
-
     pub fn subscribe_events(path: &std::path::Path) -> Result<BufReader<UnixStream>, String> {
         Self::subscribe_with(path, true)
     }

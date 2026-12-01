@@ -5,7 +5,7 @@ use eqx_dsp::{BandParams, Correction, EffectSpec, EqSettings, FilterType};
 use ratatui::layout::Rect;
 
 use crate::presets;
-use crate::proto::{AutoEqHit, LoadScope, OutputItem, Request, Response};
+use crate::proto::{AutoEqHit, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::keymap::{self, Action, Bind, Cmd, Ctx, Key, Lookup, key_of, lookup, show_seq};
 use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, Edit, EditKind, EqViewMode, Modal, TYPES, Tab, x_to_freq};
 use crate::tui::theme::save_theme;
@@ -21,15 +21,37 @@ fn same(a: &EqSettings, b: &EqSettings) -> bool {
     serde_json::to_string(a).ok() == serde_json::to_string(b).ok()
 }
 
+fn adopt_resp(app: &mut App, r: &Response) {
+    if let Some(s) = r.settings.clone() {
+        adopt(app, s);
+        if let Some(rev) = r.rev {
+            app.rev = app.rev.max(rev);
+        }
+    }
+}
+
 pub fn push(client: &mut impl Api, app: &mut App) {
     app.last_edit = Instant::now();
-    match client.call(&Request::set(&app.settings)) {
+    let mut req = Request::set(&app.settings);
+    if let Request::Set { base_rev, .. } = &mut req {
+        *base_rev = (app.rev > 0).then_some(app.rev);
+    }
+    match client.call(&req) {
         Ok(r) if r.ok => {
-            if let Some(s) = r.settings {
-                adopt(app, s);
+            if r.settings.is_some() {
+                adopt_resp(app, &r);
             } else {
                 app.confirmed = app.settings.clone();
             }
+        }
+        Ok(r) if r.code.as_deref() == Some("stale") => {
+            app.settings = app.confirmed.clone();
+            if let Ok(g) = client.call(&Request::Get)
+                && g.ok
+            {
+                adopt_resp(app, &g);
+            }
+            app.message = "changed elsewhere meanwhile; showing the latest, try again".into();
         }
         Ok(r) => {
             app.message = r.error.unwrap_or_else(|| "daemon rejected the change".into());
@@ -42,8 +64,60 @@ pub fn push(client: &mut impl Api, app: &mut App) {
     }
 }
 
+pub fn apply_state(app: &mut App, ev: StateEvent) {
+    app.events_live = true;
+    if ev.rev >= app.rev {
+        app.rev = ev.rev;
+        if !same(&ev.settings, &app.confirmed) {
+            adopt(app, ev.settings);
+        }
+    }
+    app.hold = ev.hold;
+    app.compare = ev.compare;
+    app.match_loudness = ev.match_loudness;
+    app.stored_slots = ev.stored_slots;
+    if let Some(st) = app.status.as_mut() {
+        st.active_preset = ev.active_preset;
+    }
+    if let Some(p) = ev.presets {
+        app.preset_names = p;
+        app.preset_sel = app.preset_sel.min(app.preset_names.len().saturating_sub(1));
+    }
+    if let Some(c) = ev.corrections {
+        app.corrections = c;
+    }
+    if let Some(l) = ev.library {
+        app.library = l;
+    }
+    if let Some(d) = ev.device_profiles {
+        app.device_profiles = d;
+    }
+    if let Some(v) = ev.app_volumes {
+        for a in &mut app.apps {
+            a.controlled = v.contains_key(&a.key);
+            a.gain = v.get(&a.key).copied().unwrap_or(1.0);
+        }
+    }
+}
+
+pub fn apply_status(app: &mut App, st: Status) {
+    if st.sample_rate > 0.0 {
+        app.sample_rate = st.sample_rate;
+    }
+    app.peaks.update(&st);
+    app.hold = st.hold;
+    app.compare = st.compare;
+    app.status = Some(st);
+}
+
+pub fn disconnected(app: &mut App) {
+    app.status = None;
+    app.events_live = false;
+    app.rev = 0;
+}
+
 pub fn refresh(client: &mut impl Api, app: &mut App) {
-    if app.modal.is_some() || app.last_edit.elapsed() < Duration::from_millis(800) {
+    if app.events_live || app.modal.is_some() || app.last_edit.elapsed() < Duration::from_millis(800) {
         return;
     }
     if let Ok(r) = client.call(&Request::Get)
@@ -284,11 +358,26 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             app.message = if app.settings.bypass { "eqx off".into() } else { "eqx on".into() };
         }
         Action::Flat => {
-            app.undo.push(app.settings.clone());
-            app.settings = presets::graphic_10_flat();
-            app.selected = 0;
-            push(client, app);
-            app.message = "reset to 10-band flat".into();
+            let scope = match arg.to_ascii_lowercase().as_str() {
+                "" | "all" => ResetScope::All,
+                "eq" => ResetScope::Eq,
+                "fx" | "effects" => ResetScope::Effects,
+                _ => {
+                    app.message = "usage: :flat [eq|fx|all]".into();
+                    return false;
+                }
+            };
+            let prev = app.settings.clone();
+            if let Some(r) = report(app, client.call(&Request::Reset { scope })) {
+                app.undo.push(prev);
+                adopt_resp(app, &r);
+                app.selected = 0;
+                app.message = match scope {
+                    ResetScope::Eq => "EQ reset to 10-band flat".into(),
+                    ResetScope::Effects => "effects cleared".into(),
+                    ResetScope::All => "reset to 10-band flat".into(),
+                };
+            }
         }
         Action::Undo => match app.undo.undo(app.settings.clone()) {
             Some(prev) => {
@@ -307,16 +396,51 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             None => app.message = "nothing to redo".into(),
         },
         Action::AbSwap => {
-            let other = app.ab_other.take().unwrap_or_else(|| app.settings.clone());
-            app.ab_other = Some(app.settings.clone());
-            app.settings = other;
-            app.ab_is_b = !app.ab_is_b;
-            push(client, app);
-            app.message = format!("compare: slot {}", if app.ab_is_b { "B" } else { "A" });
+            let slot = match arg.to_ascii_lowercase().as_str() {
+                "" => Some(app.compare.map_or(Slot::B, Slot::other)),
+                "a" => Some(Slot::A),
+                "b" => Some(Slot::B),
+                "off" => None,
+                _ => {
+                    app.message = "usage: :compare [a|b|off]".into();
+                    return false;
+                }
+            };
+            if let Some(r) = report(app, client.call(&Request::Compare { slot, match_loudness: None })) {
+                adopt_resp(app, &r);
+                app.compare = slot;
+                app.message = match slot {
+                    Some(s) => format!("compare: slot {s:?}{}", if app.match_loudness { ", level-matched" } else { "" }),
+                    None => "compare off".into(),
+                };
+            }
         }
         Action::AbCopy => {
-            app.ab_other = Some(app.settings.clone());
-            app.message = format!("copied to slot {}", if app.ab_is_b { "A" } else { "B" });
+            let slot = app.compare.map_or(Slot::B, Slot::other);
+            if report(app, client.call(&Request::CompareStore { slot })).is_some() {
+                if !app.stored_slots.contains(&slot) {
+                    app.stored_slots.push(slot);
+                }
+                app.message = format!("stored the current sound in slot {slot:?}");
+            }
+        }
+        Action::MatchLoudness => {
+            if app.compare.is_none() {
+                app.message = "start compare first (A)".into();
+            } else {
+                let on = !app.match_loudness;
+                if report(app, client.call(&Request::Compare { slot: app.compare, match_loudness: Some(on) })).is_some() {
+                    app.match_loudness = on;
+                    app.message = format!("level matching {}", if on { "on" } else { "off" });
+                }
+            }
+        }
+        Action::Hold => {
+            let on = !app.hold;
+            if report(app, client.call(&Request::Hold { on })).is_some() {
+                app.hold = on;
+                app.message = if on { "playing the original; press O again to hear eqx".into() } else { "eqx back on".into() };
+            }
         }
         Action::Preset => {
             if arg.is_empty() {
@@ -803,6 +927,9 @@ fn preset_list(app: &App) -> Vec<String> {
 }
 
 fn refresh_presets(app: &mut App, client: &mut impl Api) {
+    if app.events_live {
+        return;
+    }
     if let Ok(r) = client.call(&Request::ListPresets)
         && let Some(list) = r.presets
     {
@@ -814,9 +941,7 @@ fn refresh_presets(app: &mut App, client: &mut impl Api) {
 fn load_preset(app: &mut App, client: &mut impl Api, name: String, scope: LoadScope) {
     if let Some(r) = report(app, client.call(&Request::LoadPreset { name: name.clone(), scope })) {
         app.undo.push(app.settings.clone());
-        if let Some(s) = r.settings {
-            adopt(app, s);
-        }
+        adopt_resp(app, &r);
         app.message = match scope {
             LoadScope::All => format!("loaded {name}"),
             LoadScope::EqOnly => format!("loaded {name} (EQ only)"),
@@ -869,6 +994,9 @@ fn set_correction(app: &mut App, client: &mut impl Api, correction: Option<Corre
 }
 
 fn refresh_corrections(app: &mut App, client: &mut impl Api) {
+    if app.events_live {
+        return;
+    }
     if let Ok(r) = client.call(&Request::ListCorrections)
         && r.ok
     {
@@ -1245,7 +1373,8 @@ pub fn refresh_tab_data(app: &mut App, client: &mut impl Api) {
                 app.outputs = list;
                 app.out_sel = app.out_sel.min(app.outputs.len().saturating_sub(1));
             }
-            if let Ok(r) = client.call(&Request::ListDeviceProfiles)
+            if !app.events_live
+                && let Ok(r) = client.call(&Request::ListDeviceProfiles)
                 && let Some(map) = r.device_profiles
             {
                 app.device_profiles = map;

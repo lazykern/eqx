@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 
 use eqx_dsp::Correction;
 
-use crate::proto::{AppInfo, AutoEqHit, Client, LoadScope, OutputItem, Request, Response, Status};
+use crate::proto::{AppInfo, AutoEqHit, Client, LoadScope, OutputItem, Request, Response, Slot, Status};
 use crate::tui::keymap::Key;
 use crate::tui::theme::{Theme, ThemeKind};
 
@@ -268,8 +268,12 @@ pub struct App {
     pub settings: EqSettings,
     pub confirmed: EqSettings,
     pub undo: UndoStack,
-    pub ab_other: Option<EqSettings>,
-    pub ab_is_b: bool,
+    pub rev: u64,
+    pub events_live: bool,
+    pub hold: bool,
+    pub compare: Option<Slot>,
+    pub match_loudness: bool,
+    pub stored_slots: Vec<Slot>,
     pub cmd_sel: Option<usize>,
     pub selected: usize,
     pub eff_sel: usize,
@@ -306,7 +310,7 @@ pub struct App {
 
 impl App {
     pub fn comparing(&self) -> bool {
-        self.ab_other.is_some()
+        self.compare.is_some()
     }
 
     pub fn new(settings: EqSettings) -> Self {
@@ -320,8 +324,12 @@ impl App {
             settings,
             confirmed,
             undo: UndoStack::default(),
-            ab_other: None,
-            ab_is_b: false,
+            rev: 0,
+            events_live: false,
+            hold: false,
+            compare: None,
+            match_loudness: true,
+            stored_slots: Vec::new(),
             cmd_sel: None,
             selected: 0,
             eff_sel: 0,
