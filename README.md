@@ -69,7 +69,7 @@ cd ..
 
 **Editor window** (Open eqx… in the menu):
 
-- Sound: Simple, Graphic and Parametric views of the same EQ
+- Sound: Simple (presets plus Bass, Mids and Treble sliders, each owning one tone band), Graphic (a 10-band fader editor for 10-band curves, with a lossy convert for others) and Parametric (every band, tone bands included, fully editable)
 - Effects
 - Headphones & Outputs
 - App Volume

@@ -18,6 +18,10 @@ enum FilterType: String, Codable, CaseIterable, Sendable {
     case Peak, LowShelf, HighShelf, LowPass, HighPass, BandPass, Notch, AllPass, TiltShelf
 }
 
+enum BandRole: String, Codable, CaseIterable, Sendable {
+    case none = "", bass, mid, treble
+}
+
 struct BandParams: Codable, Equatable, Identifiable, Sendable {
     var id: UUID = UUID()
     var kind: FilterType
@@ -26,18 +30,36 @@ struct BandParams: Codable, Equatable, Identifiable, Sendable {
     var q: Double
     var enabled: Bool
     var channel: ChannelMode
+    var role: BandRole = .none
 
     enum CodingKeys: String, CodingKey {
-        case kind, freq, gain_db, q, enabled, channel
+        case kind, freq, gain_db, q, enabled, channel, role
     }
 
-    init(kind: FilterType = .Peak, freq: Double = 1000, gain_db: Double = 0, q: Double = 1.0, enabled: Bool = true, channel: ChannelMode = .Stereo) {
+    init(kind: FilterType = .Peak, freq: Double = 1000, gain_db: Double = 0, q: Double = 1.0, enabled: Bool = true, channel: ChannelMode = .Stereo, role: BandRole = .none) {
         self.kind = kind
         self.freq = freq
         self.gain_db = gain_db
         self.q = q
         self.enabled = enabled
         self.channel = channel
+        self.role = role
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(freq, forKey: .freq)
+        try c.encode(gain_db, forKey: .gain_db)
+        try c.encode(q, forKey: .q)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(channel, forKey: .channel)
+        if role != .none { try c.encode(role, forKey: .role) }
+    }
+
+    mutating func setKind(_ k: FilterType) {
+        if k != kind { role = .none }
+        kind = k
     }
 
     init(from decoder: Decoder) throws {
@@ -48,6 +70,7 @@ struct BandParams: Codable, Equatable, Identifiable, Sendable {
         q = try c.decode(Double.self, forKey: .q)
         enabled = try c.decode(Bool.self, forKey: .enabled)
         channel = (try? c.decode(ChannelMode.self, forKey: .channel)) ?? .Stereo
+        role = (try? c.decode(String.self, forKey: .role)).flatMap(BandRole.init(rawValue:)) ?? .none
     }
 }
 

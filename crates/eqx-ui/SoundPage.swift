@@ -90,11 +90,13 @@ struct SimpleSound: View {
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeader("Tone")
                     VStack(spacing: 12) {
-                        ToneSlider(store: store, label: "Bass", range: 20...180, freq: 100, kind: .LowShelf)
-                        ToneSlider(store: store, label: "Mids", range: 181...3000, freq: 1000, kind: .Peak)
-                        ToneSlider(store: store, label: "Treble", range: 3001...20000, freq: 8000, kind: .HighShelf)
+                        ToneSlider(store: store, role: .bass)
+                        ToneSlider(store: store, role: .mid)
+                        ToneSlider(store: store, role: .treble)
                     }
                     .frame(maxWidth: 560)
+                    Text("Each slider owns one band added to the current sound (tagged BASS, MID, TREBLE in Parametric). Loading a preset replaces them.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -154,40 +156,54 @@ struct PresetTiles: View {
 
 struct ToneSlider: View {
     @Bindable var store: EqxStore
-    var label: String
-    var range: ClosedRange<Double>
-    var freq: Double
-    var kind: FilterType
-    @State private var editing = false
+    var role: BandRole
 
-    private var value: Double {
-        let m = store.settings.bands.filter { $0.enabled && range.contains($0.freq) && $0.kind.hasGain }
-        guard !m.isEmpty else { return 0 }
-        return m.reduce(0) { $0 + $1.gain_db } / Double(m.count)
+    private var label: String {
+        switch role {
+        case .bass: return "Bass"
+        case .mid: return "Mids"
+        case .treble: return "Treble"
+        case .none: return ""
+        }
     }
+
+    private var template: BandParams {
+        switch role {
+        case .bass: return BandParams(kind: .LowShelf, freq: 105, q: 0.7, role: .bass)
+        case .treble: return BandParams(kind: .HighShelf, freq: 8000, q: 0.7, role: .treble)
+        default: return BandParams(kind: .Peak, freq: 1000, q: 0.7, role: .mid)
+        }
+    }
+
+    private var band: BandParams? { store.settings.bands.first { $0.role == role } }
+    private var value: Double { band.map { $0.enabled ? $0.gain_db : 0 } ?? 0 }
+    private var shown: Double { (value * 10).rounded() / 10 }
 
     var body: some View {
         HStack(spacing: 12) {
             Text(label).frame(width: 56, alignment: .leading)
-            Slider(value: Binding(get: { value }, set: { set($0) }), in: -12...12, onEditingChanged: { e in
-                if e { store.beginUndoGroup() }
-                editing = e
-            })
-            Text(formatDb(value)).font(.pixel(11)).foregroundStyle(value == 0 ? .secondary : Palette.ink).frame(width: 70, alignment: .trailing)
+            Slider(value: Binding(get: { value }, set: { set($0) }), in: -12...12, onEditingChanged: { if $0 { store.beginUndoGroup() } })
+            Text(formatDb(shown)).font(.pixel(11)).foregroundStyle(shown == 0 ? .secondary : Palette.ink).frame(width: 70, alignment: .trailing)
+                .onTapGesture(count: 2) {
+                    store.beginUndoGroup()
+                    set(0)
+                }
+                .help("Double-click to reset")
         }
         .accessibilityElement(children: .combine)
+        .help("\(formatHz(band?.freq ?? template.freq)) \(band?.kind.label ?? template.kind.label)")
     }
 
-    private func set(_ target: Double) {
-        let delta = (target - value)
+    private func set(_ gain: Double) {
+        let t = template
         store.mutate({ s in
-            var matched = false
-            for i in s.bands.indices where s.bands[i].enabled && range.contains(s.bands[i].freq) && s.bands[i].kind.hasGain {
-                s.bands[i].gain_db = ((s.bands[i].gain_db + delta) * 2).rounded() / 2
-                matched = true
-            }
-            if !matched, s.bands.count < 64 {
-                s.bands.append(BandParams(kind: kind, freq: freq, gain_db: (target * 2).rounded() / 2, q: 0.71))
+            if let i = s.bands.firstIndex(where: { $0.role == role }) {
+                s.bands[i].gain_db = gain
+                s.bands[i].enabled = true
+            } else if s.bands.count < 64, gain != 0 {
+                var b = t
+                b.gain_db = gain
+                s.bands.append(b)
             }
         }, recordUndo: false)
     }
@@ -223,8 +239,12 @@ struct GraphicSound: View {
     var dbRange: Double
     static let freqs: [Double] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
 
+    static func graphicIndices(_ bands: [BandParams]) -> [Int] {
+        bands.indices.filter { bands[$0].role == .none }
+    }
+
     private var isGraphic: Bool {
-        let b = store.settings.bands
+        let b = Self.graphicIndices(store.settings.bands).map { store.settings.bands[$0] }
         return b.count == 10 && zip(b, Self.freqs).allSatisfy { abs($0.freq - $1) < 1 && $0.kind == .Peak }
     }
 
@@ -237,16 +257,16 @@ struct GraphicSound: View {
             if isGraphic {
                 HStack(spacing: 0) {
                     ForEach(0..<10, id: \.self) { i in
-                        Fader(store: store, index: i, range: dbRange)
+                        Fader(store: store, slot: i, range: dbRange)
                             .frame(maxWidth: .infinity)
                     }
                 }
                 .frame(height: 230)
             } else {
                 VStack(spacing: 10) {
-                    Text("This sound uses \(store.settings.bands.count) custom bands.")
+                    Text("This sound uses \(Self.graphicIndices(store.settings.bands).count) custom bands.")
                         .font(.headline)
-                    Text("The graphic editor works with 10 fixed bands. Converting keeps the curve as close as possible, but fine details may be lost.")
+                    Text("The graphic editor works with 10 fixed bands. Converting keeps the curve as close as possible, but fine details may be lost. Tone bands from Simple are kept as they are.")
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
@@ -262,8 +282,9 @@ struct GraphicSound: View {
     private func convert() {
         let sr = store.status?.sample_rate ?? 48000
         store.mutate { s in
-            let gains = Self.freqs.map { f in s.bands.reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: f, sampleRate: sr) } }
-            s.bands = zip(Self.freqs, gains).map { BandParams(kind: .Peak, freq: $0, gain_db: (($1 * 2).rounded() / 2).clamped(to: -12...12), q: 1.41) }
+            let others = s.bands.filter { $0.role == .none }
+            let gains = Self.freqs.map { f in others.reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: f, sampleRate: sr) } }
+            s.bands = zip(Self.freqs, gains).map { BandParams(kind: .Peak, freq: $0, gain_db: (($1 * 2).rounded() / 2).clamped(to: -12...12), q: 1.41) } + s.bands.filter { $0.role != .none }
             s.solo_band = nil
         }
     }
@@ -271,11 +292,15 @@ struct GraphicSound: View {
 
 struct Fader: View {
     @Bindable var store: EqxStore
-    var index: Int
+    var slot: Int
     var range: Double
     @State private var start: Double? = nil
 
-    private var gain: Double { index < store.settings.bands.count ? store.settings.bands[index].gain_db : 0 }
+    private var index: Int? {
+        let idx = GraphicSound.graphicIndices(store.settings.bands)
+        return slot < idx.count ? idx[slot] : nil
+    }
+    private var gain: Double { index.map { store.settings.bands[$0].gain_db } ?? 0 }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -310,10 +335,10 @@ struct Fader: View {
                 }.onEnded { _ in start = nil })
                 .onTapGesture(count: 2) { store.beginUndoGroup(); set(0) }
             }
-            Text(formatHzShort(GraphicSound.freqs[index])).font(.pixel(11)).foregroundStyle(.secondary)
+            Text(formatHzShort(GraphicSound.freqs[slot])).font(.pixel(11)).foregroundStyle(.secondary)
         }
         .accessibilityElement()
-        .accessibilityLabel("\(formatHz(GraphicSound.freqs[index]))")
+        .accessibilityLabel("\(formatHz(GraphicSound.freqs[slot]))")
         .accessibilityValue(formatDb(gain))
         .accessibilityAdjustableAction { dir in
             store.beginUndoGroup()
@@ -324,7 +349,8 @@ struct Fader: View {
     /// `doubled` is twice the target gain so values snap to 0.5 dB.
     private func set(_ doubled: Double) {
         let g = (doubled.rounded() / 2).clamped(to: -range...range)
-        store.mutate({ s in if index < s.bands.count { s.bands[index].gain_db = g } }, recordUndo: false)
+        guard let i = index else { return }
+        store.mutate({ s in if i < s.bands.count { s.bands[i].gain_db = g } }, recordUndo: false)
     }
 }
 
@@ -378,6 +404,7 @@ struct BandStrip: View {
                             HStack(spacing: 4) {
                                 Text("\(i + 1)").foregroundStyle(sel ? Palette.accent : Palette.ink)
                                 Text(formatHzShort(b.freq))
+                                if b.role != .none { Text(b.role.rawValue.uppercased()).foregroundStyle(Palette.accent) }
                                 if b.kind.hasGain { Text(String(format: "%+.1f", b.gain_db)).foregroundStyle(.secondary) }
                             }
                             .font(.pixel(11))
@@ -414,7 +441,13 @@ struct BandInspector: View {
             Toggle("Band \(index + 1)", isOn: Binding(get: { band.enabled }, set: { v in update { $0.enabled = v } }))
                 .toggleStyle(.checkbox)
                 .fontWeight(.semibold)
-            Picker("Type", selection: Binding(get: { band.kind }, set: { k in update { $0.kind = k } })) {
+            if band.role != .none {
+                Text(band.role.rawValue.uppercased())
+                    .font(.pixel(11))
+                    .foregroundStyle(Palette.accent)
+                    .help("Simple's \(band.role.rawValue) slider controls this band's gain. Changing its type makes it an ordinary band.")
+            }
+            Picker("Type", selection: Binding(get: { band.kind }, set: { k in update { $0.setKind(k) } })) {
                 ForEach(FilterType.common, id: \.self) { Text($0.label).tag($0) }
                 Divider()
                 ForEach(FilterType.advanced, id: \.self) { Text($0.label).tag($0) }

@@ -324,7 +324,7 @@ struct EqGraph: View {
 
     @ViewBuilder
     private func nodeMenu(idx: Int, band: BandParams) -> some View {
-        Picker("Type", selection: Binding(get: { band.kind }, set: { k in store.mutate { if idx < $0.bands.count { $0.bands[idx].kind = k } } })) {
+        Picker("Type", selection: Binding(get: { band.kind }, set: { k in store.mutate { if idx < $0.bands.count { $0.bands[idx].setKind(k) } } })) {
             ForEach(FilterType.common + FilterType.advanced, id: \.self) { Text($0.label).tag($0) }
         }
         Button(band.enabled ? "Turn Off" : "Turn On") { store.mutate { if idx < $0.bands.count { $0.bands[idx].enabled.toggle() } } }

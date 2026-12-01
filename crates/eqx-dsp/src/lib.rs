@@ -4,7 +4,7 @@ mod denormal;
 pub mod effects;
 pub mod spectrum;
 
-pub use biquad::{BandParams, BiquadState, ChannelMode, Coeffs, FilterType};
+pub use biquad::{BandParams, BandRole, BiquadState, ChannelMode, Coeffs, FilterType};
 pub use effects::{BassParams, CompressorParams, CrossfeedParams, EffectSpec, EffectState, ExciterParams, LoudnessParams, MAX_EFFECTS, MagicBoostParams, ParamInfo, TubeParams, WidenerParams};
 pub use chain::{balance_gains, db_to_lin, Chain, Correction, EqSettings, Limiter, MAX_BANDS, MAX_CORRECTION_BANDS};
 
