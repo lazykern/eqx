@@ -44,13 +44,34 @@ extension Font {
     }
 }
 
+enum UiStyle: String, CaseIterable, Sendable {
+    case classic, te, native
+}
+
+enum ColourCoding: String, CaseIterable, Sendable {
+    case param, accent
+
+    var label: String {
+        switch self {
+        case .param: return "Parameter colours"
+        case .accent: return "Single accent"
+        }
+    }
+}
+
 @Observable
 final class UiPrefs: @unchecked Sendable {
     static let shared = UiPrefs()
 
     private(set) var accent = "system"
+    private(set) var uiStyle: UiStyle = .classic
+    private(set) var colourCoding: ColourCoding = .param
+    private var uiOverride: UiStyle? = ProcessInfo.processInfo.environment["EQX_UI"].flatMap { UiStyle(rawValue: $0.lowercased()) }
 
-    private var dir: URL { URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/eqx") }
+    private var dir: URL {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        return URL(fileURLWithPath: home).appendingPathComponent(".config/eqx")
+    }
     private var url: URL { dir.appendingPathComponent("ui.toml") }
 
     init() { reload() }
@@ -61,18 +82,45 @@ final class UiPrefs: @unchecked Sendable {
 
     var isCustom: Bool { Color(hexString: accent) != nil }
 
+    func overrideUiStyle(_ style: UiStyle) {
+        uiOverride = style
+        uiStyle = style
+    }
+
     func reload() {
-        let value = Self.readValue("accent", in: (try? String(contentsOf: url, encoding: .utf8)) ?? "") ?? "system"
-        if value != accent { accent = value }
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let nextAccent = (Self.readValue("accent", in: text) ?? "system").lowercased()
+        if nextAccent != accent { accent = nextAccent }
+
+        let nextUi = uiOverride ?? Self.readValue("ui", in: text).flatMap { UiStyle(rawValue: $0.lowercased()) } ?? .classic
+        if nextUi != uiStyle { uiStyle = nextUi }
+
+        let nextCoding = Self.readValue("colour_coding", in: text).flatMap { ColourCoding(rawValue: $0.lowercased()) } ?? .param
+        if nextCoding != colourCoding { colourCoding = nextCoding }
     }
 
     func setAccent(_ value: String) {
         accent = value.lowercased()
+        setPref(key: "accent", value: accent)
+    }
+
+    func setUiStyle(_ value: UiStyle) {
+        uiOverride = nil
+        uiStyle = value
+        setPref(key: "ui", value: value.rawValue)
+    }
+
+    func setColourCoding(_ value: ColourCoding) {
+        colourCoding = value
+        setPref(key: "colour_coding", value: value.rawValue)
+    }
+
+    private func setPref(key: String, value: String) {
         var text = (try? String(contentsOf: url, encoding: .utf8)) ?? legacyTheme().map { "theme = \"\($0)\"\n" } ?? ""
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        let line = "accent = \"\(accent)\""
+        let line = "\(key) = \"\(value)\""
         lines.removeAll { $0.trimmingCharacters(in: .whitespaces).isEmpty }
-        if let i = lines.firstIndex(where: { Self.key(of: $0) == "accent" }) {
+        if let i = lines.firstIndex(where: { Self.key(of: $0) == key }) {
             lines[i] = line
         } else {
             lines.append(line)

@@ -1,0 +1,794 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Presets Manager Page
+
+struct TePresetsManagePage: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: TeUiState
+    var kind: PresetKind
+    var onClose: () -> Void
+
+    var body: some View {
+        let fx = kind == .fx
+        let list = store.presetsList(for: kind)
+        let cur = store.currentPresetName(for: kind)
+        let own = list.filter { store.isUserPreset($0, kind: kind) }
+        let builtIn = list.filter { !store.isUserPreset($0, kind: kind) }
+        let _ = store.pinRevision
+
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Text(fx ? "Effect presets" : "EQ presets")
+                    .font(TeFont.body).foregroundStyle(TeColor.text)
+                Text(fx
+                     ? "An effect preset sets the effects chain. Loading one never changes the EQ."
+                     : "An EQ preset sets one EQ type and its bands. Loading one changes only that type.")
+                    .font(TeFont.body).foregroundStyle(TeColor.mid).lineLimit(1)
+                Spacer()
+                if !fx {
+                    TeButton(title: "Import preset…") {
+                        NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
+                    }
+                }
+                TeButton(title: "+ Save current as…") {
+                    ui.overlay = .save(kind)
+                }
+                TeButton(title: "Done", action: onClose)
+            }
+            .padding(.horizontal, 24)
+            .frame(height: 40)
+            Rectangle().fill(TeColor.line).frame(height: 1)
+
+            ScrollView {
+                HStack(alignment: .top, spacing: 40) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        TeSectionHeader(fx ? "Your effect presets" : "Your EQ presets")
+                        if own.isEmpty {
+                            Text("None yet. Save the current \(fx ? "effects" : "EQ") to make one.")
+                                .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                .padding(10)
+                        } else {
+                            ForEach(own, id: \.self) { name in
+                                presetRow(name, isOwn: true, isPlaying: cur == name)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        TeSectionHeader("Built in")
+                        ForEach(builtIn, id: \.self) { name in
+                            presetRow(name, isOwn: false, isPlaying: cur == name)
+                        }
+                        Text("Built-in presets can be pinned but not deleted.")
+                            .font(TeFont.body).foregroundStyle(TeColor.dim)
+                            .padding(10)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 18)
+            }
+        }
+    }
+
+    private func presetRow(_ name: String, isOwn: Bool, isPlaying: Bool) -> some View {
+        let pinned = PinnedPresets.isPinned(name, kind: kind)
+        return HStack(spacing: 12) {
+            Circle().fill(isPlaying ? TeColor.text : Color.clear).frame(width: 7, height: 7)
+
+            Button {
+                store.loadPreset(name, kind: kind)
+                onClose()
+                ui.showToast("\(kind == .fx ? "Effects" : "EQ"): \(name) loaded")
+            } label: {
+                HStack(spacing: 10) {
+                    TeMarquee(text: name, font: TeFont.body, color: isPlaying ? TeColor.text : TeColor.mid)
+                    if isPlaying {
+                        Text("Playing").font(TeFont.body).foregroundStyle(TeColor.dim)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+
+            Text(store.presetNote(name, kind: kind))
+                .font(TeFont.body)
+                .foregroundStyle(TeColor.mid)
+                .frame(width: 110, alignment: .trailing)
+
+            TeButton(title: pinned ? "Pinned" : "Pin", isOn: pinned, small: true, width: 80) {
+                store.togglePin(name, kind: kind)
+                ui.showToast(pinned ? "\(name) unpinned" : "\(name) pinned to the menu bar")
+            }
+
+            if isOwn {
+                TeButton(title: "Delete", small: true) {
+                    ui.overlay = .delete(name, kind)
+                }
+            } else {
+                Color.clear.frame(width: 58, height: 1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(isPlaying ? TeColor.sel : Color.clear)
+    }
+}
+
+// MARK: - Modal Overlay Host
+
+struct TeOverlayHost: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: TeUiState
+    var overlay: TeOverlay
+    var onClose: () -> Void
+
+    var body: some View {
+        VStack {
+            switch overlay {
+            case .palette:
+                TeCommandPalette(store: store, ui: ui, onClose: onClose)
+                    .padding(.top, 90)
+            case .save(let kind):
+                TeSavePresetSheet(store: store, ui: ui, kind: kind, onClose: onClose)
+                    .padding(.top, 44)
+            case .import:
+                TeImportPresetSheet(store: store, ui: ui, onClose: onClose)
+                    .padding(.top, 44)
+            case .delete(let name, let kind):
+                TeDeletePresetSheet(store: store, ui: ui, name: name, kind: kind, onClose: onClose)
+                    .padding(.top, 44)
+            case .setup:
+                TeSetupSheet(store: store, onClose: onClose)
+                    .padding(.top, 44)
+            case .about:
+                TeAboutSheet(onClose: onClose)
+                    .padding(.top, 44)
+            }
+            Spacer()
+        }
+    }
+}
+
+// MARK: - Command Palette (⌘K)
+
+struct TeCommandPalette: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: TeUiState
+    var onClose: () -> Void
+
+    @State private var query = ""
+    @State private var selectedIndex = 0
+    @State private var monitor: Any? = nil
+    @FocusState private var searchFocused: Bool
+
+    private struct ActionItem: Identifiable {
+        var id: String { "\(category)|\(label)" }
+        var category: String
+        var label: String
+        var shortcut: String
+        var matchMask: [Bool] = []
+        var run: () -> Void
+    }
+
+    private func buildActions() -> [ActionItem] {
+        var out: [ActionItem] = []
+        let setPage: (Page) -> Void = { p in
+            NotificationCenter.default.post(name: .eqxSelectPage, object: p)
+            ui.manageKind = nil
+        }
+
+        for (i, p) in Page.allCases.enumerated() {
+            out.append(ActionItem(category: "Go to", label: p == .headphones ? "Headphones" : p.short, shortcut: "⌘ \(i + 1)") { setPage(p) })
+        }
+        for mode in SoundMode.allCases {
+            out.append(ActionItem(category: "EQ", label: "EQ: \(mode.rawValue)", shortcut: "") {
+                setPage(.sound); store.setSoundMode(mode)
+            })
+        }
+        if store.eqType != .parametric {
+            out.append(ActionItem(category: "EQ", label: "Copy to Parametric", shortcut: "") {
+                setPage(.sound); store.copyToParametric()
+            })
+        }
+        for n in [10, 15, 31] {
+            out.append(ActionItem(category: "EQ", label: "Graphic \(n) bands", shortcut: "") {
+                setPage(.sound); store.setGraphicCount(n)
+            })
+        }
+        out.append(ActionItem(category: "Settings", label: store.settings.graphic_compensation ? "Stop matching graphic sliders exactly" : "Match graphic sliders exactly", shortcut: "") {
+            store.setGraphicCompensation(!store.settings.graphic_compensation)
+        })
+        out.append(ActionItem(category: "eqx", label: store.settings.bypass ? "Turn eqx on" : "Turn eqx off", shortcut: "⌃ ⌥ ⌘ E") {
+            store.toggleEnabled()
+        })
+        if !store.undoStack.isEmpty {
+            out.append(ActionItem(category: "Edit", label: "Undo", shortcut: "⌘ Z") { store.undo() })
+        }
+        if !store.redoStack.isEmpty {
+            out.append(ActionItem(category: "Edit", label: "Redo", shortcut: "⇧ ⌘ Z") { store.redo() })
+        }
+        out.append(ActionItem(category: "EQ", label: store.resetActiveEqLabel, shortcut: "⌘ ⌫") {
+            store.resetActiveEq()
+            ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
+        })
+        out.append(ActionItem(category: "Sound", label: store.comparing ? "Stop A/B compare" : "Start A/B compare", shortcut: "⌘ B") {
+            setPage(.sound); store.toggleCompareSlot()
+        })
+        if store.comparing {
+            let slot = store.compareIsB ? "B" : "A"
+            let other = store.compareIsB ? "A" : "B"
+            out.append(ActionItem(category: "Sound", label: "Copy \(slot) to \(other)", shortcut: "") { store.copyCurrentToOtherSlot() })
+        }
+        out.append(ActionItem(category: "Sound", label: store.levelMatch ? "Don't match loudness in A/B" : "Match loudness in A/B", shortcut: "") {
+            store.setLevelMatch(!store.levelMatch)
+        })
+        for r in [6, 12, 24] {
+            out.append(ActionItem(category: "Sound", label: "Graph range ±\(r) dB", shortcut: "") { ui.dbRange = Double(r) })
+        }
+        out.append(ActionItem(category: "Sound", label: store.settings.auto_preamp ? "Turn off auto preamp" : "Turn on auto preamp", shortcut: "") {
+            store.mutate { $0.auto_preamp.toggle() }
+        })
+        out.append(ActionItem(category: "EQ preset", label: "Save EQ preset…", shortcut: "⌘ S") {
+            ui.overlay = .save(.eq)
+        })
+        out.append(ActionItem(category: "Effect preset", label: "Save effect preset…", shortcut: "") {
+            ui.overlay = .save(.fx)
+        })
+        out.append(ActionItem(category: "EQ", label: "Copy as ParametricEQ.txt", shortcut: "⇧ ⌘ C") {
+            let n = store.copyParametricToClipboard()
+            ui.showToast("Copied \(n) filters as ParametricEQ.txt")
+        })
+        out.append(ActionItem(category: "EQ preset", label: "Import EQ preset from a file…", shortcut: "⌘ I") {
+            NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
+        })
+        out.append(ActionItem(category: "EQ preset", label: "Manage EQ presets", shortcut: "") {
+            setPage(.sound); ui.manageKind = .eq
+        })
+        out.append(ActionItem(category: "Effect preset", label: "Manage effect presets", shortcut: "") {
+            setPage(.effects); ui.manageKind = .fx
+        })
+
+        for p in store.eqPresets {
+            out.append(ActionItem(category: "EQ preset", label: "Load EQ preset \(p)", shortcut: "") { store.loadPreset(p, kind: .eq) })
+            let pin = PinnedPresets.isPinned(p, kind: .eq)
+            out.append(ActionItem(category: "EQ preset", label: "\(pin ? "Unpin" : "Pin") EQ preset \(p)", shortcut: "") { store.togglePin(p, kind: .eq) })
+        }
+        for p in store.fxPresets {
+            out.append(ActionItem(category: "Effect preset", label: "Load effect preset \(p)", shortcut: "") { store.loadPreset(p, kind: .fx) })
+            let pin = PinnedPresets.isPinned(p, kind: .fx)
+            out.append(ActionItem(category: "Effect preset", label: "\(pin ? "Unpin" : "Pin") effect preset \(p)", shortcut: "") { store.togglePin(p, kind: .fx) })
+        }
+        for (i, fx) in store.settings.effects.enumerated() {
+            out.append(ActionItem(category: "Effect", label: "\(fx.isEnabled ? "Turn off" : "Turn on") \(fx.title.lowercased())", shortcut: "") {
+                store.setEffectEnabled(at: i, on: !fx.isEnabled)
+            })
+        }
+        let inChain = Set(store.settings.effects.map(\.kind))
+        for k in EffectKind.builtins where !inChain.contains(k) {
+            out.append(ActionItem(category: "Effect", label: "Add \(k.title.lowercased())", shortcut: "") { store.setEffect(k, on: true) })
+        }
+        for o in store.outputs {
+            out.append(ActionItem(category: "Output", label: "Play through \(o.name)", shortcut: "") { store.setOutput(o.uid) })
+        }
+        for app in store.apps {
+            let muted = app.controlled && app.gain == 0
+            out.append(ActionItem(category: "App", label: "\(muted ? "Unmute" : "Mute") \(app.label)", shortcut: "") { store.toggleAppMute(app) })
+            if app.controlled || abs(app.gain - 1.0) > 0.01 {
+                out.append(ActionItem(category: "App", label: "Reset \(app.label) to 100%", shortcut: "") { store.clearApp(key: app.key) })
+            }
+        }
+        out.append(ActionItem(category: "eqx", label: "Open eqx in Terminal", shortcut: "") { store.openTerminalEditor() })
+        return out
+    }
+
+    private func filtered() -> [ActionItem] {
+        let all = buildActions()
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.isEmpty { return all }
+        return all.compactMap { item -> (Int, ActionItem)? in
+            if let (sc, mask) = fuzzyScore(query: q, target: item.label) {
+                if q.count < 3 || sc >= q.count * 2 {
+                    var copy = item; copy.matchMask = mask
+                    return (sc, copy)
+                }
+            }
+            if let (sc, _) = fuzzyScore(query: q, target: "\(item.category) \(item.label)") {
+                if q.count < 3 || sc >= q.count * 2 + 5 {
+                    return (sc - 5, item)
+                }
+            }
+            return nil
+        }
+        .sorted { $0.0 > $1.0 }
+        .map(\.1)
+    }
+
+    private func fuzzyScore(query: String, target: String) -> (Int, [Bool])? {
+        let qChars = Array(query)
+        let tChars = Array(target.lowercased())
+        var mask = Array(repeating: false, count: tChars.count)
+        var qi = 0
+        var score = 0
+        var last = -2
+        for (j, c) in tChars.enumerated() where qi < qChars.count && c == qChars[qi] {
+            score += (j == last + 1 ? 3 : 1) + (j == 0 || tChars[j - 1] == " " ? 2 : 0)
+            last = j
+            mask[j] = true
+            qi += 1
+        }
+        return qi == qChars.count ? (score, mask) : nil
+    }
+
+    var body: some View {
+        let items = filtered()
+        let bounded = Array(items.prefix(60))
+        let clampedSel = min(selectedIndex, max(0, bounded.count - 1))
+
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                TePictogram(kind: .search, color: TeColor.dim)
+                TextField("Search every action", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(TeFont.big)
+                    .foregroundStyle(TeColor.text)
+                    .focused($searchFocused)
+                TeKeycap(symbol: "Esc")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            Rectangle().fill(TeColor.line).frame(height: 1)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if bounded.isEmpty {
+                            HStack {
+                                Text("Nothing matches.")
+                                    .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                        } else {
+                            ForEach(Array(bounded.enumerated()), id: \.offset) { idx, item in
+                                let sel = idx == clampedSel
+                                Button {
+                                    onClose()
+                                    item.run()
+                                } label: {
+                                    HStack(spacing: 14) {
+                                        Text(item.category)
+                                            .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                            .frame(width: 90, alignment: .leading)
+                                        highlightedLabel(item.label, mask: item.matchMask, selected: sel)
+                                        Spacer()
+                                        if !item.shortcut.isEmpty {
+                                            HStack(spacing: 3) {
+                                                ForEach(item.shortcut.split(separator: " ").map(String.init), id: \.self) { k in
+                                                    TeKeycap(symbol: k)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 28)
+                                    .background(sel ? Color(hex: 0x202024) : Color.clear)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .onHover { inside in if inside { selectedIndex = idx } }
+                                .id(idx)
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(maxHeight: 364)
+                .onChange(of: clampedSel) { _, idx in proxy.scrollTo(idx, anchor: .center) }
+            }
+
+            Rectangle().fill(TeColor.line).frame(height: 1)
+            HStack(spacing: 18) {
+                Text("↑ ↓ to move").font(TeFont.body).foregroundStyle(TeColor.dim)
+                Text("↵ to run").font(TeFont.body).foregroundStyle(TeColor.dim)
+                Spacer()
+                Text("\(items.count) actions").font(TeFont.body).foregroundStyle(TeColor.dim)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .frame(width: 620)
+        .background(TeColor.canvas)
+        .overlay(Rectangle().strokeBorder(Color(hex: 0x34343A), lineWidth: 1))
+        .onChange(of: query) { _, _ in selectedIndex = 0 }
+        .onAppear {
+            searchFocused = true
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+                if ev.keyCode == 125 { // Down
+                    selectedIndex = min(max(0, bounded.count - 1), selectedIndex + 1)
+                    return nil
+                }
+                if ev.keyCode == 126 { // Up
+                    selectedIndex = max(0, selectedIndex - 1)
+                    return nil
+                }
+                if ev.keyCode == 36 || ev.keyCode == 76 { // Return
+                    if clampedSel < bounded.count {
+                        let chosen = bounded[clampedSel]
+                        onClose()
+                        chosen.run()
+                    }
+                    return nil
+                }
+                if ev.keyCode == 53 { // Esc
+                    onClose()
+                    return nil
+                }
+                return ev
+            }
+        }
+        .onDisappear {
+            if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+        }
+    }
+
+    private func highlightedLabel(_ text: String, mask: [Bool], selected: Bool) -> some View {
+        let chars = Array(text)
+        var attr = AttributedString()
+        for (i, ch) in chars.enumerated() {
+            var seg = AttributedString(String(ch))
+            let hit = i < mask.count && mask[i]
+            seg.foregroundColor = hit ? TeColor.text : (selected ? TeColor.text : TeColor.mid)
+            if hit { seg.underlineStyle = .single }
+            attr.append(seg)
+        }
+        return Text(attr).font(TeFont.body).lineLimit(1)
+    }
+}
+
+// MARK: - Save Preset Sheet (⌘S)
+
+struct TeSavePresetSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: TeUiState
+    var kind: PresetKind
+    var onClose: () -> Void
+
+    @State private var name = ""
+    @FocusState private var nameFocused: Bool
+
+    private var summary: String {
+        if kind == .fx {
+            let n = store.settings.effects.count
+            return n > 0
+                ? "Saves these \(n) effect\(n == 1 ? "" : "s") in order, with their settings. The EQ and headphone correction aren't included."
+                : "Saves an empty effects chain. The EQ and headphone correction aren't included."
+        }
+        return "Saves the \(store.eqType.label) EQ and its preamp. Effects and headphone correction aren't included."
+    }
+
+    var body: some View {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let list = store.presetsList(for: kind)
+        let collision = !trimmed.isEmpty && list.contains(trimmed)
+        let collisionOwn = collision && store.isUserPreset(trimmed, kind: kind)
+
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Save \(kind == .fx ? "effect" : "EQ") preset")
+                .font(TeFont.big).foregroundStyle(TeColor.text)
+            Text(summary)
+                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .padding(.top, 6)
+
+            Text("Name").font(TeFont.body).foregroundStyle(TeColor.dim).padding(.top, 14)
+
+            TextField("", text: $name)
+                .textFieldStyle(.plain)
+                .font(TeFont.big)
+                .foregroundStyle(TeColor.text)
+                .focused($nameFocused)
+                .padding(.horizontal, 10)
+                .frame(height: 40)
+                .background(TeColor.canvas)
+                .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                .padding(.top, 4)
+                .onSubmit {
+                    if !trimmed.isEmpty && !collision { save(trimmed) }
+                }
+
+            if collision {
+                Text(collisionOwn
+                     ? "You already have an \(kind == .fx ? "effect" : "EQ") preset called \(trimmed). Replace it, or keep both?"
+                     : "\(trimmed) is a built-in \(kind == .fx ? "effect" : "EQ") preset and can't be replaced. Keep both?")
+                    .font(TeFont.body).foregroundStyle(TeColor.text)
+                    .padding(.top, 12)
+            }
+
+            HStack(spacing: 10) {
+                Spacer()
+                TeButton(title: "Cancel", action: onClose)
+                if collision {
+                    if collisionOwn {
+                        TeButton(title: "Replace") { save(trimmed) }
+                    }
+                    TeButton(title: "Keep both", isOn: true) {
+                        save(store.uniquePresetName(base: trimmed, kind: kind))
+                    }
+                } else {
+                    TeButton(title: "Save", isOn: true, disabled: trimmed.isEmpty) {
+                        save(trimmed)
+                    }
+                }
+            }
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(width: 480)
+        .background(TeColor.canvas)
+        .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
+        .onAppear {
+            let root = store.currentPresetName(for: kind) ?? "My preset"
+            name = store.uniquePresetName(base: root, kind: kind)
+            nameFocused = true
+        }
+    }
+
+    private func save(_ finalName: String) {
+        store.savePreset(finalName, kind: kind)
+        onClose()
+        ui.showToast("\(kind == .fx ? "Effect" : "EQ") preset \(finalName) saved")
+    }
+}
+
+// MARK: - Import EQ Preset Sheet (⌘I)
+
+struct TeImportPresetSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: TeUiState
+    var onClose: () -> Void
+
+    @State private var name = ""
+    @FocusState private var nameFocused: Bool
+
+    var body: some View {
+        let preview = ui.importPreview
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let list = store.eqPresets
+        let collision = !trimmed.isEmpty && list.contains(trimmed)
+        let collisionOwn = collision && store.isUserPreset(trimmed, kind: .eq)
+
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Import EQ preset").font(TeFont.big).foregroundStyle(TeColor.text)
+
+            if let preview {
+                Text("\(preview.fileName). Creates an EQ preset from an EqualizerAPO or ParametricEQ.txt file. Its filters become Parametric bands.")
+                    .font(TeFont.body).foregroundStyle(TeColor.mid)
+                    .padding(.top, 6)
+
+                Text("Name").font(TeFont.body).foregroundStyle(TeColor.dim).padding(.top, 14)
+
+                TextField("", text: $name)
+                    .textFieldStyle(.plain)
+                    .font(TeFont.big)
+                    .foregroundStyle(TeColor.text)
+                    .focused($nameFocused)
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
+                    .background(TeColor.canvas)
+                    .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                    .padding(.top, 4)
+
+                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(TeFormat.db(preview.preampDb))")
+                    .font(TeFont.body).foregroundStyle(TeColor.mid)
+                    .padding(.top, 8)
+
+                ForEach(preview.warnings, id: \.self) { w in
+                    HStack(spacing: 8) {
+                        Text("Warning").font(TeFont.body).foregroundStyle(TeColor.text)
+                            .padding(.horizontal, 6).padding(.vertical, 1).background(TeColor.faint)
+                        Text(w).font(TeFont.body).foregroundStyle(TeColor.text)
+                    }
+                    .padding(.top, 8)
+                }
+            }
+
+            if collision {
+                Text(collisionOwn
+                     ? "You already have an EQ preset called \(trimmed). Replace it, or keep both?"
+                     : "\(trimmed) is a built-in EQ preset and can't be replaced. Keep both?")
+                    .font(TeFont.body).foregroundStyle(TeColor.text)
+                    .padding(.top, 12)
+            }
+
+            HStack(spacing: 10) {
+                Spacer()
+                TeButton(title: "Cancel", action: onClose)
+                if let preview {
+                    if collision {
+                        if collisionOwn {
+                            TeButton(title: "Replace") { performImport(name: trimmed, text: preview.text, overwrite: true) }
+                        }
+                        TeButton(title: "Keep both", isOn: true) {
+                            performImport(name: store.uniquePresetName(base: trimmed, kind: .eq), text: preview.text, overwrite: false)
+                        }
+                    } else {
+                        TeButton(title: "Import", isOn: true, disabled: trimmed.isEmpty) {
+                            performImport(name: trimmed, text: preview.text, overwrite: false)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(width: 480)
+        .background(TeColor.canvas)
+        .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
+        .onAppear {
+            name = ui.importPreview?.name ?? ""
+            nameFocused = true
+        }
+    }
+
+    private func performImport(name finalName: String, text: String, overwrite: Bool) {
+        store.importPreset(name: finalName, text: text, overwrite: overwrite) { r in
+            if let r, r.ok {
+                store.loadPreset(finalName, kind: .eq)
+                ui.importPreview = nil
+                onClose()
+                let nw = r.warnings?.count ?? 0
+                ui.showToast("\(finalName) imported" + (nw > 0 ? " with \(nw) warning\(nw == 1 ? "" : "s")" : ""))
+            }
+        }
+    }
+}
+
+// MARK: - Delete Preset Alert Sheet
+
+struct TeDeletePresetSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: TeUiState
+    var name: String
+    var kind: PresetKind
+    var onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Delete \(name)?").font(TeFont.big).foregroundStyle(TeColor.text)
+            Text("The \(kind == .fx ? "effect" : "EQ") preset is removed from your list, the menu bar and any output that loads it.")
+                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .padding(.top, 8)
+            HStack(spacing: 10) {
+                Spacer()
+                TeButton(title: "Cancel", action: onClose)
+                TeButton(title: "Delete", isOn: true) {
+                    store.deletePreset(name, kind: kind)
+                    onClose()
+                    ui.showToast("\(name) deleted")
+                }
+            }
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(width: 480)
+        .background(TeColor.canvas)
+        .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
+    }
+}
+
+// MARK: - Setup Assistant & About Sheets
+
+struct TeSetupSheet: View {
+    @Bindable var store: EqxStore
+    var onClose: () -> Void
+
+    var body: some View {
+        let permOk = store.engine.state != .no_permission
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Set up eqx").font(TeFont.big).foregroundStyle(TeColor.text)
+            Text("Three steps. You can change all of them later.")
+                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .padding(.top, 6)
+                .padding(.bottom, 12)
+
+            stepRow(
+                num: 1,
+                title: "Let eqx hear system audio",
+                sub: permOk ? "Allowed" : "Not allowed yet"
+            ) {
+                if permOk {
+                    HStack(spacing: 8) {
+                        TeLed(on: true)
+                        Text("Done").font(TeFont.body).foregroundStyle(TeColor.text)
+                    }
+                } else {
+                    TeButton(title: "Open System Settings") {
+                        store.perform(.openPrivacySettings)
+                    }
+                }
+            }
+
+            stepRow(
+                num: 2,
+                title: "Your headphones",
+                sub: store.settings.correction.map { "\($0.name) correction" } ?? "No correction yet"
+            ) {
+                TeButton(title: "Choose…") {
+                    onClose()
+                    NotificationCenter.default.post(name: .eqxSelectPage, object: Page.headphones)
+                }
+            }
+
+            stepRow(
+                num: 3,
+                title: "Start at login",
+                sub: store.startAtLogin ? "On" : "Off"
+            ) {
+                TeButton(title: "Start at login", isOn: store.startAtLogin, hasLed: true, ledOn: store.startAtLogin) {
+                    store.setStartAtLogin(!store.startAtLogin)
+                }
+            }
+
+            HStack {
+                Spacer()
+                TeButton(title: "Done", isOn: true, action: onClose)
+            }
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(width: 480)
+        .background(TeColor.canvas)
+        .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
+    }
+
+    private func stepRow<Action: View>(num: Int, title: String, sub: String, @ViewBuilder action: () -> Action) -> some View {
+        HStack(spacing: 14) {
+            Text("\(num)").font(TeFont.body).foregroundStyle(TeColor.dim).frame(width: 16, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(TeFont.body).foregroundStyle(TeColor.text)
+                Text(sub).font(TeFont.body).foregroundStyle(TeColor.mid)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            action()
+        }
+        .frame(height: 52)
+        .overlay(alignment: .top) { Rectangle().fill(TeColor.line).frame(height: 1) }
+    }
+}
+
+struct TeAboutSheet: View {
+    var onClose: () -> Void
+
+    var body: some View {
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1"
+        VStack(alignment: .leading, spacing: 0) {
+            Text("eqx").font(TeFont.big).foregroundStyle(TeColor.text)
+            Text("Version \(version)").font(TeFont.body).foregroundStyle(TeColor.mid).padding(.top, 6)
+            Text("A system-wide equalizer for macOS.").font(TeFont.body).foregroundStyle(TeColor.mid)
+            HStack {
+                Spacer()
+                TeButton(title: "OK", isOn: true, action: onClose)
+            }
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(width: 320)
+        .background(TeColor.canvas)
+        .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
+    }
+}

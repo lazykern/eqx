@@ -5,8 +5,20 @@ struct MenuHeaderView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("eqx").font(.pixel(22)).foregroundStyle(Palette.ink)
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("eqx").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.primary)
+                    if store.connected {
+                        let eq = store.eqPresetLabel
+                        let fx = store.fxPresetLabel
+                        if eq == fx {
+                            Text(eq).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        } else {
+                            Text("EQ: \(eq)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text("Effects: \(fx)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
                 Spacer()
                 if store.connected && !store.settings.bypass { OutputMeter(store: store) }
                 Toggle("Enabled", isOn: Binding(get: { !store.settings.bypass }, set: { store.setEnabled($0) }))
@@ -15,11 +27,10 @@ struct MenuHeaderView: View {
                     .disabled(!store.connected)
                     .help("Turn eqx on or off (⌃⌥⌘E)")
             }
-            .frame(height: 30)
             ForEach(store.notices) { NoticeLine(notice: $0) }
         }
         .padding(.leading, 24).padding(.trailing, 16)
-        .padding(.bottom, store.notices.isEmpty ? 0 : 6)
+        .padding(.vertical, 4)
     }
 }
 

@@ -57,6 +57,13 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let i = CommandLine.arguments.firstIndex(of: "--write-iconset"), i + 1 < CommandLine.arguments.count {
             exit(PixelArt.writeIconset(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) ? 0 : 1)
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--ui"), i + 1 < CommandLine.arguments.count,
+           let style = UiStyle(rawValue: CommandLine.arguments[i + 1].lowercased()) {
+            UiPrefs.shared.overrideUiStyle(style)
+        } else if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--ui=") }),
+                  let style = UiStyle(rawValue: String(arg.dropFirst("--ui=".count)).lowercased()) {
+            UiPrefs.shared.overrideUiStyle(style)
+        }
         let app = NSApplication.shared
         let delegate = EqxUiApp()
         delegate.isAgent = CommandLine.arguments.contains("--agent")
@@ -209,7 +216,10 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let controller = StatusMenuController(store: store)
         controller.onOpenEditor = { [weak self] page in
-            if let page { UserDefaults.standard.set(page.rawValue, forKey: "page") }
+            if let page {
+                UserDefaults.standard.set(page.rawValue, forKey: "page")
+                NotificationCenter.default.post(name: .eqxSelectPage, object: page)
+            }
             DispatchQueue.main.async { self?.openWindow() }
         }
         controller.onClose = { [weak self] in
@@ -243,14 +253,14 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let host = NSHostingController(rootView: StudioView(store: store))
+        let host = NSHostingController(rootView: EqxRootView(store: store))
         host.sceneBridgingOptions = []
         let w = NSWindow(contentViewController: host)
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.backgroundColor = .black
-        w.setContentSize(NSSize(width: 1040, height: 720))
+        w.setContentSize(NSSize(width: 1120, height: 760))
         w.minSize = NSSize(width: 820, height: 560)
         w.title = "eqx"
         w.setFrameAutosaveName("eqxMainWindow")
@@ -261,4 +271,12 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
         window = w
     }
+}
+
+extension Notification.Name {
+    static let eqxSelectPage = Notification.Name("eqxSelectPage")
+    static let eqxAbout = Notification.Name("eqxAbout")
+    static let eqxImportPreset = Notification.Name("eqxImportPreset")
+    static let eqxCopyParametric = Notification.Name("eqxCopyParametric")
+    static let eqxOpenSettings = Notification.Name("eqxOpenSettings")
 }
