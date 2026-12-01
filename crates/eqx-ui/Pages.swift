@@ -225,7 +225,7 @@ struct HeadphonesPage: View {
             } header: {
                 Text("Outputs")
             } footer: {
-                Text("The menu next to each output picks a sound preset to load whenever that output becomes active.")
+                Text("Click an output to play through it. The menu next to each one picks a sound preset to load whenever that output becomes active.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -260,14 +260,20 @@ struct OutputRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: output.is_default ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(output.is_default ? Color.accentColor : .secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(output.name).lineLimit(1)
-                Text(store.corrections[output.uid].map { "Correction: \($0.name)" } ?? "No correction")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 12) {
+                DeviceIcon(symbol: DeviceIcon.symbol(for: output.name), selected: output.is_default)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(output.name).lineLimit(1)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
             }
-            Spacer()
+            .contentShape(Rectangle())
+            .onTapGesture { if !output.is_default { store.setOutput(output.uid) } }
+            .help(output.is_default ? "Playing through this output" : "Click to play through this output")
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(output.is_default ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { store.setOutput(output.uid) }
             Picker("Sound on connect", selection: Binding(get: { store.deviceProfiles[output.uid] ?? "" }, set: { v in
                 store.setDeviceProfile(uid: output.uid, preset: v.isEmpty ? nil : v)
             })) {
@@ -278,15 +284,12 @@ struct OutputRow: View {
             .labelsHidden()
             .frame(width: 190)
             .help("Sound preset to load when this output becomes active")
-            Group {
-                if output.is_default {
-                    Text("Active").foregroundStyle(.secondary)
-                } else {
-                    Button("Use") { store.setOutput(output.uid) }
-                }
-            }
-            .frame(width: 56)
         }
+    }
+
+    private var subtitle: String {
+        let c = store.corrections[output.uid].map { "Correction: \($0.name)" } ?? "No correction"
+        return output.is_default ? "In use · \(c)" : c
     }
 }
 

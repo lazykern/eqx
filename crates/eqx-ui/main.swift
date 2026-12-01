@@ -18,28 +18,13 @@ final class GlobalHotKey {
     }
 }
 
-final class MenuPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-}
-
-/// Hosting view that reports size changes so the panel can stay pinned under the menu bar icon.
-final class SizingHostingView<V: View>: NSHostingView<V> {
-    var onResize: (() -> Void)?
-    override func invalidateIntrinsicContentSize() {
-        super.invalidateIntrinsicContentSize()
-        DispatchQueue.main.async { [weak self] in self?.onResize?() }
-    }
-}
-
 @main
 @MainActor
 final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let store = EqxStore()
     var window: NSWindow?
     var statusItem: NSStatusItem?
-    var panel: MenuPanel?
-    var panelHost: SizingHostingView<AnyView>?
-    var outsideClickMonitor: Any?
+    var statusMenu: StatusMenuController?
     var isAgent = false
     var managed = false
     var hotKey: GlobalHotKey?
@@ -90,7 +75,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.endTransientModes(sync: false)
         if isAgent {
             NSApp.setActivationPolicy(.accessory)
-            if panel?.isVisible != true { store.stop() }
+            store.stop()
         }
     }
 
@@ -178,101 +163,24 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.action = #selector(togglePopover(_:))
-        item.button?.target = self
         statusItem = item
         updateIcon()
         iconTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.updateIcon() }
         }
-        let host = SizingHostingView(rootView: AnyView(PopoverView(store: store, onOpenEditor: { [weak self] in
-            self?.hidePanel()
-            self?.openWindow()
-        })))
-        host.onResize = { [weak self] in self?.positionPanel() }
-        host.translatesAutoresizingMaskIntoConstraints = false
-        let container: NSView
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.cornerRadius = 12
-            let wrap = NSView()
-            wrap.addSubview(host)
-            glass.contentView = wrap
-            glass.wantsLayer = true
-            glass.layer?.cornerRadius = 12
-            glass.layer?.cornerCurve = .continuous
-            glass.layer?.masksToBounds = true
-            container = glass
-        } else {
-            let effect = NSVisualEffectView()
-            effect.material = .menu
-            effect.state = .active
-            effect.blendingMode = .behindWindow
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = 10
-            effect.layer?.cornerCurve = .continuous
-            effect.layer?.masksToBounds = true
-            effect.addSubview(host)
-            container = effect
+        let controller = StatusMenuController(store: store)
+        controller.onOpenEditor = { [weak self] page in
+            if let page { UserDefaults.standard.set(page.rawValue, forKey: "page") }
+            DispatchQueue.main.async { self?.openWindow() }
         }
-        let parent = host.superview!
-        NSLayoutConstraint.activate([
-            host.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
-            host.topAnchor.constraint(equalTo: parent.topAnchor),
-            host.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
-        ])
-        let p = MenuPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 400), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        p.isFloatingPanel = true
-        p.level = .popUpMenu
-        p.backgroundColor = .clear
-        p.isOpaque = false
-        p.hasShadow = true
-        p.hidesOnDeactivate = false
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        p.contentView = container
-        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: p, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let panel = self.panel, panel.isVisible else { return }
-                if NSApp.keyWindow == nil || NSApp.keyWindow === self.window { self.hidePanel() }
+        controller.onClose = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.window?.isVisible != true else { return }
+                self.store.stop()
             }
         }
-        panel = p
-        panelHost = host
-    }
-
-    private func positionPanel() {
-        guard let panel, let host = panelHost, let button = statusItem?.button, let bw = button.window else { return }
-        let size = host.fittingSize
-        let anchor = bw.convertToScreen(button.convert(button.bounds, to: nil))
-        let screen = bw.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-        var x = anchor.minX - 4
-        x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
-        let barBottom = bw.screen.map { $0.visibleFrame.maxY } ?? anchor.minY
-        let y = min(barBottom, anchor.minY) - 2 - size.height
-        panel.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), display: true)
-        panel.invalidateShadow()
-    }
-
-    private func showPanel() {
-        guard let panel else { return }
-        store.start()
-        store.refreshAll()
-        positionPanel()
-        panel.makeKeyAndOrderFront(nil)
-        DispatchQueue.main.async { [weak self] in self?.statusItem?.button?.highlight(true) }
-        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.hidePanel() }
-        }
-    }
-
-    private func hidePanel() {
-        guard let panel, panel.isVisible else { return }
-        panel.orderOut(nil)
-        statusItem?.button?.highlight(false)
-        if let m = outsideClickMonitor { NSEvent.removeMonitor(m) }
-        outsideClickMonitor = nil
-        if window?.isVisible != true { store.stop() }
+        item.menu = controller.menu
+        statusMenu = controller
     }
 
     private var lastIconState: Int = -1
@@ -285,10 +193,6 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         img.accessibilityDescription = state == 0 ? "eqx on" : (state == 1 ? "eqx off" : "eqx not running")
         btn.image = img
         btn.appearsDisabled = state != 0
-    }
-
-    @objc private func togglePopover(_ sender: Any?) {
-        if panel?.isVisible == true { hidePanel() } else { showPanel() }
     }
 
     private func openWindow() {

@@ -86,9 +86,11 @@ final class EqxStore {
                 if !wasConnected && self.connected { self.refreshAll() }
             }
         }
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.refreshMetadata() }
         }
+        RunLoop.main.add(t, forMode: .common)
+        refreshTimer = t
     }
 
     func stop() {
@@ -144,30 +146,42 @@ final class EqxStore {
         fetchMetadata(includeSettings: Date().timeIntervalSince(lastLocalEdit) > 1.2 && !comparing && !holdBypass)
     }
 
+    func refreshNow() {
+        apply(Self.fetch(includeSettings: true, timeoutMs: 300))
+    }
+
+    private typealias Snapshot = (g: Response?, p: Response?, a: Response?, o: Response?, d: Response?, c: Response?)
+
+    nonisolated private static func fetch(includeSettings: Bool, timeoutMs: Int = 2000) -> Snapshot {
+        let t = timeoutMs
+        let p = SocketClient.call(["cmd": "list_presets"], timeoutMs: t)
+        guard p != nil else { return (nil, nil, nil, nil, nil, nil) }
+        return (includeSettings ? SocketClient.call(["cmd": "get"], timeoutMs: t) : nil, p,
+                SocketClient.call(["cmd": "list_apps"], timeoutMs: t), SocketClient.call(["cmd": "list_outputs"], timeoutMs: t),
+                SocketClient.call(["cmd": "list_device_profiles"], timeoutMs: t), SocketClient.call(["cmd": "list_corrections"], timeoutMs: t))
+    }
+
     private func fetchMetadata(includeSettings: Bool) {
         DispatchQueue.global(qos: .utility).async {
-            let g = includeSettings ? SocketClient.call(["cmd": "get"]) : nil
-            let p = SocketClient.call(["cmd": "list_presets"])
-            let a = SocketClient.call(["cmd": "list_apps"])
-            let o = SocketClient.call(["cmd": "list_outputs"])
-            let d = SocketClient.call(["cmd": "list_device_profiles"])
-            let c = SocketClient.call(["cmd": "list_corrections"])
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let s = g?.settings, Date().timeIntervalSince(self.lastLocalEdit) > 1.2, !self.comparing, !self.holdBypass, s != self.settings {
-                    self.settings = s
-                    if let sel = self.selectedBandIndex, sel >= s.bands.count {
-                        self.selectedBandIndex = s.bands.isEmpty ? nil : s.bands.count - 1
-                    }
-                }
-                if let list = p?.presets { self.presets = list }
-                if let ap = a?.apps { self.apps = ap }
-                if let outs = o?.outputs { self.outputs = outs }
-                if let dp = d?.device_profiles { self.deviceProfiles = dp }
-                if let cs = c?.corrections { self.corrections = cs }
-                if let lib = c?.library { self.library = lib }
+            let snap = Self.fetch(includeSettings: includeSettings)
+            Task { @MainActor [weak self] in self?.apply(snap) }
+        }
+    }
+
+    private func apply(_ snap: Snapshot) {
+        connected = snap.p != nil
+        if let s = snap.g?.settings, Date().timeIntervalSince(lastLocalEdit) > 1.2, !comparing, !holdBypass, s != settings {
+            settings = s
+            if let sel = selectedBandIndex, sel >= s.bands.count {
+                selectedBandIndex = s.bands.isEmpty ? nil : s.bands.count - 1
             }
         }
+        if let list = snap.p?.presets { presets = list }
+        if let ap = snap.a?.apps { apps = ap }
+        if let outs = snap.o?.outputs { outputs = outs }
+        if let dp = snap.d?.device_profiles { deviceProfiles = dp }
+        if let cs = snap.c?.corrections { corrections = cs }
+        if let lib = snap.c?.library { library = lib }
     }
 
     // MARK: Editing
