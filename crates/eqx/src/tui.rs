@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -8,10 +9,24 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Line as CLine};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Sparkline, Table, Wrap};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Sparkline, Table, TableState, Wrap};
 
 use crate::presets;
-use crate::proto::{AppInfo, AuItem, Client, Request, Status};
+use crate::proto::{AppInfo, AuItem, Client, Request, Response, Status};
+
+pub trait Api {
+    fn call(&mut self, req: &Request) -> Result<Response, String>;
+    fn call_slow(&mut self, req: &Request) -> Result<Response, String>;
+}
+
+impl Api for Client {
+    fn call(&mut self, req: &Request) -> Result<Response, String> {
+        Client::call(self, req)
+    }
+    fn call_slow(&mut self, req: &Request) -> Result<Response, String> {
+        self.call_with_timeout(req, Duration::from_secs(8))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Focus {
@@ -35,11 +50,16 @@ pub struct App {
     pub preset_names: Vec<String>,
     pub preset_idx: usize,
     pub sample_rate: f64,
+    pub confirmed: EqSettings,
+    pub confirm: Option<char>,
+    pub prev_gain: HashMap<String, f64>,
+    pub last_edit: Instant,
 }
 
 impl App {
     pub fn new(settings: EqSettings) -> Self {
-        Self { focus: Focus::Bands, eff_sel: 0, param_sel: 0, apps: Vec::new(), app_sel: 0, au_menu: None, settings, selected: 0, status: None, message: String::new(), prompt: None, preset_names: Vec::new(), preset_idx: 0, sample_rate: 48_000.0 }
+        let settings_copy = settings.clone();
+        Self { focus: Focus::Bands, eff_sel: 0, param_sel: 0, apps: Vec::new(), app_sel: 0, au_menu: None, settings, selected: 0, status: None, message: String::new(), prompt: None, preset_names: Vec::new(), preset_idx: 0, sample_rate: 48_000.0, confirmed: settings_copy, confirm: None, prev_gain: HashMap::new(), last_edit: Instant::now() - Duration::from_secs(10) }
     }
 }
 
@@ -83,19 +103,75 @@ pub fn curve(settings: &EqSettings, sr: f64, points: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 
+const MIN_W: u16 = 60;
+
+fn help_text(app: &App) -> String {
+    if let Some(p) = &app.prompt {
+        return format!(" save preset as: {p}_  (Enter save, Esc cancel)");
+    }
+    match app.focus {
+        Focus::Bands => " Esc quit  Tab→effects  ↑↓ band  ←→ gain  PgUp/Dn ±3  f/F freq  q/Q Q  t type  space on/off  a add  d del  p/P preamp  </> balance  b bypass  n/N preset  s save  r reset".to_string(),
+        Focus::Apps => " Esc quit  Tab→bands  ↑↓ app  ←→ volume ±5%  m mute/unmute  0 reset to 100%  d stop controlling".to_string(),
+        Focus::Effects => " Esc quit  Tab→apps  ↑↓ effect  [ ] param  ←→ value  space on/off  1 comp 2 bass 3 crossfeed 4 widener 5 room  u AudioUnit  p room preset  d del  { } move  b bypass".to_string(),
+    }
+}
+
+fn help_height(app: &App, width: u16) -> u16 {
+    let w = width.max(1) as usize;
+    let lines = help_text(app).chars().count().div_ceil(w).max(1);
+    (1 + lines).min(5) as u16
+}
+
+pub struct Heights {
+    pub bands: u16,
+    pub effects: u16,
+    pub apps: u16,
+}
+
+pub fn heights(app: &App, total: u16, help_h: u16) -> Option<Heights> {
+    const HEADER: u16 = 1;
+    const SPECTRUM: u16 = 3;
+    const METERS: u16 = 2;
+    const CURVE_MIN: u16 = 4;
+    let fixed = HEADER + SPECTRUM + METERS + CURVE_MIN + help_h;
+    let mut want = [
+        (app.settings.bands.len().min(12) as u16 + 3, 5u16),
+        (app.settings.effects.len().clamp(1, 8) as u16 + 3, 4),
+        (app.apps.len().clamp(1, 6) as u16 + 2, 3),
+    ];
+    let min_sum: u16 = want.iter().map(|w| w.1).sum();
+    if total < fixed + min_sum {
+        return None;
+    }
+    let budget = total - fixed;
+    while want.iter().map(|w| w.0).sum::<u16>() > budget {
+        let Some(i) = (0..3).filter(|i| want[*i].0 > want[*i].1).max_by_key(|i| want[*i].0 - want[*i].1) else { break };
+        want[i].0 -= 1;
+    }
+    Some(Heights { bands: want[0].0, effects: want[1].0, apps: want[2].0 })
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
+    let help_h = help_height(app, area.width);
+    let hs = match heights(app, area.height, help_h) {
+        Some(h) if area.width >= MIN_W => h,
+        _ => {
+            f.render_widget(Paragraph::new(format!("terminal too small ({}x{}); enlarge the window to at least {MIN_W}x26", area.width, area.height)).wrap(Wrap { trim: true }), area);
+            return;
+        }
+    };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
-            Constraint::Min(6),
-            Constraint::Length(4),
-            Constraint::Length(app.settings.bands.len().min(12) as u16 + 3),
-            Constraint::Length(app.settings.effects.len().max(1) as u16 + 3),
-            Constraint::Length(app.apps.len().clamp(1, 6) as u16 + 2),
-            Constraint::Length(4),
+            Constraint::Min(4),
             Constraint::Length(3),
+            Constraint::Length(hs.bands),
+            Constraint::Length(hs.effects),
+            Constraint::Length(hs.apps),
+            Constraint::Length(2),
+            Constraint::Length(help_h),
         ])
         .split(area);
 
@@ -119,17 +195,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_apps(f, rows[5], app);
     draw_meters(f, rows[6], app);
 
-    let help = if let Some(p) = &app.prompt {
-        format!(" save preset as: {p}_  (Enter save, Esc cancel)")
-    } else {
-        if app.focus == Focus::Bands {
-            " Tab→effects  ←→ band  ↑↓ gain  PgUp/Dn ±3  f/F freq  q/Q Q  t type  space on/off  a add  d del  p/P preamp  </> balance  b bypass  n/N preset  s save  r reset  Esc quit".to_string()
-        } else if app.focus == Focus::Apps {
-            " Tab→bands  ←→ app  ↑↓ volume ±5%  m mute/unmute  0 reset to 100%  d stop controlling  Esc quit".to_string()
-        } else {
-            " Tab→apps  ←→ effect  [ ] param  ↑↓ value  space on/off  1 comp 2 bass 3 crossfeed 4 widener 5 room  u AudioUnit (add)  p room preset  d del  { } move  b bypass  Esc quit".to_string()
-        }
-    };
+    let help = help_text(app);
     let msg = Line::from(vec![Span::styled(format!(" {}", app.message), Style::default().fg(Color::Yellow))]);
     let menu_area = area;
     f.render_widget(Paragraph::new(vec![msg, Line::from(help)]).wrap(Wrap { trim: true }), rows[7]);
@@ -195,7 +261,8 @@ fn draw_bands(f: &mut Frame, area: Rect, app: &App) {
     let table = Table::new(rows, [Constraint::Length(3), Constraint::Length(3), Constraint::Length(10), Constraint::Length(9), Constraint::Length(9), Constraint::Length(6)])
         .header(header)
         .block(Block::default().borders(Borders::ALL).title(title));
-    f.render_widget(table, area);
+    let mut state = TableState::default().with_selected(Some(app.selected.min(app.settings.bands.len().saturating_sub(1))));
+    f.render_stateful_widget(table, area, &mut state);
 }
 
 fn draw_spectrum(f: &mut Frame, area: Rect, app: &App) {
@@ -240,7 +307,8 @@ fn draw_effects(f: &mut Frame, area: Rect, app: &App) {
         .collect();
     let title = if focused { "effects (focused)" } else { "effects (Tab to focus)" };
     let table = Table::new(rows, [Constraint::Length(3), Constraint::Length(3), Constraint::Length(26), Constraint::Min(20)]).block(Block::default().borders(Borders::ALL).title(title));
-    f.render_widget(table, area);
+    let mut state = TableState::default().with_selected(Some(app.eff_sel.min(app.settings.effects.len().saturating_sub(1))));
+    f.render_stateful_widget(table, area, &mut state);
 }
 
 fn draw_apps(f: &mut Frame, area: Rect, app: &App) {
@@ -258,7 +326,8 @@ fn draw_apps(f: &mut Frame, area: Rect, app: &App) {
         .collect();
     let title = if focused { "app volumes (focused)" } else { "app volumes (Tab to focus; apps that play audio appear here)" };
     let table = Table::new(rows, [Constraint::Min(30), Constraint::Length(8), Constraint::Length(6)]).block(Block::default().borders(Borders::ALL).title(title));
-    f.render_widget(table, area);
+    let mut state = TableState::default().with_selected(Some(app.app_sel.min(app.apps.len().saturating_sub(1))));
+    f.render_stateful_widget(table, area, &mut state);
 }
 
 pub fn handle_apps_key(app: &mut App, code: KeyCode) -> Option<Request> {
@@ -269,23 +338,31 @@ pub fn handle_apps_key(app: &mut App, code: KeyCode) -> Option<Request> {
     let sel = app.app_sel.min(n - 1);
     let a = app.apps[sel].clone();
     match code {
-        KeyCode::Left => {
+        KeyCode::Up => {
             app.app_sel = sel.saturating_sub(1);
             None
         }
-        KeyCode::Right => {
+        KeyCode::Down => {
             app.app_sel = (sel + 1).min(n - 1);
             None
         }
-        KeyCode::Up | KeyCode::Down => {
-            let g = (a.gain + if code == KeyCode::Up { 0.05 } else { -0.05 }).clamp(0.0, 2.0);
+        KeyCode::Left | KeyCode::Right => {
+            let g = (a.gain + if code == KeyCode::Right { 0.05 } else { -0.05 }).clamp(0.0, 2.0);
             let g = (g * 100.0).round() / 100.0;
             app.apps[sel].gain = g;
             app.apps[sel].controlled = true;
             Some(Request::SetAppVolume { key: a.key, gain: g })
         }
         KeyCode::Char('m') => {
-            let g = if a.controlled && a.gain == 0.0 { 1.0 } else { 0.0 };
+            let muted = a.controlled && a.gain == 0.0;
+            let g = if muted {
+                app.prev_gain.remove(&a.key).filter(|g| *g > 0.0).unwrap_or(1.0)
+            } else {
+                if a.gain > 0.0 {
+                    app.prev_gain.insert(a.key.clone(), a.gain);
+                }
+                0.0
+            };
             app.apps[sel].gain = g;
             app.apps[sel].controlled = true;
             Some(Request::SetAppVolume { key: a.key, gain: g })
@@ -306,22 +383,54 @@ pub fn handle_apps_key(app: &mut App, code: KeyCode) -> Option<Request> {
 
 fn draw_meters(f: &mut Frame, area: Rect, app: &App) {
     let (i, o) = app.status.as_ref().map(|s| (rms_db(s.in_rms), rms_db(s.out_rms))).unwrap_or((-90.0, -90.0));
-    let parts = Layout::default().direction(Direction::Vertical).constraints([Constraint::Length(2), Constraint::Length(2)]).split(area);
+    let parts = Layout::default().direction(Direction::Vertical).constraints([Constraint::Length(1), Constraint::Length(1)]).split(area);
     let gauge = |label: &str, db: f64| Gauge::default().label(format!("{label} {db:.1} dB")).ratio(((db + 60.0) / 60.0).clamp(0.0, 1.0)).gauge_style(Style::default().fg(if db > -3.0 { Color::Red } else { Color::Green }));
     f.render_widget(gauge("in ", i), parts[0]);
     f.render_widget(gauge("out", o), parts[1]);
 }
 
-fn push(client: &mut Client, app: &mut App) {
+fn same(a: &EqSettings, b: &EqSettings) -> bool {
+    serde_json::to_string(a).ok() == serde_json::to_string(b).ok()
+}
+
+fn adopt(app: &mut App, settings: EqSettings) {
+    app.confirmed = settings.clone();
+    app.settings = settings;
+    app.selected = app.selected.min(app.settings.bands.len().saturating_sub(1));
+    app.eff_sel = app.eff_sel.min(app.settings.effects.len().saturating_sub(1));
+}
+
+fn push(client: &mut impl Api, app: &mut App) {
+    app.last_edit = Instant::now();
     match client.call(&Request::Set { settings: app.settings.clone() }) {
         Ok(r) if r.ok => {
             if let Some(s) = r.settings {
-                app.settings = s;
+                adopt(app, s);
+            } else {
+                app.confirmed = app.settings.clone();
             }
         }
-        Ok(r) => app.message = r.error.unwrap_or_default(),
-        Err(e) => app.message = e,
+        Ok(r) => {
+            app.message = r.error.unwrap_or_else(|| "daemon rejected the change".into());
+            app.settings = app.confirmed.clone();
+        }
+        Err(e) => {
+            app.message = format!("not applied: {e}");
+            app.settings = app.confirmed.clone();
+        }
     }
+}
+
+pub fn refresh(client: &mut impl Api, app: &mut App) {
+    if app.prompt.is_some() || app.au_menu.is_some() || app.last_edit.elapsed() < Duration::from_millis(800) {
+        return;
+    }
+    if let Ok(r) = client.call(&Request::Get)
+        && r.ok
+        && let Some(s) = r.settings
+        && !same(&s, &app.confirmed) {
+            adopt(app, s);
+        }
 }
 
 pub fn handle_au_menu_key(app: &mut App, code: KeyCode) -> Option<Request> {
@@ -331,7 +440,7 @@ pub fn handle_au_menu_key(app: &mut App, code: KeyCode) -> Option<Request> {
         KeyCode::Down => *sel = (*sel + 1).min(items.len().saturating_sub(1)),
         KeyCode::Esc => app.au_menu = None,
         KeyCode::Enter => {
-            let it = items[*sel].clone();
+            let it = items.get(*sel)?.clone();
             app.au_menu = None;
             return Some(Request::AddAudioUnit { subtype: it.subtype, manufacturer: it.manufacturer });
         }
@@ -340,19 +449,33 @@ pub fn handle_au_menu_key(app: &mut App, code: KeyCode) -> Option<Request> {
     None
 }
 
+fn max_param(app: &App, sel: usize) -> usize {
+    app.settings.effects.get(sel).map(|e| e.params().len().saturating_sub(1)).unwrap_or(0)
+}
+
 pub fn handle_effects_key(app: &mut App, code: KeyCode) -> bool {
     let n = app.settings.effects.len();
     let sel = app.eff_sel.min(n.saturating_sub(1));
     match code {
-        KeyCode::Left => app.eff_sel = sel.saturating_sub(1),
-        KeyCode::Right => app.eff_sel = (sel + 1).min(n.saturating_sub(1)),
-        KeyCode::Char('[') => app.param_sel = app.param_sel.saturating_sub(1),
-        KeyCode::Char(']') => app.param_sel += 1,
-        KeyCode::Up | KeyCode::Down if n > 0 => {
+        KeyCode::Up => {
+            app.eff_sel = sel.saturating_sub(1);
+            app.param_sel = 0;
+        }
+        KeyCode::Down => {
+            app.eff_sel = (sel + 1).min(n.saturating_sub(1));
+            app.param_sel = 0;
+        }
+        KeyCode::Char('[') => app.param_sel = app.param_sel.min(max_param(app, sel)).saturating_sub(1),
+        KeyCode::Char(']') => app.param_sel = (app.param_sel + 1).min(max_param(app, sel)),
+        KeyCode::Left | KeyCode::Right if n > 0 => {
             let e = &mut app.settings.effects[sel];
             let params = e.params();
+            if params.is_empty() {
+                app.message = "this effect has no adjustable parameters".into();
+                return false;
+            }
             let idx = app.param_sel.min(params.len() - 1);
-            let step = params[idx].step * if code == KeyCode::Up { 1.0 } else { -1.0 };
+            let step = params[idx].step * if code == KeyCode::Right { 1.0 } else { -1.0 };
             e.set_param(idx, params[idx].value + step);
             return true;
         }
@@ -379,17 +502,26 @@ pub fn handle_effects_key(app: &mut App, code: KeyCode) -> bool {
             }
         }
         KeyCode::Char('d') if n > 0 => {
+            if app.confirm != Some('d') {
+                app.confirm = Some('d');
+                app.message = format!("press d again to delete {}", app.settings.effects[sel].name());
+                return false;
+            }
+            app.confirm = None;
             app.settings.effects.remove(sel);
             app.eff_sel = sel.saturating_sub(1);
+            app.param_sel = 0;
             return true;
         }
         KeyCode::Char('{') if sel > 0 => {
             app.settings.effects.swap(sel, sel - 1);
+            app.param_sel = 0;
             app.eff_sel = sel - 1;
             return true;
         }
         KeyCode::Char('}') if sel + 1 < n => {
             app.settings.effects.swap(sel, sel + 1);
+            app.param_sel = 0;
             app.eff_sel = sel + 1;
             return true;
         }
@@ -402,53 +534,102 @@ pub fn handle_effects_key(app: &mut App, code: KeyCode) -> bool {
     false
 }
 
-fn handle_key(app: &mut App, client: &mut Client, code: KeyCode, mods: KeyModifiers) -> bool {
-    if app.au_menu.is_some() {
-        if let Some(req) = handle_au_menu_key(app, code) {
-            match client.call(&req) {
-                Ok(r) if r.ok => {
-                    if let Some(st) = r.settings {
-                        app.settings = st;
-                        app.eff_sel = app.settings.effects.len().saturating_sub(1);
-                        app.param_sel = 0;
-                    }
-                }
-                Ok(r) => app.message = r.error.unwrap_or_default(),
-                Err(e) => app.message = e,
+fn is_quit(code: KeyCode, mods: KeyModifiers) -> bool {
+    code == KeyCode::Esc || (code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL))
+}
+
+fn report(app: &mut App, r: Result<Response, String>) -> Option<Response> {
+    match r {
+        Ok(r) if r.ok => Some(r),
+        Ok(r) => {
+            app.message = r.error.unwrap_or_else(|| "daemon rejected the request".into());
+            None
+        }
+        Err(e) => {
+            app.message = e;
+            None
+        }
+    }
+}
+
+fn confirm_armed(app: &mut App, key: char, what: &str) -> bool {
+    if app.confirm == Some(key) {
+        app.confirm = None;
+        return true;
+    }
+    app.confirm = Some(key);
+    app.message = format!("press {key} again to {what}");
+    false
+}
+
+fn handle_prompt_key(app: &mut App, client: &mut impl Api, code: KeyCode, mods: KeyModifiers) {
+    match code {
+        KeyCode::Esc => app.prompt = None,
+        KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => app.prompt = None,
+        KeyCode::Enter => {
+            let name = app.prompt.clone().unwrap_or_default();
+            if name.trim().is_empty() {
+                app.message = "type a preset name first (Esc cancels)".into();
+                return;
+            }
+            app.prompt = None;
+            let r = client.call(&Request::SavePreset { name: name.clone() });
+            if report(app, r).is_some() {
+                app.message = format!("saved preset {name}");
             }
         }
+        KeyCode::Backspace => {
+            if let Some(buf) = app.prompt.as_mut() {
+                buf.pop();
+            }
+        }
+        KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) => {
+            if let Some(buf) = app.prompt.as_mut()
+                && (c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-'))
+                && buf.len() < 64 {
+                    buf.push(c);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn handle_key(app: &mut App, client: &mut impl Api, code: KeyCode, mods: KeyModifiers) -> bool {
+    app.message.clear();
+    let armed = app.confirm;
+    let quit = handle_key_inner(app, client, code, mods);
+    if armed.is_some() && app.confirm == armed {
+        app.confirm = None;
+    }
+    quit
+}
+
+fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: KeyModifiers) -> bool {
+    if app.au_menu.is_some() {
+        if let Some(req) = handle_au_menu_key(app, code) {
+            let r = client.call(&req);
+            if let Some(r) = report(app, r)
+                && let Some(st) = r.settings {
+                    adopt(app, st);
+                    app.eff_sel = app.settings.effects.len().saturating_sub(1);
+                    app.param_sel = 0;
+            }
+        }
+        return false;
+    }
+    if app.prompt.is_some() {
+        handle_prompt_key(app, client, code, mods);
         return false;
     }
     if app.focus == Focus::Effects && code == KeyCode::Char('u') {
-        match client.call(&Request::ListAudioUnits) {
-            Ok(r) => {
-                let items = r.audio_units.unwrap_or_default();
-                if items.is_empty() {
-                    app.message = "no effect AudioUnits found".into();
-                } else {
-                    app.au_menu = Some((items, 0));
-                }
+        let r = client.call_slow(&Request::ListAudioUnits);
+        if let Some(r) = report(app, r) {
+            let items = r.audio_units.unwrap_or_default();
+            if items.is_empty() {
+                app.message = "no effect AudioUnits found".into();
+            } else {
+                app.au_menu = Some((items, 0));
             }
-            Err(e) => app.message = e,
-        }
-        return false;
-    }
-    if let Some(buf) = app.prompt.as_mut() {
-        match code {
-            KeyCode::Esc => app.prompt = None,
-            KeyCode::Enter => {
-                let name = app.prompt.take().unwrap_or_default();
-                match client.call(&Request::SavePreset { name: name.clone() }) {
-                    Ok(r) if r.ok => app.message = format!("saved preset {name}"),
-                    Ok(r) => app.message = r.error.unwrap_or_default(),
-                    Err(e) => app.message = e,
-                }
-            }
-            KeyCode::Backspace => {
-                buf.pop();
-            }
-            KeyCode::Char(c) => buf.push(c),
-            _ => {}
         }
         return false;
     }
@@ -460,25 +641,18 @@ fn handle_key(app: &mut App, client: &mut Client, code: KeyCode, mods: KeyModifi
         };
         return false;
     }
+    if is_quit(code, mods) {
+        return true;
+    }
     if app.focus == Focus::Apps {
-        if code == KeyCode::Esc || (code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL)) {
-            return true;
-        }
         if let Some(req) = handle_apps_key(app, code) {
-            match client.call(&req) {
-                Ok(r) if !r.ok => app.message = r.error.unwrap_or_default(),
-                Err(e) => app.message = e,
-                _ => {}
-            }
+            let r = client.call(&req);
+            report(app, r);
         }
         return false;
     }
     if app.focus == Focus::Effects {
-        let changed = handle_effects_key(app, code);
-        if code == KeyCode::Esc || (code == KeyCode::Char('c') && mods.contains(KeyModifiers::CONTROL)) {
-            return true;
-        }
-        if changed {
+        if handle_effects_key(app, code) {
             push(client, app);
         }
         return false;
@@ -487,18 +661,16 @@ fn handle_key(app: &mut App, client: &mut Client, code: KeyCode, mods: KeyModifi
     let sel = app.selected.min(n.saturating_sub(1));
     let mut changed = true;
     match code {
-        KeyCode::Esc => return true,
-        KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => return true,
-        KeyCode::Left => {
+        KeyCode::Up => {
             app.selected = sel.saturating_sub(1);
             changed = false;
         }
-        KeyCode::Right => {
+        KeyCode::Down => {
             app.selected = (sel + 1).min(n.saturating_sub(1));
             changed = false;
         }
-        KeyCode::Up if n > 0 => app.settings.bands[sel].gain_db += 0.5,
-        KeyCode::Down if n > 0 => app.settings.bands[sel].gain_db -= 0.5,
+        KeyCode::Right if n > 0 => app.settings.bands[sel].gain_db += 0.5,
+        KeyCode::Left if n > 0 => app.settings.bands[sel].gain_db -= 0.5,
         KeyCode::PageUp if n > 0 => app.settings.bands[sel].gain_db += 3.0,
         KeyCode::PageDown if n > 0 => app.settings.bands[sel].gain_db -= 3.0,
         KeyCode::Char('f') if n > 0 => app.settings.bands[sel].freq *= 1.06,
@@ -516,38 +688,50 @@ fn handle_key(app: &mut App, client: &mut Client, code: KeyCode, mods: KeyModifi
             app.selected = app.settings.bands.len() - 1;
         }
         KeyCode::Char('d') if n > 0 => {
-            app.settings.bands.remove(sel);
-            app.selected = sel.saturating_sub(1);
+            if confirm_armed(app, 'd', &format!("delete band {}", sel + 1)) {
+                app.settings.bands.remove(sel);
+                app.selected = sel.saturating_sub(1);
+            } else {
+                changed = false;
+            }
         }
         KeyCode::Char('p') => app.settings.preamp_db += 0.5,
         KeyCode::Char('P') => app.settings.preamp_db -= 0.5,
         KeyCode::Char('>') | KeyCode::Char('.') => app.settings.balance += 0.05,
         KeyCode::Char('<') | KeyCode::Char(',') => app.settings.balance -= 0.05,
         KeyCode::Char('b') => app.settings.bypass = !app.settings.bypass,
-        KeyCode::Char('r') => app.settings = presets::graphic_10_flat(),
+        KeyCode::Char('r') => {
+            if confirm_armed(app, 'r', "reset ALL settings (bands, effects, preamp) to flat") {
+                app.settings = presets::graphic_10_flat();
+            } else {
+                changed = false;
+            }
+        }
         KeyCode::Char('s') => {
             app.prompt = Some(String::new());
             changed = false;
         }
+        KeyCode::Char('u') | KeyCode::Char('1'..='5') => {
+            app.message = "that works in the effects panel: press Tab first".into();
+            changed = false;
+        }
         KeyCode::Char('n') | KeyCode::Char('N') => {
-            if let Ok(r) = client.call(&Request::ListPresets) {
+            let listed = client.call(&Request::ListPresets);
+            if let Some(r) = report(app, listed) {
                 app.preset_names = r.presets.unwrap_or_default();
-            }
-            if app.preset_names.is_empty() {
-                app.message = "no presets saved yet (press s to save one)".into();
-            } else {
-                let len = app.preset_names.len();
-                app.preset_idx = if code == KeyCode::Char('n') { (app.preset_idx + 1) % len } else { (app.preset_idx + len - 1) % len };
-                let name = app.preset_names[app.preset_idx].clone();
-                match client.call(&Request::LoadPreset { name: name.clone() }) {
-                    Ok(r) if r.ok => {
+                if app.preset_names.is_empty() {
+                    app.message = "no presets saved yet (press s to save one)".into();
+                } else {
+                    let len = app.preset_names.len();
+                    app.preset_idx = if code == KeyCode::Char('n') { (app.preset_idx + 1) % len } else { (app.preset_idx + len - 1) % len };
+                    let name = app.preset_names[app.preset_idx].clone();
+                    let loaded = client.call(&Request::LoadPreset { name: name.clone() });
+                    if let Some(r) = report(app, loaded) {
                         if let Some(s) = r.settings {
-                            app.settings = s;
+                            adopt(app, s);
                         }
                         app.message = format!("loaded {name}");
                     }
-                    Ok(r) => app.message = r.error.unwrap_or_default(),
-                    Err(e) => app.message = e,
                 }
             }
             changed = false;
@@ -576,6 +760,8 @@ pub fn run() -> i32 {
     let mut terminal = ratatui::init();
     let mut last_poll = Instant::now() - Duration::from_secs(1);
     let mut last_apps = Instant::now() - Duration::from_secs(5);
+    let mut last_refresh = Instant::now();
+    let mut was_up = true;
     let exit = loop {
         if last_poll.elapsed() >= Duration::from_millis(100) {
             last_poll = Instant::now();
@@ -584,6 +770,17 @@ pub fn run() -> i32 {
                 && s.sample_rate > 0.0 {
                     app.sample_rate = s.sample_rate;
                 }
+            let up = app.status.is_some();
+            if up && !was_up {
+                app.last_edit = Instant::now() - Duration::from_secs(10);
+                last_refresh = Instant::now() - Duration::from_secs(10);
+                app.message = "reconnected to daemon".into();
+            }
+            was_up = up;
+        }
+        if app.status.is_some() && last_refresh.elapsed() >= Duration::from_millis(500) {
+            last_refresh = Instant::now();
+            refresh(&mut client, &mut app);
         }
         if last_apps.elapsed() >= Duration::from_secs(1) {
             last_apps = Instant::now();
@@ -641,7 +838,7 @@ mod tests {
         assert_eq!(app.settings.effects.len(), 2);
         assert_eq!(app.settings.effects[1].name(), "Widener");
         let before = app.settings.effects[1].params()[0].value;
-        assert!(handle_effects_key(&mut app, KeyCode::Up));
+        assert!(handle_effects_key(&mut app, KeyCode::Right));
         assert!(app.settings.effects[1].params()[0].value > before);
         assert!(handle_effects_key(&mut app, KeyCode::Char('{')));
         assert_eq!(app.settings.effects[0].name(), "Widener");
@@ -649,6 +846,7 @@ mod tests {
         assert!(!app.settings.effects[0].enabled());
         let out = render(&app);
         assert!(out.contains("Widener") && out.contains("Compressor") && out.contains("effects (focused)"));
+        assert!(!handle_effects_key(&mut app, KeyCode::Char('d')));
         assert!(handle_effects_key(&mut app, KeyCode::Char('d')));
         assert_eq!(app.settings.effects.len(), 1);
         for _ in 0..40 {
@@ -688,25 +886,25 @@ mod tests {
     #[test]
     fn apps_panel_keys_and_render() {
         let mut app = App::new(EqSettings::default());
-        assert!(handle_apps_key(&mut app, KeyCode::Up).is_none());
+        assert!(handle_apps_key(&mut app, KeyCode::Left).is_none());
         app.apps = vec![
             AppInfo { key: "com.spotify.client".into(), pid: 1, running: true, controlled: false, gain: 1.0 },
             AppInfo { key: "org.mozilla.firefox".into(), pid: 2, running: false, controlled: true, gain: 0.5 },
         ];
         app.focus = Focus::Apps;
-        let r = handle_apps_key(&mut app, KeyCode::Down).unwrap();
+        let r = handle_apps_key(&mut app, KeyCode::Left).unwrap();
         match r {
             Request::SetAppVolume { key, gain } => assert_eq!((key.as_str(), gain), ("com.spotify.client", 0.95)),
             other => panic!("{other:?}"),
         }
         assert!(app.apps[0].controlled);
-        assert!(handle_apps_key(&mut app, KeyCode::Right).is_none());
+        assert!(handle_apps_key(&mut app, KeyCode::Down).is_none());
         let r = handle_apps_key(&mut app, KeyCode::Char('m')).unwrap();
         assert!(matches!(r, Request::SetAppVolume { gain, .. } if gain == 0.0));
         let r = handle_apps_key(&mut app, KeyCode::Char('m')).unwrap();
-        assert!(matches!(r, Request::SetAppVolume { gain, .. } if gain == 1.0));
+        assert!(matches!(r, Request::SetAppVolume { gain, .. } if gain == 0.5));
         for _ in 0..60 {
-            handle_apps_key(&mut app, KeyCode::Up);
+            handle_apps_key(&mut app, KeyCode::Right);
         }
         assert_eq!(app.apps[1].gain, 2.0);
         let out = render(&app);
@@ -759,5 +957,198 @@ mod tests {
         assert!(peak > 7.0 && peak < 11.0, "peak {peak}");
         s.bypass = true;
         assert!(curve(&s, 48_000.0, 50).iter().all(|p| p.1 == 0.0));
+    }
+
+    struct Fake {
+        sent: Vec<Request>,
+        fail: bool,
+        remote: Option<EqSettings>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Fake { sent: vec![], fail: false, remote: None }
+        }
+    }
+
+    impl Api for Fake {
+        fn call(&mut self, req: &Request) -> Result<Response, String> {
+            self.sent.push(req.clone());
+            if self.fail {
+                return Err("daemon gone".into());
+            }
+            let mut r = Response::ok();
+            match req {
+                Request::Set { settings } => r.settings = Some(settings.clone()),
+                Request::Get => r.settings = self.remote.clone(),
+                _ => {}
+            }
+            Ok(r)
+        }
+        fn call_slow(&mut self, req: &Request) -> Result<Response, String> {
+            self.call(req)
+        }
+    }
+
+    fn key(app: &mut App, c: &mut Fake, code: KeyCode) -> bool {
+        handle_key(app, c, code, KeyModifiers::NONE)
+    }
+
+    fn render_sized(app: &App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let buf = t.backend().buffer().clone();
+        (0..buf.area.height).map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn effect_without_params_does_not_panic() {
+        use eqx_dsp::AuSpec;
+        let mut app = App::new(EqSettings::default());
+        app.settings.effects.push(EffectSpec::AudioUnit(AuSpec { name: "x".into(), subtype: "abcd".into(), manufacturer: "appl".into(), enabled: true, params: vec![] }));
+        app.focus = Focus::Effects;
+        for code in [KeyCode::Left, KeyCode::Right, KeyCode::Char('['), KeyCode::Char(']')] {
+            assert!(!handle_effects_key(&mut app, code));
+        }
+        assert!(render(&app).contains("effects"));
+    }
+
+    #[test]
+    fn param_selection_is_bounded_and_resets_on_effect_change() {
+        let mut app = App::new(EqSettings::default());
+        app.focus = Focus::Effects;
+        handle_effects_key(&mut app, KeyCode::Char('1'));
+        handle_effects_key(&mut app, KeyCode::Char('2'));
+        let last = app.settings.effects[1].params().len() - 1;
+        for _ in 0..20 {
+            handle_effects_key(&mut app, KeyCode::Char(']'));
+        }
+        assert_eq!(app.param_sel, last);
+        handle_effects_key(&mut app, KeyCode::Char('['));
+        assert_eq!(app.param_sel, last - 1);
+        handle_effects_key(&mut app, KeyCode::Up);
+        assert_eq!(app.param_sel, 0);
+    }
+
+    #[test]
+    fn failed_push_rolls_back_to_confirmed_settings() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        c.fail = true;
+        key(&mut app, &mut c, KeyCode::Right);
+        assert_eq!(app.settings.bands[0].gain_db, 0.0);
+        assert!(app.message.contains("not applied"));
+        c.fail = false;
+        key(&mut app, &mut c, KeyCode::Right);
+        assert_eq!(app.settings.bands[0].gain_db, 0.5);
+        assert_eq!(app.confirmed.bands[0].gain_db, 0.5);
+    }
+
+    #[test]
+    fn refresh_adopts_changes_made_by_other_clients_but_not_while_editing() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        let mut other = presets::graphic_10_flat();
+        other.bypass = true;
+        c.remote = Some(other);
+        app.last_edit = Instant::now();
+        refresh(&mut c, &mut app);
+        assert!(!app.settings.bypass && c.sent.is_empty());
+        app.last_edit = Instant::now() - Duration::from_secs(5);
+        refresh(&mut c, &mut app);
+        assert!(app.settings.bypass);
+        key(&mut app, &mut c, KeyCode::Right);
+        match c.sent.last() {
+            Some(Request::Set { settings }) => assert!(settings.bypass),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn destructive_keys_need_a_second_press() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        key(&mut app, &mut c, KeyCode::Char('d'));
+        assert_eq!(app.settings.bands.len(), 10);
+        assert!(app.message.contains("again"));
+        key(&mut app, &mut c, KeyCode::Down);
+        key(&mut app, &mut c, KeyCode::Char('d'));
+        assert_eq!(app.settings.bands.len(), 10);
+        key(&mut app, &mut c, KeyCode::Char('d'));
+        assert_eq!(app.settings.bands.len(), 9);
+
+        app.settings.preamp_db = 4.0;
+        key(&mut app, &mut c, KeyCode::Char('r'));
+        assert_eq!(app.settings.preamp_db, 4.0);
+        key(&mut app, &mut c, KeyCode::Char('r'));
+        assert_eq!(app.settings.preamp_db, 0.0);
+        assert_eq!(app.settings.bands.len(), 10);
+
+        app.focus = Focus::Effects;
+        handle_effects_key(&mut app, KeyCode::Char('1'));
+        assert!(!handle_effects_key(&mut app, KeyCode::Char('d')));
+        assert_eq!(app.settings.effects.len(), 1);
+        assert!(handle_effects_key(&mut app, KeyCode::Char('d')));
+        assert!(app.settings.effects.is_empty());
+    }
+
+    #[test]
+    fn prompt_filters_input_cancels_on_ctrl_c_and_rejects_empty() {
+        let mut app = App::new(EqSettings::default());
+        let mut c = Fake::new();
+        key(&mut app, &mut c, KeyCode::Char('s'));
+        assert!(app.prompt.is_some());
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(app.prompt.is_some() && c.sent.is_empty());
+        for ch in "a/b.c d".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        assert_eq!(app.prompt.as_deref(), Some("abc d"));
+        assert!(!handle_key(&mut app, &mut c, KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.prompt.is_none());
+        key(&mut app, &mut c, KeyCode::Char('s'));
+        for ch in "mine".chars() {
+            key(&mut app, &mut c, KeyCode::Char(ch));
+        }
+        key(&mut app, &mut c, KeyCode::Enter);
+        assert!(matches!(c.sent.last(), Some(Request::SavePreset { name }) if name == "mine"));
+    }
+
+    #[test]
+    fn mute_restores_previous_volume() {
+        let mut app = App::new(EqSettings::default());
+        app.apps = vec![AppInfo { key: "x".into(), pid: 1, running: true, controlled: true, gain: 0.4 }];
+        app.focus = Focus::Apps;
+        handle_apps_key(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.apps[0].gain, 0.0);
+        let r = handle_apps_key(&mut app, KeyCode::Char('m')).unwrap();
+        assert!(matches!(r, Request::SetAppVolume { gain, .. } if (gain - 0.4).abs() < 1e-9));
+    }
+
+    #[test]
+    fn hint_when_effect_keys_pressed_in_bands_and_message_clears() {
+        let mut app = App::new(presets::graphic_10_flat());
+        let mut c = Fake::new();
+        key(&mut app, &mut c, KeyCode::Char('u'));
+        assert!(app.message.contains("Tab"));
+        key(&mut app, &mut c, KeyCode::Down);
+        assert!(app.message.is_empty());
+    }
+
+    #[test]
+    fn small_terminal_shows_notice_and_long_lists_keep_selection_visible() {
+        let app = App::new(presets::graphic_10_flat());
+        assert!(render_sized(&app, 50, 20).contains("terminal too small"));
+        assert!(render_sized(&app, 80, 12).contains("terminal too small"));
+        let mut app = App::new(presets::graphic_10_flat());
+        for _ in 0..30 {
+            app.settings.bands.push(BandParams::new(FilterType::Peak, 1000.0, 0.0, 1.0));
+        }
+        app.settings.bands.last_mut().unwrap().freq = 7777.0;
+        app.selected = app.settings.bands.len() - 1;
+        let out = render_sized(&app, 100, 40);
+        assert!(out.contains("7777"), "selected band scrolled into view");
+        let out = render_sized(&app, 70, 30);
+        assert!(out.contains("Esc quit") && out.contains("7777"));
     }
 }

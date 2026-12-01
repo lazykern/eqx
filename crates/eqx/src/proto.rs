@@ -97,27 +97,121 @@ impl Response {
 }
 
 pub struct Client {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    path: PathBuf,
+    conn: Option<(BufReader<UnixStream>, UnixStream)>,
+}
+
+fn open(path: &std::path::Path) -> Result<(BufReader<UnixStream>, UnixStream), String> {
+    let s = UnixStream::connect(path).map_err(|e| format!("daemon not running ({e}); start it with: open -n target/eqx.app --args run"))?;
+    s.set_read_timeout(Some(Duration::from_millis(1500))).ok();
+    s.set_write_timeout(Some(Duration::from_millis(1500))).ok();
+    let writer = s.try_clone().map_err(|e| e.to_string())?;
+    Ok((BufReader::new(s), writer))
 }
 
 impl Client {
     pub fn connect() -> Result<Client, String> {
-        let s = UnixStream::connect(socket_path()).map_err(|e| format!("daemon not running ({e}); start it with: open -n target/eqx.app --args run"))?;
-        s.set_read_timeout(Some(Duration::from_secs(3))).ok();
-        let writer = s.try_clone().map_err(|e| e.to_string())?;
-        Ok(Client { reader: BufReader::new(s), writer })
+        Self::connect_to(socket_path())
+    }
+
+    pub fn connect_to(path: PathBuf) -> Result<Client, String> {
+        let conn = open(&path)?;
+        Ok(Client { path, conn: Some(conn) })
+    }
+
+    #[cfg(test)]
+    pub fn is_connected(&self) -> bool {
+        self.conn.is_some()
     }
 
     pub fn call(&mut self, req: &Request) -> Result<Response, String> {
+        self.call_with_timeout(req, Duration::from_millis(1500))
+    }
+
+    pub fn call_with_timeout(&mut self, req: &Request, timeout: Duration) -> Result<Response, String> {
+        if self.conn.is_none() {
+            self.conn = Some(open(&self.path)?);
+        }
+        let result = self.exchange(req, timeout);
+        if result.is_err() {
+            self.conn = None;
+        }
+        result
+    }
+
+    fn exchange(&mut self, req: &Request, timeout: Duration) -> Result<Response, String> {
+        let (reader, writer) = self.conn.as_mut().ok_or("not connected")?;
         let mut line = serde_json::to_string(req).map_err(|e| e.to_string())?;
         line.push('\n');
-        self.writer.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        reader.get_ref().set_read_timeout(Some(timeout)).ok();
+        writer.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
         let mut resp = String::new();
-        self.reader.read_line(&mut resp).map_err(|e| e.to_string())?;
+        reader.read_line(&mut resp).map_err(|e| e.to_string())?;
         if resp.is_empty() {
             return Err("daemon closed connection".into());
         }
         serde_json::from_str(&resp).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    fn sock(name: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("eqx-test-{name}-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn timeout_drops_connection_so_late_reply_is_never_misread() {
+        let path = sock("late");
+        let l = UnixListener::bind(&path).unwrap();
+        let h = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let _ = w.write_all(b"{\"ok\":true,\"error\":\"late\"}\n");
+            let (s2, _) = l.accept().unwrap();
+            let mut r2 = BufReader::new(s2.try_clone().unwrap());
+            let mut w2 = s2;
+            line.clear();
+            r2.read_line(&mut line).unwrap();
+            w2.write_all(b"{\"ok\":true,\"error\":\"fresh\"}\n").unwrap();
+        });
+        let mut c = Client::connect_to(path.clone()).unwrap();
+        assert!(c.call_with_timeout(&Request::Status, Duration::from_millis(50)).is_err());
+        assert!(!c.is_connected());
+        let r = c.call(&Request::Status).unwrap();
+        assert_eq!(r.error.as_deref(), Some("fresh"));
+        h.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn reconnects_after_daemon_restart() {
+        let path = sock("restart");
+        let l = UnixListener::bind(&path).unwrap();
+        let mut c = Client::connect_to(path.clone()).unwrap();
+        drop(l.accept().unwrap());
+        assert!(c.call(&Request::Status).is_err());
+        assert!(!c.is_connected());
+        let h = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            w.write_all(b"{\"ok\":true}\n").unwrap();
+        });
+        assert!(c.call(&Request::Status).unwrap().ok);
+        assert!(c.is_connected());
+        h.join().unwrap();
+        let _ = std::fs::remove_file(path);
     }
 }
