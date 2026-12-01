@@ -9,6 +9,8 @@ const NOTCH_DEFAULT_Q: f64 = 30.0;
 const SHELF_DEFAULT_S: f64 = 0.9;
 const GRAPHIC_MAX_BANDS: usize = 31;
 const FIT_RATE: f64 = 48_000.0;
+const GRAPHIC_FIT_TOP: f64 = 16_000.0;
+const GRAPHIC_FIT_RATES: [f64; 3] = [44_100.0, 48_000.0, 96_000.0];
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Config {
@@ -61,7 +63,11 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     for b in &mut bands {
                         b.channel = channel;
                     }
-                    cfg.warnings.push(format!("line {n}: GraphicEQ with {} points approximated by {} peak filters", points.len(), bands.len()));
+                    let mut msg = format!("line {n}: GraphicEQ with {} points approximated by {} peak filters", points.len(), bands.len());
+                    if points[points.len() - 1].0 > GRAPHIC_FIT_TOP {
+                        msg.push_str(&format!(" up to {GRAPHIC_FIT_TOP} Hz"));
+                    }
+                    cfg.warnings.push(msg);
                     cfg.bands.extend(bands);
                 }
                 Err(e) => cfg.warnings.push(format!("line {n}: {e}, GraphicEQ ignored")),
@@ -176,13 +182,20 @@ fn parse_filter(params: &str) -> Result<Option<BandParams>, String> {
             rest = &rest[2..];
         }
     }
-    let value = |key: &str, unit: &str| -> Result<Option<f64>, String> {
+    let token = |key: &str, unit: &str| -> Result<Option<&str>, String> {
         let Some(i) = rest.iter().position(|t| t.eq_ignore_ascii_case(key)) else { return Ok(None) };
         let tok = rest.get(i + 1).ok_or_else(|| format!("missing {key} value"))?;
-        let tok = strip_suffix_ci(tok, unit).unwrap_or(tok);
+        Ok(Some(strip_suffix_ci(tok, unit).unwrap_or(tok)))
+    };
+    let value = |key: &str, unit: &str| -> Result<Option<f64>, String> {
+        let Some(tok) = token(key, unit)? else { return Ok(None) };
         num(tok).map(Some).ok_or_else(|| format!("bad {key} value {tok:?}"))
     };
     let freq = value("Fc", "Hz")?.ok_or("missing Fc")?;
+    let freq = match token("Fc", "Hz")? {
+        Some(t) if t.len() >= 5 && !t.contains(['e', 'E']) && t.as_bytes()[t.len() - 4] == b'.' => freq * 1000.0,
+        _ => freq,
+    };
     if freq <= 0.0 {
         return Err(format!("bad Fc value {freq}"));
     }
@@ -303,36 +316,27 @@ pub fn graphic_target(points: &[(f64, f64)], f: f64) -> f64 {
     a.1 + t * (b.1 - a.1)
 }
 
-/// Fits peak filters spaced at most 1/3 octave apart across the GraphicEQ's range: a damped
-/// least-squares solve on a dense log grid, refined a few times against the true response.
+/// Fits peak filters spaced at most 1/3 octave apart across the GraphicEQ's range, up to
+/// GRAPHIC_FIT_TOP, with a damped least-squares solve on a dense log grid evaluated jointly at
+/// 44.1, 48 and 96 kHz (biquads near Nyquist differ per rate), refined against the true response.
 pub fn graphic_to_peaks(points: &[(f64, f64)]) -> Vec<BandParams> {
-    let lo = points[0].0.clamp(20.0, 20_000.0);
-    let hi = points[points.len() - 1].0.clamp(20.0, 20_000.0);
+    let lo = points[0].0.clamp(20.0, GRAPHIC_FIT_TOP);
+    let hi = points[points.len() - 1].0.clamp(20.0, GRAPHIC_FIT_TOP);
     let octaves = (hi / lo).log2();
     if octaves <= 0.0 {
         return vec![BandParams::new(FilterType::Peak, lo, points[0].1.clamp(-24.0, 24.0), 1.0)];
     }
     let n = ((octaves * 3.0).ceil() as usize + 1).clamp(2, GRAPHIC_MAX_BANDS);
     let step = octaves / (n - 1) as f64;
-    let mut bands: Vec<BandParams> = (0..n)
-        .map(|i| {
-            let f = lo * 2f64.powf(step * i as f64);
-            let w = 2.0 * std::f64::consts::PI * f / FIT_RATE;
-            BandParams::new(FilterType::Peak, f, 0.0, bw_to_q(step * 2.0 * w / w.sin()))
-        })
-        .collect();
-    let grid: Vec<f64> = (0..n * 8).map(|i| lo * 2f64.powf(octaves * i as f64 / (n * 8 - 1) as f64)).collect();
-    let target: Vec<f64> = grid.iter().map(|&f| graphic_target(points, f)).collect();
-    let basis: Vec<Vec<f64>> = bands
-        .iter()
-        .map(|b| {
-            let c = Coeffs::design(&BandParams { gain_db: 1.0, ..*b }, FIT_RATE);
-            grid.iter().map(|&f| c.magnitude_db(f, FIT_RATE)).collect()
-        })
-        .collect();
+    let q = bw_to_q(step * 2.0);
+    let mut bands: Vec<BandParams> = (0..n).map(|i| BandParams::new(FilterType::Peak, lo * 2f64.powf(step * i as f64), 0.0, q)).collect();
+    let freqs: Vec<f64> = (0..n * 8).map(|i| lo * 2f64.powf(octaves * i as f64 / (n * 8 - 1) as f64)).collect();
+    let grid: Vec<(f64, f64)> = GRAPHIC_FIT_RATES.iter().flat_map(|&r| freqs.iter().map(move |&f| (f, r))).collect();
+    let target: Vec<f64> = grid.iter().map(|&(f, _)| graphic_target(points, f)).collect();
+    let response = |b: &BandParams, &(f, r): &(f64, f64)| Coeffs::design(b, r).magnitude_db(f, r);
+    let basis: Vec<Vec<f64>> = bands.iter().map(|b| grid.iter().map(|p| response(&BandParams { gain_db: 1.0, ..*b }, p)).collect()).collect();
     for _ in 0..6 {
-        let coeffs: Vec<Coeffs> = bands.iter().map(|b| Coeffs::design(b, FIT_RATE)).collect();
-        let resid: Vec<f64> = grid.iter().zip(&target).map(|(&f, &t)| t - coeffs.iter().map(|c| c.magnitude_db(f, FIT_RATE)).sum::<f64>()).collect();
+        let resid: Vec<f64> = grid.iter().zip(&target).map(|(p, &t)| t - bands.iter().map(|b| response(b, p)).sum::<f64>()).collect();
         let delta = least_squares(&basis, &resid, 1e-3);
         for (b, d) in bands.iter_mut().zip(delta) {
             b.gain_db = (b.gain_db + d).clamp(-24.0, 24.0);
@@ -543,6 +547,16 @@ mod tests {
     }
 
     #[test]
+    fn three_decimal_frequencies_are_thousands_like_apo() {
+        assert_eq!(one("Filter: ON PK Fc 1,000 Hz Gain 1 dB Q 1").freq, 1000.0);
+        assert_eq!(one("Filter: ON PK Fc 1.000 Hz Gain 1 dB Q 1").freq, 1000.0);
+        assert_eq!(one("Filter: ON PK Fc 12.500 Hz Gain 1 dB Q 1").freq, 12500.0);
+        assert_eq!(one("Filter: ON PK Fc 31.1250 Hz Gain 1 dB Q 1").freq, 31.125);
+        assert_eq!(one("Filter: ON PK Fc 100.5 Hz Gain 1 dB Q 1").freq, 100.5);
+        assert_eq!(one("Filter: ON PK Fc 1.5e3 Hz Gain 1 dB Q 1").freq, 1500.0);
+    }
+
+    #[test]
     fn bandwidth_in_octaves_becomes_q() {
         let b = one("Filter 2: ON PEQ Fc 100 Hz Gain 1.0 dB BW Oct 0.167");
         assert!(close(b.q, 8.634, 1e-3), "{}", b.q);
@@ -613,17 +627,20 @@ mod tests {
         let text = include_str!("../testdata/hd650_graphic_eq.txt");
         let points = parse_graphic(text.trim().strip_prefix("GraphicEQ:").unwrap()).unwrap();
         let c = parse(text).unwrap();
-        assert_eq!(c.warnings.len(), 1);
-        assert!(c.warnings[0].contains("GraphicEQ with 127 points approximated by 31 peak filters"), "{:?}", c.warnings);
-        assert_eq!(c.bands.len(), 31);
-        assert!(c.bands.iter().all(|b| b.kind == FilterType::Peak && (10.0..=24_000.0).contains(&b.freq)));
-        let mut worst: f64 = 0.0;
-        for i in 0..400 {
-            let f = 20.0 * 1000f64.powf(i as f64 / 399.0);
-            let got: f64 = c.bands.iter().map(|b| Coeffs::design(b, FIT_RATE).magnitude_db(f, FIT_RATE)).sum();
-            worst = worst.max((got - graphic_target(&points, f)).abs());
+        assert_eq!(c.warnings, ["line 1: GraphicEQ with 127 points approximated by 30 peak filters up to 16000 Hz"]);
+        assert_eq!(c.bands.len(), 30);
+        assert!(c.bands.iter().all(|b| b.kind == FilterType::Peak && (20.0..=16_001.0).contains(&b.freq)));
+        for rate in GRAPHIC_FIT_RATES {
+            let (mut low, mut high): (f64, f64) = (0.0, 0.0);
+            for i in 0..400 {
+                let f = 20.0 * 1000f64.powf(i as f64 / 399.0);
+                let got: f64 = c.bands.iter().map(|b| Coeffs::design(b, rate).magnitude_db(f, rate)).sum();
+                let e = (got - graphic_target(&points, f)).abs();
+                if f <= 10_000.0 { low = low.max(e) } else if f <= GRAPHIC_FIT_TOP { high = high.max(e) }
+            }
+            assert!(low < 1.0, "{rate} Hz: worst error up to 10 kHz {low} dB");
+            assert!(high < 2.5, "{rate} Hz: worst error 10..16 kHz {high} dB");
         }
-        assert!(worst < 1.0, "worst error {worst} dB");
         assert!(c.bands.iter().all(|b| b.gain_db.abs() < 20.0));
     }
 

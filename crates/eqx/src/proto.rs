@@ -320,6 +320,17 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_warnings_are_optional_on_the_wire() {
+        let ok = serde_json::to_value(Response::ok()).unwrap();
+        assert!(ok.get("warnings").is_none(), "{ok}");
+        let old: Response = serde_json::from_str(r#"{"ok":true}"#).unwrap();
+        assert!(old.warnings.is_empty());
+        let r = Response { warnings: vec!["line 3: Convolution is not supported".into()], ..Response::ok() };
+        let back: Response = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back.warnings, r.warnings);
+    }
     use std::os::unix::net::UnixListener;
 
     fn sock(name: &str) -> PathBuf {

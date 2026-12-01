@@ -96,7 +96,7 @@ eqx daemon      run | quit | doctor | selftest | apptest
 eqx tui | ui | autostart on|off|status | completions <shell> | raw '<json request>'
 ```
 
-Equalizer APO import reads `Preamp`, `Filter` (PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS, HSC with Q, `BW Oct` or a dB/oct slope), `GraphicEQ` (fitted with up to 31 peak filters) and `Channel: L|R|all`. Other commands (`Include`, `Device`, `Convolution`, `Delay`, `Copy`, `Stage`, `If`, `Eval`, custom IIR) are skipped with a warning naming the line. `--format apo` exports at full precision with per-channel bands.
+Equalizer APO import reads `Preamp`, `Filter` (PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS, HSC with Q, `BW Oct` or a dB/oct slope), `GraphicEQ` (fitted with up to 31 peak filters, up to 16 kHz) and `Channel: L|R|all`. Other commands (`Include`, `Device`, `Convolution`, `Delay`, `Copy`, `Stage`, `If`, `Eval`, custom IIR) are skipped with a warning naming the line. `--format apo` exports at full precision with per-channel bands.
 
 Names (outputs, apps, presets, saved corrections) match on any unique part, case-insensitively. Bands are numbered from 1. `--json` prints the daemon's raw response. Exit codes: 0 ok, 1 the daemon rejected the request, 2 usage error, 3 the daemon isn't running.
 
