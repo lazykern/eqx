@@ -645,16 +645,27 @@ fn or_dash(s: &str) -> &str {
 struct Ctx {
     client: Option<Client>,
     json: bool,
+    daemon_current: Option<bool>,
 }
+
+const OLD_DAEMON: &str = "the running eqx daemon is older than this eqx; quit it (eqx daemon quit) and open eqx again";
 
 const SLOW: Duration = Duration::from_secs(20);
 
 impl Ctx {
     fn exchange(&mut self, req: &Request, timeout: Duration) -> Res<Response> {
-        let c = match &mut self.client {
-            Some(c) => c,
-            None => self.client.insert(Client::connect().map_err(Fail::Unreachable)?),
-        };
+        if self.client.is_none() {
+            self.client = Some(Client::connect().map_err(Fail::Unreachable)?);
+        }
+        let c = self.client.as_mut().expect("connected above");
+        if matches!(req, Request::Set { .. }) {
+            if self.daemon_current.is_none() {
+                self.daemon_current = Some(c.call_with_timeout(&Request::Status, timeout).map_err(Fail::Unreachable)?.rev.is_some());
+            }
+            if self.daemon_current == Some(false) {
+                return Err(Fail::Rejected(OLD_DAEMON.into()));
+            }
+        }
         c.call_with_timeout(req, timeout).map_err(Fail::Unreachable)
     }
 
@@ -748,7 +759,7 @@ impl Ctx {
 
 pub fn run(cli: Cli) -> i32 {
     let json = cli.json;
-    let mut ctx = Ctx { client: None, json };
+    let mut ctx = Ctx { client: None, json, daemon_current: None };
     let res = match cli.cmd {
         Cmd::Run { no_menubar } | Cmd::Daemon(DaemonCmd::Run { no_menubar }) => return crate::daemon::run(no_menubar),
         Cmd::Doctor | Cmd::Daemon(DaemonCmd::Doctor) => return crate::doctor(),

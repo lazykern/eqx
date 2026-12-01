@@ -282,7 +282,7 @@ fn start_engine(uid: Option<String>, settings: EqSettings, (layout, bypass): (La
 }
 
 pub fn run(no_menubar: bool) -> i32 {
-    if UnixStream::connect(socket_path()).is_ok() {
+    if UnixStream::connect(socket_path()).is_ok() && !replace_outdated_daemon() {
         if no_menubar {
             eprintln!("another eqx daemon is already running");
             return 1;
@@ -304,6 +304,32 @@ pub fn run(no_menubar: bool) -> i32 {
     }
     let _ = worker.join();
     0
+}
+
+fn is_outdated(status: &Response) -> bool {
+    status.ok && status.rev.is_none()
+}
+
+/// A daemon from before revisions replaces whole settings on partial sets, so newer clients would wipe the EQ.
+/// Asks it to quit and reports whether the socket is free afterwards.
+fn replace_outdated_daemon() -> bool {
+    let Ok(mut c) = crate::proto::Client::connect() else { return true };
+    let outdated = c.call_with_timeout(&Request::Status, Duration::from_secs(2)).map(|r| is_outdated(&r)).unwrap_or(false);
+    if !outdated {
+        return false;
+    }
+    eprintln!("replacing an older eqx daemon");
+    let _ = c.call_with_timeout(&Request::Quit, Duration::from_secs(2));
+    drop(c);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if UnixStream::connect(socket_path()).is_err() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("the older eqx daemon did not quit");
+    false
 }
 
 /// Runs the SwiftUI menu bar app as a child and restarts it if it crashes.
@@ -2137,5 +2163,13 @@ mod tests {
         assert!(!sb.0.join("presets/Junk.json").exists());
         let r = call(&mut state, serde_json::json!({"cmd":"import_preset","name":"a/b","text":text}));
         assert!(!r.ok);
+    }
+
+    #[test]
+    fn a_daemon_without_revisions_is_outdated() {
+        let old: Response = serde_json::from_str(r#"{"ok":true,"status":null}"#).unwrap();
+        assert!(is_outdated(&old));
+        assert!(!is_outdated(&Response { rev: Some(5), ..Response::ok() }));
+        assert!(!is_outdated(&Response::err("busy")), "an error reply is not proof of an old daemon");
     }
 }
