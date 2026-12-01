@@ -182,6 +182,48 @@ fn jump_bottom(app: &mut App) {
     }
 }
 
+pub struct PaletteCommand {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub args: &'static str,
+    pub about: &'static str,
+}
+
+pub const COMMANDS: &[PaletteCommand] = &[
+    PaletteCommand { name: "preset", aliases: &["p"], args: "<name>", about: "Load a preset" },
+    PaletteCommand { name: "save", aliases: &["w"], args: "<name>", about: "Save the current sound as a preset" },
+    PaletteCommand { name: "flat", aliases: &["reset"], args: "", about: "Reset the EQ to 10-band flat" },
+    PaletteCommand { name: "bypass", aliases: &[], args: "", about: "Turn eqx on or off" },
+    PaletteCommand { name: "on", aliases: &[], args: "", about: "Turn eqx on" },
+    PaletteCommand { name: "off", aliases: &[], args: "", about: "Turn eqx off" },
+    PaletteCommand { name: "preamp", aliases: &[], args: "<dB|auto>", about: "Set the preamp or let eqx pick it" },
+    PaletteCommand { name: "limiter", aliases: &[], args: "<dB>", about: "Set the limiter ceiling" },
+    PaletteCommand { name: "autoeq", aliases: &[], args: "<headphones>", about: "Search headphone corrections" },
+    PaletteCommand { name: "accent", aliases: &[], args: "<orange|blue|system|#hex>", about: "Set the accent colour" },
+    PaletteCommand { name: "theme", aliases: &[], args: "<name|next>", about: "Switch the colour theme" },
+    PaletteCommand { name: "help", aliases: &["h"], args: "", about: "Show all keys" },
+    PaletteCommand { name: "quit", aliases: &["q"], args: "", about: "Quit the terminal UI" },
+];
+
+fn is_command(word: &str) -> bool {
+    let w = word.to_ascii_lowercase();
+    COMMANDS.iter().any(|c| c.name == w || c.aliases.contains(&w.as_str()))
+}
+
+fn subsequence(needle: &str, hay: &str) -> bool {
+    let mut it = hay.chars();
+    needle.chars().all(|n| it.any(|h| h == n))
+}
+
+pub fn palette_matches(buf: &str) -> Vec<&'static PaletteCommand> {
+    let word = buf.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    if buf.contains(char::is_whitespace) && is_command(&word) {
+        return COMMANDS.iter().filter(|c| c.name == word || c.aliases.contains(&word.as_str())).collect();
+    }
+    let prefix = |c: &PaletteCommand| c.name.starts_with(&word) || c.aliases.contains(&word.as_str());
+    COMMANDS.iter().filter(|c| prefix(c)).chain(COMMANDS.iter().filter(|c| !prefix(c) && subsequence(&word, c.name))).collect()
+}
+
 fn execute_command(app: &mut App, client: &mut impl Api, raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -379,21 +421,61 @@ fn handle_modal_key(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
             }
             _ => {}
         },
-        Modal::Command(mut buf) => match code {
-            KeyCode::Enter => {
-                app.modal = None;
-                return execute_command(app, client, &buf);
+        Modal::Command(mut buf) => {
+            let ctrl = mods.contains(KeyModifiers::CONTROL);
+            let matches = palette_matches(&buf);
+            match code {
+                KeyCode::Enter => {
+                    let exact = buf.split_whitespace().next().is_some_and(is_command);
+                    if let Some(c) = matches.get(app.cmd_sel.unwrap_or(0)).filter(|_| !exact) {
+                        app.cmd_sel = None;
+                        if c.args.is_empty() {
+                            app.modal = None;
+                            return execute_command(app, client, c.name);
+                        }
+                        app.modal = Some(Modal::Command(format!("{} ", c.name)));
+                        return false;
+                    }
+                    app.cmd_sel = None;
+                    app.modal = None;
+                    return execute_command(app, client, &buf);
+                }
+                KeyCode::Tab => {
+                    if let Some(c) = matches.get(app.cmd_sel.unwrap_or(0)) {
+                        buf = format!("{} ", c.name);
+                    }
+                    app.cmd_sel = None;
+                    app.modal = Some(Modal::Command(buf));
+                }
+                KeyCode::Up => {
+                    app.cmd_sel = Some(app.cmd_sel.map_or(matches.len().saturating_sub(1), |i| i.saturating_sub(1)));
+                    app.modal = Some(Modal::Command(buf));
+                }
+                KeyCode::Char('p') if ctrl => {
+                    app.cmd_sel = Some(app.cmd_sel.map_or(matches.len().saturating_sub(1), |i| i.saturating_sub(1)));
+                    app.modal = Some(Modal::Command(buf));
+                }
+                KeyCode::Down => {
+                    app.cmd_sel = Some(app.cmd_sel.map_or(0, |i| (i + 1).min(matches.len().saturating_sub(1))));
+                    app.modal = Some(Modal::Command(buf));
+                }
+                KeyCode::Char('n') if ctrl => {
+                    app.cmd_sel = Some(app.cmd_sel.map_or(0, |i| (i + 1).min(matches.len().saturating_sub(1))));
+                    app.modal = Some(Modal::Command(buf));
+                }
+                KeyCode::Backspace => {
+                    buf.pop();
+                    app.cmd_sel = None;
+                    app.modal = Some(Modal::Command(buf));
+                }
+                KeyCode::Char(c) if !ctrl && !c.is_control() && buf.len() < 96 => {
+                    buf.push(c);
+                    app.cmd_sel = None;
+                    app.modal = Some(Modal::Command(buf));
+                }
+                _ => app.modal = Some(Modal::Command(buf)),
             }
-            KeyCode::Backspace => {
-                buf.pop();
-                app.modal = Some(Modal::Command(buf));
-            }
-            KeyCode::Char(c) if !mods.contains(KeyModifiers::CONTROL) && !c.is_control() && buf.len() < 96 => {
-                buf.push(c);
-                app.modal = Some(Modal::Command(buf));
-            }
-            _ => {}
-        },
+        }
         Modal::Edit(mut edit) => match code {
             KeyCode::Backspace => {
                 edit.buf.pop();
@@ -723,6 +805,7 @@ fn handle_key_inner(app: &mut App, client: &mut impl Api, code: KeyCode, mods: K
             return false;
         }
         KeyCode::Char(':') => {
+            app.cmd_sel = None;
             app.modal = Some(Modal::Command(String::new()));
             return false;
         }

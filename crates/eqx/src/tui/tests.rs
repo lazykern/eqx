@@ -122,7 +122,8 @@ fn renders_wide_standard_and_compact_layouts_cleanly() {
     let wide = render_sized(&app, 140, 42);
     assert!(wide.contains("MacBook Pro Speakers"));
     assert!(wide.contains("+6.0"));
-    assert!(wide.contains("Master & Meters"));
+    assert!(wide.contains(" Master "));
+    assert!(!wide.contains("FFT:Pink") && !wide.contains("[A]"));
     assert!(wide.contains("Chain:"));
     assert!(wide.contains("? help"));
 
@@ -429,4 +430,35 @@ fn ui_prefs_toml_keeps_unknown_keys() {
     let t = "theme = \"Eqx\"\naccent = \"blue\"\nfuture = 3\n";
     let back = crate::tui::theme::roundtrip_prefs(t);
     assert!(back.contains("theme = \"Eqx\"") && back.contains("accent = \"blue\"") && back.contains("future = 3"), "{back}");
+}
+
+#[test]
+fn command_palette_filters_and_completes() {
+    use crate::tui::input::palette_matches;
+    let names = |b: &str| palette_matches(b).iter().map(|c| c.name).collect::<Vec<_>>();
+    assert_eq!(names("").len(), crate::tui::input::COMMANDS.len());
+    assert_eq!(names("pre")[..2], ["preset", "preamp"]);
+    assert!(names("acc").contains(&"accent"));
+    assert!(names("lmt").contains(&"limiter"));
+    assert_eq!(names("accent bl"), ["accent"]);
+
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    for ch in "acc".chars() {
+        key(&mut app, &mut c, KeyCode::Char(ch));
+    }
+    key(&mut app, &mut c, KeyCode::Tab);
+    assert!(matches!(&app.modal, Some(Modal::Command(b)) if b == "accent "));
+
+    key(&mut app, &mut c, KeyCode::Esc);
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    for ch in "bypa".chars() {
+        key(&mut app, &mut c, KeyCode::Char(ch));
+    }
+    key(&mut app, &mut c, KeyCode::Down);
+    let before = app.settings.bypass;
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert_eq!(app.settings.bypass, !before);
+    assert!(app.modal.is_none());
 }

@@ -57,7 +57,8 @@ pub fn draw_hero_canvas(f: &mut Frame, area: Rect, app: &App) {
             .unwrap_or_default(),
         _ => String::new(),
     };
-    let title = format!(" {preset_label} · ±{:.0} dB · {}{auto_tag}{solo_tag}{drag_hud} ", range, app.spectrum_mode.label());
+    let fft_tag = if app.spectrum_mode == SpectrumMode::PinkTilt { String::new() } else { format!(" · {}", app.spectrum_mode.label()) };
+    let title = format!(" {preset_label} · ±{:.0} dB{fft_tag}{auto_tag}{solo_tag}{drag_hud} ", range);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(th.border_type)
@@ -203,7 +204,7 @@ pub fn draw_graphic_eq(f: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_type(th.border_type)
         .border_style(Style::default().fg(th.border_active))
-        .title(format!(" Graphic EQ{scroll_tag} (←→/hl band · ↑↓/kj gain · v table) "));
+        .title(format!(" Graphic EQ{scroll_tag} "));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
