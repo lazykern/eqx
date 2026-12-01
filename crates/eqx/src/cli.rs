@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use eqx_dsp::{BandParams, Coeffs, Correction, EffectSpec, EqSettings, FilterType};
+use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, EffectSpec, EqSettings, FilterType};
 use serde_json::{Map, Value, json};
 
 use crate::proto::{AutoEqHit, Client, LoadScope, OutputItem, Request, Response};
@@ -481,6 +481,9 @@ pub fn apply_band_edit(bands: &mut Vec<BandParams>, e: &BandEdit) -> Result<(), 
         b.q = v;
     }
     if let Some(v) = e.kind {
+        if v != b.kind {
+            b.role = BandRole::None;
+        }
         b.kind = v;
     }
     if let Some(v) = e.enabled {
