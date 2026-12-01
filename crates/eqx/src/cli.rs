@@ -6,7 +6,7 @@ use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, EffectSpec, EqSettings, 
 use serde_json::{Map, Value, json};
 
 use crate::proto::{AutoEqHit, Client, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, socket_path};
-use crate::{autoeq, presets};
+use crate::{apo, autoeq, presets};
 
 #[derive(Parser, Debug)]
 #[command(name = "eqx", version, about = "System-wide EQ for macOS", after_help = "Run `eqx <command> --help` for details. The daemon must be running for most commands.")]
@@ -57,7 +57,7 @@ pub enum Cmd {
     /// Output devices and per-device presets
     #[command(subcommand)]
     Output(OutputCmd),
-    /// Headphone correction (AutoEq or ParametricEQ.txt)
+    /// Headphone correction (AutoEq, ParametricEQ.txt or Equalizer APO config)
     #[command(subcommand)]
     Correction(CorrectionCmd),
     /// Per-app volume
@@ -122,8 +122,27 @@ pub enum PresetCmd {
         #[arg(required = true)]
         name: Vec<String>,
     },
-    /// Print the current sound (or a saved preset) as ParametricEQ.txt
-    Export { name: Vec<String> },
+    /// Print the current sound (or a saved preset) as ParametricEQ.txt or an Equalizer APO config
+    Export {
+        name: Vec<String>,
+        #[arg(long, value_enum, default_value_t = ExportFormat::Parametric)]
+        format: ExportFormat,
+    },
+    /// Save an Equalizer APO config or ParametricEQ.txt as a sound preset
+    Import {
+        file: PathBuf,
+        /// Preset name (default: file name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    /// AutoEq ParametricEQ.txt (rounded values)
+    Parametric,
+    /// Equalizer APO config.txt (full precision, per-channel bands)
+    Apo,
 }
 
 #[derive(Subcommand, Debug)]
@@ -274,7 +293,7 @@ pub enum CorrectionCmd {
         #[arg(value_parser = clap::value_parser!(u32).range(1..))]
         n: Option<u32>,
     },
-    /// Import a ParametricEQ.txt as the current output's correction
+    /// Import a ParametricEQ.txt or Equalizer APO config as the current output's correction
     Import {
         file: PathBuf,
         /// Name to save it under (default: file name)
@@ -294,6 +313,12 @@ pub enum CorrectionCmd {
     Forget {
         #[arg(required = true)]
         name: Vec<String>,
+    },
+    /// Print an output's correction as an Equalizer APO config
+    Export {
+        /// Output device (default: the current output)
+        #[arg(long)]
+        output: Option<String>,
     },
 }
 
@@ -799,9 +824,24 @@ fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
             ctx.show(&r, |_| println!("deleted {name}"));
             Ok(())
         }
-        PresetCmd::Export { name } => {
+        PresetCmd::Export { name, format } => {
             let s = if name.is_empty() { ctx.settings()? } else { local(presets::load(&name.join(" ")))? };
-            print!("{}", autoeq::export_parametric(&s));
+            match format {
+                ExportFormat::Parametric => print!("{}", autoeq::export_parametric(&s)),
+                ExportFormat::Apo => print!("{}", apo::export_settings(&s)),
+            }
+            Ok(())
+        }
+        PresetCmd::Import { file, name } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            let name = match name {
+                Some(n) => n,
+                None => preset_name_from_file(&file).ok_or_else(|| Fail::Usage(format!("cannot derive a preset name from {}; pass --name", file.display())))?,
+            };
+            let (s, warnings) = local(apo::parse(&text))?.into_settings(&EqSettings::default());
+            print_warnings(&warnings);
+            local(presets::save(&name, &s))?;
+            println!("saved preset {name:?}: {} filters, preamp {}", s.bands.len(), fmt_db(s.preamp_db));
             Ok(())
         }
     }
@@ -1134,7 +1174,17 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             let name = name.unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().trim_end_matches(" ParametricEQ").to_string()).unwrap_or_default());
             let r = ctx.call(&Request::ImportCorrection { name: name.clone(), text })?;
             let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or(name);
-            ctx.show(&r, |_| println!("correction: {label}"));
+            ctx.show(&r, |r| {
+                print_warnings(&r.warnings);
+                println!("correction: {label}");
+            });
+            Ok(())
+        }
+        CorrectionCmd::Export { output } => {
+            let uid = ctx.resolve_output(output.as_deref())?;
+            let mut per_output = ctx.call(&Request::ListCorrections)?.corrections.unwrap_or_default();
+            let c = per_output.remove(&uid).ok_or_else(|| Fail::Local("this output has no correction".into()))?;
+            print!("{}", apo::export_correction(&c));
             Ok(())
         }
         CorrectionCmd::Save { query, n, preset } => {
@@ -1159,6 +1209,22 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             Ok(())
         }
     }
+}
+
+fn print_warnings(warnings: &[String]) {
+    for w in warnings {
+        eprintln!("warning: {w}");
+    }
+}
+
+fn preset_name_from_file(file: &std::path::Path) -> Option<String> {
+    let stem = file.file_stem()?.to_string_lossy();
+    let stem = stem.trim_end_matches(" ParametricEQ").trim_end_matches(" GraphicEQ");
+    let cleaned: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { ' ' }).collect();
+    let mut name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    name.truncate(64);
+    let name = name.trim_end().to_string();
+    (!name.is_empty()).then_some(name)
 }
 
 fn pick<T>(hits: &[T], n: Option<u32>) -> Res<&T> {
@@ -1302,6 +1368,27 @@ mod tests {
     }
 
     #[test]
+    fn apo_import_and_export_commands() {
+        assert!(matches!(cmd(&["preset", "export"]), Cmd::Preset(PresetCmd::Export { format: ExportFormat::Parametric, .. })));
+        assert!(matches!(cmd(&["preset", "export", "Bass", "boost", "--format", "apo"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Apo }) if name == ["Bass", "boost"]));
+        assert!(parse(&["preset", "export", "--format", "wav"]).is_err());
+        assert!(matches!(cmd(&["preset", "import", "config.txt", "--name", "Room"]), Cmd::Preset(PresetCmd::Import { name: Some(n), .. }) if n == "Room"));
+        assert!(matches!(cmd(&["correction", "export"]), Cmd::Correction(CorrectionCmd::Export { output: None })));
+        assert!(matches!(cmd(&["correction", "export", "--output", "AirPods"]), Cmd::Correction(CorrectionCmd::Export { output: Some(o) }) if o == "AirPods"));
+    }
+
+    #[test]
+    fn preset_names_from_files_are_valid() {
+        let n = |p: &str| preset_name_from_file(std::path::Path::new(p));
+        assert_eq!(n("/x/Sennheiser HD 650 ParametricEQ.txt").as_deref(), Some("Sennheiser HD 650"));
+        assert_eq!(n("config.txt").as_deref(), Some("config"));
+        assert_eq!(n("My EQ (v2.1).txt").as_deref(), Some("My EQ v2 1"));
+        assert_eq!(n("ünïcode.txt").as_deref(), Some("n code"));
+        assert_eq!(n("().txt"), None);
+        assert!(n(&format!("{}.txt", "a".repeat(100))).unwrap().len() <= 64);
+    }
+
+    #[test]
     fn legacy_ctl_forms_map_to_new_commands_with_json() {
         let p = parse(&["ctl", "status"]).unwrap();
         assert!(p.json && matches!(p.cmd, Cmd::Status));
@@ -1316,7 +1403,7 @@ mod tests {
         assert!(matches!(cmd(&["ctl", "load", "Bass", "boost", "--fx"]), Cmd::Preset(PresetCmd::Load { fx: true, .. })));
         assert!(matches!(cmd(&["ctl", "delete-preset", "Mine"]), Cmd::Preset(PresetCmd::Rm { .. })));
         assert!(matches!(cmd(&["ctl", "set", r#"{"preamp_db":3}"#]), Cmd::Eq(EqCmd::Patch { transient: false, .. })));
-        assert!(matches!(cmd(&["ctl", "export"]), Cmd::Preset(PresetCmd::Export { name }) if name.is_empty()));
+        assert!(matches!(cmd(&["ctl", "export"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Parametric }) if name.is_empty()));
         assert!(matches!(cmd(&["ctl", "device-profiles"]), Cmd::Output(OutputCmd::Profiles)));
         match cmd(&["ctl", "bind-device", "BuiltInSpeakerDevice", "Bass", "boost"]) {
             Cmd::Output(OutputCmd::Bind { preset, output }) => assert_eq!((preset.join(" "), output.as_deref()), ("Bass boost".into(), Some("BuiltInSpeakerDevice"))),

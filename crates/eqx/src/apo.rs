@@ -1,0 +1,703 @@
+use std::f64::consts::{FRAC_1_SQRT_2, LN_2};
+use std::fmt::Write;
+
+use eqx_dsp::{BandParams, ChannelMode, Coeffs, Correction, EqSettings, FilterType, MAX_BANDS, MAX_CORRECTION_BANDS};
+
+use crate::presets;
+
+const NOTCH_DEFAULT_Q: f64 = 30.0;
+const SHELF_DEFAULT_S: f64 = 0.9;
+const GRAPHIC_MAX_BANDS: usize = 31;
+const FIT_RATE: f64 = 48_000.0;
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Config {
+    pub preamp_db: f64,
+    pub bands: Vec<BandParams>,
+    pub warnings: Vec<String>,
+}
+
+pub fn parse(text: &str) -> Result<Config, String> {
+    let mut cfg = Config::default();
+    let mut channel = ChannelMode::Stereo;
+    for (i, raw) in text.lines().enumerate() {
+        let n = i + 1;
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((cmd, params)) = line.split_once(':') else {
+            cfg.warnings.push(format!("line {n}: not an Equalizer APO command, ignored"));
+            continue;
+        };
+        let cmd = cmd.trim();
+        let params = params.trim();
+        let lower = cmd.to_ascii_lowercase();
+        if params.contains('`') {
+            cfg.warnings.push(format!("line {n}: inline expressions are not supported, {cmd} ignored"));
+            continue;
+        }
+        if lower.starts_with("filter") {
+            match parse_filter(params) {
+                Ok(Some(mut b)) => {
+                    b.channel = channel;
+                    cfg.bands.push(b);
+                }
+                Ok(None) => {}
+                Err(e) => cfg.warnings.push(format!("line {n}: {e}, filter ignored")),
+            }
+            continue;
+        }
+        match lower.as_str() {
+            "preamp" => {
+                cfg.preamp_db += parse_preamp(params)?;
+                if channel != ChannelMode::Stereo {
+                    cfg.warnings.push(format!("line {n}: eqx has one preamp for both channels, this preamp applies to both"));
+                }
+            }
+            "graphiceq" => match parse_graphic(params) {
+                Ok(points) => {
+                    let mut bands = graphic_to_peaks(&points);
+                    for b in &mut bands {
+                        b.channel = channel;
+                    }
+                    cfg.warnings.push(format!("line {n}: GraphicEQ with {} points approximated by {} peak filters", points.len(), bands.len()));
+                    cfg.bands.extend(bands);
+                }
+                Err(e) => cfg.warnings.push(format!("line {n}: {e}, GraphicEQ ignored")),
+            },
+            "channel" => {
+                let (c, ok) = parse_channel(params);
+                channel = c;
+                if !ok {
+                    cfg.warnings.push(format!("line {n}: Channel {params} is not supported, the filters after it apply to both channels"));
+                }
+            }
+            "device" | "stage" | "if" | "elseif" | "else" | "endif" => {
+                cfg.warnings.push(format!("line {n}: {cmd} is not supported, the filters after it are imported unconditionally"));
+            }
+            _ => cfg.warnings.push(format!("line {n}: {cmd} is not supported")),
+        }
+    }
+    if cfg.bands.is_empty() {
+        let mut msg = "no filters found; expected an Equalizer APO config or AutoEq ParametricEQ.txt".to_string();
+        if !cfg.warnings.is_empty() {
+            let shown: Vec<&str> = cfg.warnings.iter().take(3).map(String::as_str).collect();
+            msg.push_str(&format!(" ({})", shown.join("; ")));
+        }
+        return Err(msg);
+    }
+    Ok(cfg)
+}
+
+impl Config {
+    pub fn into_settings(self, base: &EqSettings) -> (EqSettings, Vec<String>) {
+        let mut warnings = self.warnings;
+        if self.bands.len() > MAX_BANDS {
+            warnings.push(format!("{} filters found, only the first {MAX_BANDS} are kept", self.bands.len()));
+        }
+        let raw = EqSettings { bands: self.bands, preamp_db: self.preamp_db, auto_preamp: false, solo_band: None, ..base.clone() };
+        let s = presets::sanitize(raw.clone());
+        warn_clamped(&raw.bands, &s.bands, raw.preamp_db, s.preamp_db, &mut warnings);
+        (s, warnings)
+    }
+
+    pub fn into_correction(self, name: String) -> (Correction, Vec<String>) {
+        let mut warnings = self.warnings;
+        if self.bands.len() > MAX_CORRECTION_BANDS {
+            warnings.push(format!("{} filters found, a correction keeps only the first {MAX_CORRECTION_BANDS}", self.bands.len()));
+        }
+        let raw = Correction { name, enabled: true, preamp_db: self.preamp_db, bands: self.bands, ..Default::default() };
+        let s = presets::sanitize(EqSettings { correction: Some(raw.clone()), ..Default::default() });
+        let c = s.correction.unwrap_or_default();
+        warn_clamped(&raw.bands, &c.bands, raw.preamp_db, c.preamp_db, &mut warnings);
+        (c, warnings)
+    }
+}
+
+fn warn_clamped(before: &[BandParams], after: &[BandParams], pre_before: f64, pre_after: f64, warnings: &mut Vec<String>) {
+    for (i, (a, b)) in before.iter().zip(after).enumerate() {
+        if a != b {
+            warnings.push(format!("filter {}: clamped to eqx limits (10 Hz..24 kHz, ±24 dB, Q 0.1..20)", i + 1));
+        }
+    }
+    if pre_before != pre_after {
+        warnings.push(format!("preamp {pre_before} dB clamped to {pre_after} dB"));
+    }
+}
+
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let cut = s.len().checked_sub(suffix.len())?;
+    (s.is_char_boundary(cut) && s[cut..].eq_ignore_ascii_case(suffix)).then(|| &s[..cut])
+}
+
+fn parse_preamp(params: &str) -> Result<f64, String> {
+    let v = strip_suffix_ci(params, "dB").unwrap_or(params).trim();
+    v.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("bad preamp {params:?}"))
+}
+
+fn num(s: &str) -> Option<f64> {
+    s.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_filter(params: &str) -> Result<Option<BandParams>, String> {
+    let p = params.replace(',', ".");
+    let toks: Vec<&str> = p.split_whitespace().collect();
+    let enabled = match toks.first() {
+        Some(t) if t.eq_ignore_ascii_case("ON") => true,
+        Some(t) if t.eq_ignore_ascii_case("OFF") => false,
+        _ => return Err("expected ON or OFF".into()),
+    };
+    let type_tok = *toks.get(1).ok_or("missing filter type")?;
+    let ty = type_tok.to_ascii_uppercase();
+    let kind = match ty.as_str() {
+        "NONE" => return Ok(None),
+        "PK" | "PEQ" | "MODAL" => FilterType::Peak,
+        "LP" | "LPQ" => FilterType::LowPass,
+        "HP" | "HPQ" => FilterType::HighPass,
+        "BP" => FilterType::BandPass,
+        "LS" | "LSC" => FilterType::LowShelf,
+        "HS" | "HSC" => FilterType::HighShelf,
+        "NO" => FilterType::Notch,
+        "AP" => FilterType::AllPass,
+        "IIR" => return Err("custom IIR coefficients are not supported".into()),
+        _ => return Err(format!("filter type {type_tok} is not supported")),
+    };
+    let mut rest = &toks[2..];
+    let mut slope = None;
+    if let Some(t) = rest.first() {
+        if let Some(v) = strip_suffix_ci(t, "dB").filter(|v| !v.is_empty()).and_then(num) {
+            slope = Some(v);
+            rest = &rest[1..];
+        } else if let (Some(v), Some(unit)) = (num(t), rest.get(1))
+            && unit.eq_ignore_ascii_case("dB")
+        {
+            slope = Some(v);
+            rest = &rest[2..];
+        }
+    }
+    let value = |key: &str, unit: &str| -> Result<Option<f64>, String> {
+        let Some(i) = rest.iter().position(|t| t.eq_ignore_ascii_case(key)) else { return Ok(None) };
+        let tok = rest.get(i + 1).ok_or_else(|| format!("missing {key} value"))?;
+        let tok = strip_suffix_ci(tok, unit).unwrap_or(tok);
+        num(tok).map(Some).ok_or_else(|| format!("bad {key} value {tok:?}"))
+    };
+    let freq = value("Fc", "Hz")?.ok_or("missing Fc")?;
+    if freq <= 0.0 {
+        return Err(format!("bad Fc value {freq}"));
+    }
+    let gain = value("Gain", "dB")?;
+    let q = value("Q", "")?.filter(|q| *q != 0.0);
+    let bw = match rest.iter().position(|t| t.eq_ignore_ascii_case("BW")) {
+        Some(i) if rest.get(i + 1).is_some_and(|t| t.eq_ignore_ascii_case("Oct")) => {
+            let tok = rest.get(i + 2).ok_or("missing BW Oct value")?;
+            Some(num(tok).filter(|v| *v > 0.0).ok_or_else(|| format!("bad BW Oct value {tok:?}"))?)
+        }
+        Some(_) => return Err("expected BW Oct".into()),
+        None => None,
+    };
+    if q.is_some_and(|q| q < 0.0) {
+        return Err("bad Q value".into());
+    }
+    let q_or_bw = q.or(bw.map(bw_to_q));
+    let band = |kind, freq, gain, q| {
+        let mut b = BandParams::new(kind, freq, gain, q);
+        b.enabled = enabled;
+        Ok(Some(b))
+    };
+    match kind {
+        FilterType::Peak => {
+            let gain = gain.ok_or("missing Gain")?;
+            band(kind, freq, gain, q_or_bw.ok_or("missing Q or BW Oct")?)
+        }
+        FilterType::AllPass => band(kind, freq, 0.0, q_or_bw.ok_or("missing Q or BW Oct")?),
+        FilterType::LowPass | FilterType::HighPass | FilterType::BandPass => band(kind, freq, 0.0, q_or_bw.unwrap_or(FRAC_1_SQRT_2)),
+        FilterType::Notch => band(kind, freq, 0.0, q_or_bw.unwrap_or(NOTCH_DEFAULT_Q)),
+        _ => {
+            let gain = gain.ok_or("missing Gain")?;
+            let center = ty.ends_with('C');
+            let (q, s) = match (slope, q) {
+                (Some(dbo), _) if dbo > 0.0 => (s_to_q(dbo / 12.0, gain), Some(dbo / 12.0)),
+                (Some(_), _) => return Err("bad shelf slope".into()),
+                (None, Some(q)) => (q, Some(q_to_s(q, gain))),
+                (None, None) => (s_to_q(SHELF_DEFAULT_S, gain), None),
+            };
+            let freq = match s {
+                Some(s) if !center && s > 0.0 => {
+                    let factor = 10f64.powf(gain.abs() / 80.0 / s);
+                    if kind == FilterType::LowShelf { freq * factor } else { freq / factor }
+                }
+                _ => freq,
+            };
+            band(kind, freq, gain, q)
+        }
+    }
+}
+
+pub fn bw_to_q(bw_oct: f64) -> f64 {
+    1.0 / (2.0 * (LN_2 / 2.0 * bw_oct).sinh())
+}
+
+fn shelf_a(gain_db: f64) -> f64 {
+    let a = 10f64.powf(gain_db / 40.0);
+    a + 1.0 / a
+}
+
+fn s_to_q(s: f64, gain_db: f64) -> f64 {
+    let arg = shelf_a(gain_db) * (1.0 / s - 1.0) + 2.0;
+    if arg <= 0.0 { 20.0 } else { 1.0 / arg.sqrt() }
+}
+
+fn q_to_s(q: f64, gain_db: f64) -> f64 {
+    1.0 / ((1.0 / (q * q) - 2.0) / shelf_a(gain_db) + 1.0)
+}
+
+fn parse_channel(params: &str) -> (ChannelMode, bool) {
+    let toks: Vec<String> = params.split_whitespace().map(|t| t.to_ascii_uppercase()).collect();
+    let set = |names: &[&str]| toks.iter().all(|t| names.contains(&t.as_str()));
+    let has_l = toks.iter().any(|t| t == "L" || t == "1");
+    let has_r = toks.iter().any(|t| t == "R" || t == "2");
+    if toks.iter().any(|t| t == "ALL") || (set(&["L", "R", "1", "2"]) && has_l && has_r) {
+        return (ChannelMode::Stereo, true);
+    }
+    if set(&["L", "1"]) && has_l {
+        return (ChannelMode::Left, true);
+    }
+    if set(&["R", "2"]) && has_r {
+        return (ChannelMode::Right, true);
+    }
+    (ChannelMode::Stereo, false)
+}
+
+fn parse_graphic(params: &str) -> Result<Vec<(f64, f64)>, String> {
+    let mut points = Vec::new();
+    for pair in params.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let mut it = pair.split_whitespace();
+        let (Some(f), Some(g), None) = (it.next().and_then(num), it.next().and_then(num), it.next()) else {
+            return Err(format!("bad point {pair:?}"));
+        };
+        if f <= 0.0 {
+            return Err(format!("bad frequency {f}"));
+        }
+        points.push((f, g));
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    points.dedup_by(|a, b| a.0 == b.0);
+    if points.is_empty() {
+        return Err("no points".into());
+    }
+    Ok(points)
+}
+
+pub fn graphic_target(points: &[(f64, f64)], f: f64) -> f64 {
+    let (first, last) = (points[0], points[points.len() - 1]);
+    if f <= first.0 {
+        return first.1;
+    }
+    if f >= last.0 {
+        return last.1;
+    }
+    let i = points.partition_point(|p| p.0 <= f);
+    let (a, b) = (points[i - 1], points[i]);
+    let t = (f / a.0).ln() / (b.0 / a.0).ln();
+    a.1 + t * (b.1 - a.1)
+}
+
+/// Fits peak filters spaced at most 1/3 octave apart across the GraphicEQ's range: a damped
+/// least-squares solve on a dense log grid, refined a few times against the true response.
+pub fn graphic_to_peaks(points: &[(f64, f64)]) -> Vec<BandParams> {
+    let lo = points[0].0.clamp(20.0, 20_000.0);
+    let hi = points[points.len() - 1].0.clamp(20.0, 20_000.0);
+    let octaves = (hi / lo).log2();
+    if octaves <= 0.0 {
+        return vec![BandParams::new(FilterType::Peak, lo, points[0].1.clamp(-24.0, 24.0), 1.0)];
+    }
+    let n = ((octaves * 3.0).ceil() as usize + 1).clamp(2, GRAPHIC_MAX_BANDS);
+    let step = octaves / (n - 1) as f64;
+    let mut bands: Vec<BandParams> = (0..n)
+        .map(|i| {
+            let f = lo * 2f64.powf(step * i as f64);
+            let w = 2.0 * std::f64::consts::PI * f / FIT_RATE;
+            BandParams::new(FilterType::Peak, f, 0.0, bw_to_q(step * 2.0 * w / w.sin()))
+        })
+        .collect();
+    let grid: Vec<f64> = (0..n * 8).map(|i| lo * 2f64.powf(octaves * i as f64 / (n * 8 - 1) as f64)).collect();
+    let target: Vec<f64> = grid.iter().map(|&f| graphic_target(points, f)).collect();
+    let basis: Vec<Vec<f64>> = bands
+        .iter()
+        .map(|b| {
+            let c = Coeffs::design(&BandParams { gain_db: 1.0, ..*b }, FIT_RATE);
+            grid.iter().map(|&f| c.magnitude_db(f, FIT_RATE)).collect()
+        })
+        .collect();
+    for _ in 0..6 {
+        let coeffs: Vec<Coeffs> = bands.iter().map(|b| Coeffs::design(b, FIT_RATE)).collect();
+        let resid: Vec<f64> = grid.iter().zip(&target).map(|(&f, &t)| t - coeffs.iter().map(|c| c.magnitude_db(f, FIT_RATE)).sum::<f64>()).collect();
+        let delta = least_squares(&basis, &resid, 1e-3);
+        for (b, d) in bands.iter_mut().zip(delta) {
+            b.gain_db = (b.gain_db + d).clamp(-24.0, 24.0);
+        }
+    }
+    for b in &mut bands {
+        b.gain_db = (b.gain_db * 100.0).round() / 100.0;
+    }
+    bands
+}
+
+fn least_squares(basis: &[Vec<f64>], y: &[f64], ridge: f64) -> Vec<f64> {
+    let n = basis.len();
+    let mut m: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            let mut row: Vec<f64> = (0..n).map(|j| basis[i].iter().zip(&basis[j]).map(|(a, b)| a * b).sum()).collect();
+            row[i] += ridge;
+            row.push(basis[i].iter().zip(y).map(|(a, b)| a * b).sum());
+            row
+        })
+        .collect();
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs())).unwrap_or(col);
+        m.swap(col, pivot);
+        let p = m[col][col];
+        if p.abs() < 1e-12 {
+            continue;
+        }
+        for row in 0..n {
+            if row != col {
+                let k = m[row][col] / p;
+                for c in col..=n {
+                    m[row][c] -= k * m[col][c];
+                }
+            }
+        }
+    }
+    (0..n).map(|i| if m[i][i].abs() < 1e-12 { 0.0 } else { m[i][n] / m[i][i] }).collect()
+}
+
+fn fmt_num(v: f64) -> String {
+    if v == 0.0 { "0".into() } else { format!("{v}") }
+}
+
+/// APO multiplies a frequency written with exactly three decimals by 1000 (Room EQ Wizard's
+/// thousands separator), so pad such values with a trailing zero.
+fn fmt_freq(v: f64) -> String {
+    let s = fmt_num(v);
+    match s.split_once('.') {
+        Some((_, frac)) if frac.len() == 3 && !s.contains(['e', 'E']) => format!("{s}0"),
+        _ => s,
+    }
+}
+
+pub fn export_settings(s: &EqSettings) -> String {
+    let mut out = String::new();
+    let preamp = if s.auto_preamp {
+        out.push_str("# auto preamp, value computed at 48 kHz\n");
+        EqSettings { correction: None, bypass: false, ..s.clone() }.effective_preamp_db(FIT_RATE)
+    } else {
+        s.preamp_db
+    };
+    write_body(&mut out, preamp, &s.bands);
+    out
+}
+
+pub fn export_correction(c: &Correction) -> String {
+    let mut out = format!("# {}\n", c.name);
+    if !c.source.is_empty() {
+        let _ = writeln!(out, "# source: {}", c.source);
+    }
+    if !c.enabled {
+        out.push_str("# this correction is turned off in eqx\n");
+    }
+    write_body(&mut out, c.preamp_db, &c.bands);
+    out
+}
+
+fn write_body(out: &mut String, preamp: f64, bands: &[BandParams]) {
+    let tilt: f64 = bands.iter().filter(|b| b.enabled && b.kind == FilterType::TiltShelf).map(|b| -b.gain_db / 2.0).sum();
+    let _ = writeln!(out, "Preamp: {} dB", fmt_num(preamp + tilt));
+    let mut channel = ChannelMode::Stereo;
+    for (i, b) in bands.iter().enumerate() {
+        let n = i + 1;
+        let ch = match b.channel {
+            ChannelMode::Mid | ChannelMode::Side => {
+                let _ = writeln!(out, "# Filter {n}: {:?} band has no APO equivalent, exported for both channels", b.channel);
+                ChannelMode::Stereo
+            }
+            c => c,
+        };
+        if ch != channel {
+            out.push_str(match ch {
+                ChannelMode::Left => "Channel: L\n",
+                ChannelMode::Right => "Channel: R\n",
+                _ => "Channel: all\n",
+            });
+            channel = ch;
+        }
+        let on = if b.enabled { "ON" } else { "OFF" };
+        let (f, g, q) = (fmt_freq(b.freq), fmt_num(b.gain_db), fmt_num(b.q));
+        let body = match b.kind {
+            FilterType::Peak => format!("PK Fc {f} Hz Gain {g} dB Q {q}"),
+            FilterType::LowShelf => format!("LSC Fc {f} Hz Gain {g} dB Q {q}"),
+            FilterType::HighShelf => format!("HSC Fc {f} Hz Gain {g} dB Q {q}"),
+            FilterType::LowPass => format!("LPQ Fc {f} Hz Q {q}"),
+            FilterType::HighPass => format!("HPQ Fc {f} Hz Q {q}"),
+            FilterType::BandPass => format!("BP Fc {f} Hz Q {q}"),
+            FilterType::Notch => format!("NO Fc {f} Hz Q {q}"),
+            FilterType::AllPass => format!("AP Fc {f} Hz Q {q}"),
+            FilterType::TiltShelf => {
+                let _ = writeln!(out, "# Filter {n}: tilt exported as a 6 dB/oct high shelf with half its gain taken off the preamp (approximate)");
+                format!("HSC 6 dB Fc {f} Hz Gain {g} dB")
+            }
+        };
+        let _ = writeln!(out, "Filter {n}: {on} {body}");
+    }
+    if channel != ChannelMode::Stereo {
+        out.push_str("Channel: all\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(line: &str) -> BandParams {
+        let c = parse(line).unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.bands.len(), 1);
+        c.bands[0]
+    }
+
+    fn close(a: f64, b: f64, eps: f64) -> bool {
+        (a - b).abs() < eps
+    }
+
+    const HD650: &str = "Preamp: -6.1 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6.4 dB Q 0.70\nFilter 2: ON PK Fc 8800 Hz Gain 5.1 dB Q 1.42\nFilter 3: ON PK Fc 118 Hz Gain -3.1 dB Q 0.50\nFilter 4: ON PK Fc 37 Hz Gain 0.7 dB Q 3.96\nFilter 5: ON PK Fc 3169 Hz Gain -1.7 dB Q 3.89\nFilter 6: ON HSC Fc 10000 Hz Gain -2.1 dB Q 0.70\nFilter 7: ON PK Fc 1227 Hz Gain -1.2 dB Q 2.53\nFilter 8: ON PK Fc 2055 Hz Gain 1.2 dB Q 3.23\nFilter 9: ON PK Fc 587 Hz Gain 0.4 dB Q 1.19\nFilter 10: ON PK Fc 5332 Hz Gain -1.1 dB Q 5.75\n";
+
+    #[test]
+    fn real_autoeq_parametric_parses_exactly() {
+        let c = parse(HD650).unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.preamp_db, -6.1);
+        let expect = [
+            (FilterType::LowShelf, 105.0, 6.4, 0.70),
+            (FilterType::Peak, 8800.0, 5.1, 1.42),
+            (FilterType::Peak, 118.0, -3.1, 0.50),
+            (FilterType::Peak, 37.0, 0.7, 3.96),
+            (FilterType::Peak, 3169.0, -1.7, 3.89),
+            (FilterType::HighShelf, 10000.0, -2.1, 0.70),
+            (FilterType::Peak, 1227.0, -1.2, 2.53),
+            (FilterType::Peak, 2055.0, 1.2, 3.23),
+            (FilterType::Peak, 587.0, 0.4, 1.19),
+            (FilterType::Peak, 5332.0, -1.1, 5.75),
+        ];
+        let got: Vec<_> = c.bands.iter().map(|b| (b.kind, b.freq, b.gain_db, b.q)).collect();
+        assert_eq!(got, expect);
+        assert!(c.bands.iter().all(|b| b.enabled && b.channel == ChannelMode::Stereo));
+        assert_eq!(crate::autoeq::parse_parametric(HD650).unwrap(), (c.preamp_db, c.bands));
+    }
+
+    #[test]
+    fn every_filter_type() {
+        let pk = one("Filter 1: ON PK Fc 50 Hz Gain -10 dB Q 2.5");
+        assert_eq!((pk.kind, pk.freq, pk.gain_db, pk.q), (FilterType::Peak, 50.0, -10.0, 2.5));
+        assert_eq!(one("Filter: ON PEQ Fc 100 Hz Gain 1 dB Q 3").kind, FilterType::Peak);
+        assert_eq!(one("Filter: ON Modal Fc 100 Hz Gain 3.0 dB Q 5.41 T60 target 100 ms").q, 5.41);
+        let lp = one("Filter: ON LP Fc 8000 Hz");
+        assert_eq!((lp.kind, lp.q), (FilterType::LowPass, FRAC_1_SQRT_2));
+        assert_eq!(one("Filter: ON LPQ Fc 10000 Hz Q 0.4").q, 0.4);
+        assert_eq!(one("Filter: ON HP Fc 30 Hz").kind, FilterType::HighPass);
+        let hpq = one("Filter: ON HPQ Fc 20 Hz Q 0.5");
+        assert_eq!((hpq.kind, hpq.q), (FilterType::HighPass, 0.5));
+        let bp = one("Filter: ON BP Fc 1000 Hz Q 0.1");
+        assert_eq!((bp.kind, bp.q, bp.gain_db), (FilterType::BandPass, 0.1, 0.0));
+        let no = one("Filter: ON NO Fc 50 Hz");
+        assert_eq!((no.kind, no.q), (FilterType::Notch, 30.0));
+        let ap = one("Filter: ON AP Fc 900 Hz Q 0.707");
+        assert_eq!((ap.kind, ap.q), (FilterType::AllPass, 0.707));
+        let lsc = one("Filter: ON LSC Fc 300 Hz Gain 5 dB Q 0.6473");
+        assert_eq!((lsc.kind, lsc.freq, lsc.gain_db, lsc.q), (FilterType::LowShelf, 300.0, 5.0, 0.6473));
+        let hsc = one("Filter: ON HSC Fc 100 Hz Gain -6 dB Q 0.4272");
+        assert_eq!((hsc.kind, hsc.freq, hsc.q), (FilterType::HighShelf, 100.0, 0.4272));
+        assert!(parse("Filter: ON AP Fc 900 Hz").unwrap_err().contains("missing Q"));
+    }
+
+    #[test]
+    fn shelf_slopes_and_corner_frequencies_follow_apo() {
+        let s12 = one("Filter: ON LSC 12 dB Fc 300 Hz Gain 5 dB");
+        assert_eq!(s12.freq, 300.0);
+        assert!(close(s12.q, FRAC_1_SQRT_2, 1e-12), "{}", s12.q);
+        let s108 = one("Filter: ON LSC 10.8 dB Fc 300 Hz Gain 5 dB");
+        assert!(close(s108.q, s_to_q(0.9, 5.0), 1e-12));
+        assert!(close(q_to_s(s108.q, 5.0), 0.9, 1e-9));
+        let hs6 = one("Filter: ON HSC 6 dB Fc 100 Hz Gain -6 dB");
+        assert!(close(q_to_s(hs6.q, -6.0), 0.5, 1e-9));
+        let plain = one("Filter: ON LS Fc 300 Hz Gain 5 dB");
+        assert_eq!(plain.freq, 300.0);
+        assert!(close(plain.q, s_to_q(0.9, 5.0), 1e-12));
+        let corner = one("Filter: ON LS 6dB Fc 50 Hz Gain 7.2 dB");
+        assert!(close(corner.freq, 50.0 * 10f64.powf(7.2 / 80.0 / 0.5), 1e-9), "{}", corner.freq);
+        let hcorner = one("Filter: ON HS 12dB Fc 500 Hz Gain 5 dB");
+        assert!(close(hcorner.freq, 500.0 / 10f64.powf(5.0 / 80.0), 1e-9));
+        let lsq = one("Filter: ON LS Fc 105 Hz Gain 0.8 dB Q 0.70");
+        assert!(lsq.freq > 105.0 && lsq.freq < 110.0, "{}", lsq.freq);
+        assert_eq!(lsq.q, 0.70);
+    }
+
+    #[test]
+    fn bandwidth_in_octaves_becomes_q() {
+        let b = one("Filter 2: ON PEQ Fc 100 Hz Gain 1.0 dB BW Oct 0.167");
+        assert!(close(b.q, 8.634, 1e-3), "{}", b.q);
+        assert!(close(bw_to_q(1.0), 1.41, 0.01));
+        assert!(close(bw_to_q(2.0), 0.6667, 1e-3));
+    }
+
+    #[test]
+    fn apo_spelling_variants() {
+        let c = parse("preamp: -6 db\nFilter: OFF PK Fc 1000,5 Hz Gain -3,25 dB Q 1,5\nFilter 3: ON PK Fc 2000Hz Gain 1dB Q 2\nFilter: ON None Fc 1 Hz\n").unwrap();
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.preamp_db, -6.0);
+        assert_eq!(c.bands.len(), 2);
+        assert!(!c.bands[0].enabled);
+        assert_eq!((c.bands[0].freq, c.bands[0].gain_db, c.bands[0].q), (1000.5, -3.25, 1.5));
+        assert_eq!((c.bands[1].freq, c.bands[1].gain_db), (2000.0, 1.0));
+        assert_eq!(parse("Preamp: -3 dB\nPreamp: -2.5 dB\nFilter: ON HP Fc 20 Hz").unwrap().preamp_db, -5.5);
+    }
+
+    #[test]
+    fn unsupported_lines_warn_with_line_numbers() {
+        let text = "# headphones\n\nDevice: Speakers\nInclude: other.txt\nFilter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1\nConvolution: room.wav\nCopy: L=R\nDelay: 10 ms\nStage: pre-mix\nIf: sampleRate == 44100\nEval: x = 1\nFilter 2: ON PK Fc 1000 Hz Gain `x` dB Q 1\nFilter 3: ON IIR Order 2 Coefficients 1 0 0 1 0 0\nFilter 4: ON XX Fc 1 Hz Gain 1 dB Q 1\nFilter 5: ON PK Fc abc Hz Gain 1 dB Q 1\nEndIf:\nhello\nFilter 6: ON PK Gain 1 dB Q 1\n";
+        let c = parse(text).unwrap();
+        assert_eq!(c.bands.len(), 1);
+        let w = c.warnings.join("\n");
+        for expect in [
+            "line 3: Device is not supported, the filters after it are imported unconditionally",
+            "line 4: Include is not supported",
+            "line 6: Convolution is not supported",
+            "line 7: Copy is not supported",
+            "line 8: Delay is not supported",
+            "line 9: Stage is not supported",
+            "line 10: If is not supported",
+            "line 11: Eval is not supported",
+            "line 12: inline expressions are not supported",
+            "line 13: custom IIR coefficients are not supported",
+            "line 14: filter type XX is not supported",
+            "line 15: bad Fc value",
+            "line 16: EndIf is not supported",
+            "line 17: not an Equalizer APO command",
+            "line 18: missing Fc",
+        ] {
+            assert!(w.contains(expect), "missing {expect:?} in\n{w}");
+        }
+        assert_eq!(c.warnings.len(), 15, "{w}");
+    }
+
+    #[test]
+    fn nothing_usable_is_an_error_that_says_why() {
+        let e = parse("Convolution: room.wav\n").unwrap_err();
+        assert!(e.contains("no filters found") && e.contains("line 1: Convolution is not supported"), "{e}");
+        assert!(parse("Preamp: abc dB\nFilter: ON PK Fc 1 Hz Gain 1 dB Q 1").is_err());
+    }
+
+    #[test]
+    fn channels_map_to_band_channels() {
+        let c = parse("Channel: L\nFilter: ON PK Fc 100 Hz Gain 1 dB Q 1\nChannel: 2\nFilter: ON PK Fc 200 Hz Gain 1 dB Q 1\nChannel: L R\nFilter: ON PK Fc 300 Hz Gain 1 dB Q 1\nChannel: C\nFilter: ON PK Fc 400 Hz Gain 1 dB Q 1\nChannel: all\nPreamp: -1 dB\n").unwrap();
+        let ch: Vec<_> = c.bands.iter().map(|b| b.channel).collect();
+        assert_eq!(ch, [ChannelMode::Left, ChannelMode::Right, ChannelMode::Stereo, ChannelMode::Stereo]);
+        assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+        assert!(c.warnings[0].starts_with("line 7: Channel C is not supported"));
+        let w = parse("Channel: R\nPreamp: -2 dB\nFilter: ON HP Fc 20 Hz").unwrap().warnings;
+        assert!(w[0].contains("one preamp"), "{w:?}");
+    }
+
+    #[test]
+    fn graphic_eq_is_fitted_with_peaks() {
+        let text = include_str!("../testdata/hd650_graphic_eq.txt");
+        let points = parse_graphic(text.trim().strip_prefix("GraphicEQ:").unwrap()).unwrap();
+        let c = parse(text).unwrap();
+        assert_eq!(c.warnings.len(), 1);
+        assert!(c.warnings[0].contains("GraphicEQ with 127 points approximated by 31 peak filters"), "{:?}", c.warnings);
+        assert_eq!(c.bands.len(), 31);
+        assert!(c.bands.iter().all(|b| b.kind == FilterType::Peak && (10.0..=24_000.0).contains(&b.freq)));
+        let mut worst: f64 = 0.0;
+        for i in 0..400 {
+            let f = 20.0 * 1000f64.powf(i as f64 / 399.0);
+            let got: f64 = c.bands.iter().map(|b| Coeffs::design(b, FIT_RATE).magnitude_db(f, FIT_RATE)).sum();
+            worst = worst.max((got - graphic_target(&points, f)).abs());
+        }
+        assert!(worst < 1.0, "worst error {worst} dB");
+        assert!(c.bands.iter().all(|b| b.gain_db.abs() < 20.0));
+    }
+
+    #[test]
+    fn small_graphic_eq_and_bad_points() {
+        let c = parse("GraphicEQ: 25 6; 40 4.5; 63 3; 100 1.5; 160 0; 250 0; 400 0; 630 0; 1000 0; 1600 0; 2500 0; 4000 0; 6300 1.5; 10000 3; 16000 3").unwrap();
+        let at = |f: f64| c.bands.iter().map(|b| Coeffs::design(b, FIT_RATE).magnitude_db(f, FIT_RATE)).sum::<f64>();
+        assert!(close(at(25.0), 6.0, 0.5) && close(at(1000.0), 0.0, 0.5) && close(at(10_000.0), 3.0, 0.5), "{} {} {}", at(25.0), at(1000.0), at(10_000.0));
+        let w = parse("GraphicEQ: 20 1; x y\nFilter: ON HP Fc 20 Hz").unwrap().warnings;
+        assert!(w[0].contains("line 1: bad point"), "{w:?}");
+    }
+
+    #[test]
+    fn settings_round_trip_through_apo_text() {
+        let mut left = BandParams::new(FilterType::Peak, 1234.567, -3.21, 1.414);
+        left.channel = ChannelMode::Left;
+        let mut right = BandParams::new(FilterType::HighShelf, 8000.0, 2.5, 0.6180339887498949);
+        right.channel = ChannelMode::Right;
+        let mut off = BandParams::new(FilterType::Peak, 31.125, 4.0, 2.0);
+        off.enabled = false;
+        let s = EqSettings {
+            preamp_db: -4.75,
+            bands: vec![
+                BandParams::new(FilterType::LowShelf, 105.0, 6.4, 0.7),
+                left,
+                right,
+                off,
+                BandParams::new(FilterType::LowPass, 18000.0, 0.0, 0.5),
+                BandParams::new(FilterType::HighPass, 25.0, 0.0, 0.707),
+                BandParams::new(FilterType::BandPass, 1000.0, 0.0, 0.3),
+                BandParams::new(FilterType::Notch, 50.0, 0.0, 20.0),
+                BandParams::new(FilterType::AllPass, 900.0, 0.0, 0.707),
+            ],
+            ..Default::default()
+        };
+        let text = export_settings(&s);
+        assert!(text.contains("Fc 31.1250 Hz"), "{text}");
+        let back = parse(&text).unwrap();
+        assert!(back.warnings.is_empty(), "{:?}\n{text}", back.warnings);
+        assert_eq!(back.preamp_db, s.preamp_db);
+        assert_eq!(back.bands, s.bands, "{text}");
+        let (imported, w) = back.into_settings(&EqSettings::default());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(imported.bands, s.bands);
+    }
+
+    #[test]
+    fn correction_round_trip_and_limits() {
+        let c = Correction { name: "HD 650".into(), source: "oratory1990".into(), preamp_db: -6.1, bands: parse(HD650).unwrap().bands, ..Default::default() };
+        let text = export_correction(&c);
+        assert!(text.starts_with("# HD 650\n# source: oratory1990\nPreamp: -6.1 dB\n"), "{text}");
+        let (back, w) = parse(&text).unwrap().into_correction("HD 650".into());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!((back.preamp_db, &back.bands), (c.preamp_db, &c.bands));
+        let many: String = (0..40).map(|i| format!("Filter: ON PK Fc {} Hz Gain 30 dB Q 1\n", 100 + i)).collect();
+        let (c, w) = parse(&many).unwrap().into_correction("x".into());
+        assert_eq!(c.bands.len(), MAX_CORRECTION_BANDS);
+        assert!(c.bands.iter().all(|b| b.gain_db == 24.0));
+        assert!(w[0].contains("only the first 32"), "{w:?}");
+        assert!(w.iter().filter(|w| w.contains("clamped")).count() == 32);
+    }
+
+    #[test]
+    fn auto_preamp_and_tilt_export() {
+        let mut s = EqSettings { auto_preamp: true, bands: vec![BandParams::new(FilterType::Peak, 1000.0, 6.0, 1.0)], ..Default::default() };
+        let text = export_settings(&s);
+        let pre = parse(&text).unwrap().preamp_db;
+        assert!(pre < -5.0, "{text}");
+        s.auto_preamp = false;
+        s.bands = vec![BandParams::new(FilterType::TiltShelf, 1000.0, 6.0, 0.7)];
+        let text = export_settings(&s);
+        let c = parse(&text).unwrap();
+        assert_eq!(c.preamp_db, -3.0);
+        assert_eq!(c.bands[0].kind, FilterType::HighShelf);
+        assert!(text.contains("# Filter 1: tilt"), "{text}");
+    }
+}
