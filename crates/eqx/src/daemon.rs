@@ -37,26 +37,59 @@ fn serve(stream: UnixStream, jobs: Sender<Job>) {
                 break;
             }
             Ok(req) => {
+                let req = match run_network_part(req) {
+                    Ok(req) => req,
+                    Err(resp) => {
+                        if !write_resp(&mut writer, &resp) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
                 let (tx, rx) = mpsc::channel();
                 if jobs.send(Job::Rpc(req, tx)).is_err() {
                     break;
                 }
                 let resp = rx.recv_timeout(Duration::from_secs(8)).unwrap_or_else(|_| Response::err("daemon busy"));
-                let mut out = serde_json::to_string(&resp).unwrap_or_else(|_| "{\"ok\":false}".into());
-                out.push('\n');
-                if writer.write_all(out.as_bytes()).is_err() {
+                if !write_resp(&mut writer, &resp) {
                     break;
                 }
             }
             Err(e) => {
-                let mut out = serde_json::to_string(&Response::err(format!("bad request: {e}"))).unwrap_or_else(|_| "{\"ok\":false}".into());
-                out.push('\n');
-                if writer.write_all(out.as_bytes()).is_err() {
+                if !write_resp(&mut writer, &Response::err(format!("bad request: {e}"))) {
                     break;
                 }
             }
         }
     }
+}
+
+fn write_resp(writer: &mut UnixStream, resp: &Response) -> bool {
+    let mut out = serde_json::to_string(resp).unwrap_or_else(|_| "{\"ok\":false}".into());
+    out.push('\n');
+    writer.write_all(out.as_bytes()).is_ok()
+}
+
+fn run_network_part(req: Request) -> Result<Request, Box<Response>> {
+    match req {
+        Request::AutoEqSearch { query } => Err(Box::new(match autoeq::fetch_index_cached() {
+            Ok(entries) => {
+                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query)
+                    .into_iter()
+                    .take(50)
+                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
+                    .collect();
+                Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
+            }
+            Err(e) => Response::err(e),
+        })),
+        Request::AutoEqApply { path, name } => autoeq::fetch_entry_by_path(&path).map(|(preamp_db, bands)| apply_request(name, preamp_db, bands)).map_err(|e| Box::new(Response::err(e))),
+        req => Ok(req),
+    }
+}
+
+fn apply_request(name: String, preamp_db: f64, bands: Vec<eqx_dsp::BandParams>) -> Request {
+    Request::SetCorrection { correction: Some(Correction { name, enabled: true, preamp_db, bands }) }
 }
 
 type Pending = Receiver<Option<Engine>>;
@@ -711,21 +744,7 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             presets::save_device_profiles(&state.device_profiles);
             Response { ok: true, device_profiles: Some(state.device_profiles.clone()), ..Default::default() }
         }
-        Request::AutoEqSearch { query } => match autoeq::fetch_index_cached() {
-            Ok(entries) => {
-                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query)
-                    .into_iter()
-                    .take(50)
-                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
-                    .collect();
-                Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
-            }
-            Err(e) => Response::err(e),
-        },
-        Request::AutoEqApply { path, name } => match autoeq::fetch_entry_by_path(&path) {
-            Ok((preamp_db, bands)) => set_correction(state, Some(Correction { name, enabled: true, preamp_db, bands })),
-            Err(e) => Response::err(e),
-        },
+        Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
         Request::SetCorrection { correction } => set_correction(state, correction),
         Request::ImportCorrection { name, text } => match autoeq::parse_parametric(&text) {
             Ok((_, bands)) if bands.is_empty() => Response::err("no filters found in file"),
@@ -830,6 +849,25 @@ mod tests {
 
     fn corr(name: &str) -> Correction {
         Correction { name: name.into(), enabled: true, preamp_db: -3.0, bands: vec![eqx_dsp::BandParams::new(eqx_dsp::FilterType::Peak, 3000.0, -4.0, 2.0)] }
+    }
+
+    #[test]
+    fn non_network_requests_pass_through_untouched() {
+        assert!(matches!(run_network_part(Request::Status), Ok(Request::Status)));
+    }
+
+    #[test]
+    fn fetched_autoeq_profile_becomes_a_set_correction_for_the_loop() {
+        let (pre, bands) = autoeq::parse_parametric("Preamp: -4.5 dB\nFilter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.4\n").unwrap();
+        match apply_request("HD 650".into(), pre, bands) {
+            Request::SetCorrection { correction: Some(c) } => {
+                assert_eq!(c.name, "HD 650");
+                assert!(c.enabled);
+                assert_eq!(c.preamp_db, -4.5);
+                assert_eq!(c.bands.len(), 1);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

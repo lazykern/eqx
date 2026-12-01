@@ -1,6 +1,18 @@
+use std::sync::LazyLock;
+use std::time::Duration;
+
 use eqx_dsp::{BandParams, EqSettings, FilterType, MAX_BANDS};
 
 const BASE: &str = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results";
+
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const GLOBAL_TIMEOUT: Duration = Duration::from_secs(12);
+
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| agent(CONNECT_TIMEOUT, GLOBAL_TIMEOUT));
+
+fn agent(connect: Duration, global: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_connect(Some(connect)).timeout_global(Some(global)).build().into()
+}
 
 pub struct Entry {
     pub name: String,
@@ -79,7 +91,11 @@ pub fn entry_url(e: &Entry) -> Option<String> {
 }
 
 fn fetch(url: &str) -> Result<String, String> {
-    ureq::get(url).call().map_err(|e| format!("fetch {url}: {e}"))?.body_mut().read_to_string().map_err(|e| e.to_string())
+    fetch_with(&AGENT, url)
+}
+
+fn fetch_with(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    agent.get(url).call().map_err(|e| format!("fetch {url}: {e}"))?.body_mut().read_to_string().map_err(|e| format!("fetch {url}: {e}"))
 }
 
 pub fn fetch_index() -> Result<Vec<Entry>, String> {
@@ -102,7 +118,10 @@ pub fn fetch_index_cached() -> Result<Vec<Entry>, String> {
     match fetch(&format!("{BASE}/INDEX.md")) {
         Ok(text) => {
             let _ = std::fs::create_dir_all(crate::proto::config_dir());
-            let _ = std::fs::write(&cache, &text);
+            let tmp = cache.with_extension(format!("md.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &cache).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
             Ok(parse_index(&text))
         }
         Err(err) => {
@@ -194,5 +213,30 @@ mod tests {
             "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/oratory1990/over-ear/Sennheiser%20HD%20650/Sennheiser%20HD%20650%20ParametricEQ.txt"
         );
         assert!(search(&entries, "nonexistent").is_empty());
+    }
+
+    #[test]
+    fn shared_agent_has_bounded_timeouts() {
+        let t = AGENT.config().timeouts();
+        assert_eq!(t.connect, Some(CONNECT_TIMEOUT));
+        assert_eq!(t.global, Some(GLOBAL_TIMEOUT));
+        assert!(GLOBAL_TIMEOUT < Duration::from_secs(15), "must finish before the UI's 15 s client timeout");
+    }
+
+    #[test]
+    fn stalled_server_times_out_instead_of_hanging() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hold = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(conn);
+        });
+        let a = agent(Duration::from_millis(300), Duration::from_millis(300));
+        let start = std::time::Instant::now();
+        let err = fetch_with(&a, &format!("http://{addr}/INDEX.md")).unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(err.contains("timeout"), "{err}");
+        hold.join().unwrap();
     }
 }
