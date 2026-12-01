@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use eqx_dsp::{BandParams, BandRole, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, WidenerParams};
 
 use crate::proto::config_dir;
+use eqx_dsp::graphic::{GRAPHIC_10_FREQS, GRAPHIC_10_Q};
 
 fn presets_dir() -> PathBuf {
     config_dir().join("presets")
@@ -221,6 +222,7 @@ pub fn builtin() -> Vec<(&'static str, EqSettings)> {
             b.gain_db = g;
         }
         s.preamp_db = preamp;
+        s.graphic_compensation = false;
         s
     };
     vec![
@@ -288,8 +290,8 @@ pub fn save_apps(m: &BTreeMap<String, f64>) {
 }
 
 pub fn graphic_10_flat() -> EqSettings {
-    let freqs = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
-    EqSettings { bands: freqs.iter().map(|f| BandParams::new(FilterType::Peak, *f, 0.0, 1.41)).collect(), ..Default::default() }
+    let bands = GRAPHIC_10_FREQS.iter().map(|f| BandParams::new(FilterType::Peak, *f, 0.0, GRAPHIC_10_Q)).collect();
+    EqSettings { bands, graphic_compensation: true, ..Default::default() }
 }
 
 pub fn sanitize(mut s: EqSettings) -> EqSettings {
@@ -485,6 +487,17 @@ mod tests {
         let c = s.correction.as_ref().unwrap();
         assert_eq!((c.name.as_str(), c.preamp_db, c.bands.len()), ("HD 600", -6.2, 1));
         assert_eq!(s.effects, vec![known_compressor()]);
+    }
+
+    #[test]
+    fn graphic_compensation_defaults() {
+        assert!(graphic_10_flat().graphic_compensation, "new graphic sounds get accurate sliders");
+        let tuned: Vec<&str> = builtin().into_iter().filter(|(_, s)| s.graphic_compensation && s.bands.iter().any(|b| b.gain_db != 0.0)).map(|(n, _)| n).collect();
+        assert!(tuned.is_empty(), "built-in curves keep the sound they were tuned with: {tuned:?}");
+        let old: EqSettings = serde_json::from_str(OLD_PRESET).unwrap();
+        assert!(!old.graphic_compensation, "saved files from before keep their sound");
+        let back: EqSettings = serde_json::from_str(&serde_json::to_string(&graphic_10_flat()).unwrap()).unwrap();
+        assert!(back.graphic_compensation);
     }
 
     #[test]

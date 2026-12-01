@@ -1,5 +1,6 @@
 pub mod biquad;
 pub mod chain;
+pub mod graphic;
 mod denormal;
 mod oversample;
 pub mod effects;

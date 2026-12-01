@@ -102,7 +102,7 @@ impl Config {
         if self.bands.len() > MAX_BANDS {
             warnings.push(format!("{} filters found, only the first {MAX_BANDS} are kept", self.bands.len()));
         }
-        let raw = EqSettings { bands: self.bands, preamp_db: self.preamp_db, auto_preamp: false, solo_band: None, ..base.clone() };
+        let raw = EqSettings { bands: self.bands, preamp_db: self.preamp_db, auto_preamp: false, solo_band: None, graphic_compensation: false, ..base.clone() };
         let s = presets::sanitize(raw.clone());
         warn_clamped(&raw.bands, &s.bands, raw.preamp_db, s.preamp_db, &mut warnings);
         (s, warnings)
@@ -399,7 +399,10 @@ pub fn export_settings(s: &EqSettings) -> String {
     } else {
         s.preamp_db
     };
-    write_body(&mut out, preamp, &s.bands);
+    if s.graphic_gains(FIT_RATE).is_some() {
+        out.push_str("# graphic EQ with compensation: filter gains solved at 48 kHz so the response meets each slider value\n");
+    }
+    write_body(&mut out, preamp, &s.effective_sound_bands(FIT_RATE));
     out
 }
 
@@ -659,6 +662,25 @@ mod tests {
         assert!(close(at(25.0), 6.0, 0.5) && close(at(1000.0), 0.0, 0.5) && close(at(10_000.0), 3.0, 0.5), "{} {} {}", at(25.0), at(1000.0), at(10_000.0));
         let w = parse("GraphicEQ: 20 1; x y\nFilter: ON HP Fc 20 Hz").unwrap().warnings;
         assert!(w[0].contains("line 1: bad point"), "{w:?}");
+    }
+
+    #[test]
+    fn compensated_graphic_exports_the_running_filters() {
+        let mut s = crate::presets::graphic_10_flat();
+        s.bands[5].gain_db = 6.0;
+        s.bands[6].gain_db = 6.0;
+        let text = export_settings(&s);
+        assert!(text.contains("# graphic EQ with compensation"), "{text}");
+        let (imported, _) = parse(&text).unwrap().into_settings(&crate::presets::graphic_10_flat());
+        assert!(!imported.graphic_compensation, "imported filters are literal");
+        let want = s.effective_sound_bands(FIT_RATE);
+        for (a, b) in imported.bands.iter().zip(&want) {
+            assert!(close(a.gain_db, b.gain_db, 1e-9) && close(a.freq, b.freq, 1e-9), "{a:?} {b:?}");
+        }
+        let at = |s: &EqSettings, f: f64| s.processing_bands(FIT_RATE).map(|b| Coeffs::design(&b, FIT_RATE).magnitude_db(f, FIT_RATE)).sum::<f64>();
+        assert!(close(at(&imported, 1000.0), 6.0, 1e-3) && close(at(&imported, 1000.0), at(&s, 1000.0), 1e-9), "{} {}", at(&imported, 1000.0), at(&s, 1000.0));
+        let plain = EqSettings { graphic_compensation: false, ..s };
+        assert!(!export_settings(&plain).contains("compensation"));
     }
 
     #[test]

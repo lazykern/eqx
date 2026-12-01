@@ -144,11 +144,15 @@ pub struct EqSettings {
     pub effects: Vec<EffectSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solo_band: Option<usize>,
+    /// Solve a standard graphic band set for filter gains that make the response pass through
+    /// each slider value. Stored gains stay the slider targets; `for_engine` resolves them.
+    #[serde(default)]
+    pub graphic_compensation: bool,
 }
 
 impl Default for EqSettings {
     fn default() -> Self {
-        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, effects: Vec::new(), solo_band: None }
+        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, effects: Vec::new(), solo_band: None, graphic_compensation: false }
     }
 }
 
@@ -165,9 +169,42 @@ impl EqSettings {
         &self.bands[..self.bands.len().min(MAX_BANDS)]
     }
 
-    /// Correction bands followed by sound bands, in processing order.
-    pub fn processing_bands(&self) -> impl Iterator<Item = BandParams> + '_ {
-        self.correction_bands().chain(self.sound_bands().iter().copied())
+    /// The gains the sound bands run with at `sample_rate`, index for index, when graphic
+    /// compensation is on and the bands hold a standard graphic set.
+    pub fn graphic_gains(&self, sample_rate: f64) -> Option<Vec<f64>> {
+        if !self.graphic_compensation {
+            return None;
+        }
+        crate::graphic::compensated_gains(self.sound_bands(), sample_rate)
+    }
+
+    /// The sound bands as they run, with compensated graphic gains.
+    pub fn effective_sound_bands(&self, sample_rate: f64) -> Vec<BandParams> {
+        let mut bands = self.sound_bands().to_vec();
+        if let Some(gains) = self.graphic_gains(sample_rate) {
+            for (b, g) in bands.iter_mut().zip(gains) {
+                b.gain_db = g;
+            }
+        }
+        bands
+    }
+
+    /// Correction bands followed by the effective sound bands, in processing order.
+    pub fn processing_bands(&self, sample_rate: f64) -> impl Iterator<Item = BandParams> + '_ {
+        self.correction_bands().chain(self.effective_sound_bands(sample_rate))
+    }
+
+    /// The settings to hand the engine: graphic compensation resolved into literal band gains,
+    /// so `Chain::apply` on the audio thread never solves anything.
+    pub fn for_engine(&self, sample_rate: f64) -> EqSettings {
+        let mut s = self.clone();
+        if let Some(gains) = self.graphic_gains(sample_rate) {
+            for (b, g) in s.bands.iter_mut().zip(gains) {
+                b.gain_db = g;
+            }
+        }
+        s.graphic_compensation = false;
+        s
     }
 
     fn manual_preamp_db(&self) -> f64 {
@@ -185,7 +222,7 @@ impl EqSettings {
         }
         let grid = response_grid(sample_rate);
         let mut acc = [0.0; GRID];
-        for b in self.processing_bands() {
+        for b in self.processing_bands(sample_rate) {
             add_response(&mut acc, &Coeffs::design(&b, sample_rate), &grid);
         }
         headroom_db(&acc)

@@ -24,7 +24,7 @@
 
 ## What it does
 
-- EQ for everything your Mac plays: simple presets with Bass, Mids and Treble, a 10-band graphic EQ, or a parametric EQ with up to 64 bands and 9 filter types
+- EQ for everything your Mac plays: simple presets with Bass, Mids and Treble, a 10-band graphic EQ whose response meets each slider (graphic compensation), or a parametric EQ with up to 64 bands and 9 filter types
 - Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt` or Equalizer APO config, kept separate from your sound presets, with strength, bass shelf, tilt and keep-bass adjustments
 - Import and export [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) `config.txt` files (the format AutoEq, Peace and MacEQ share) as presets or corrections; unsupported lines are reported, not dropped silently
 - Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, exciter and tube saturation (both 4x oversampled), speaker boost
@@ -89,7 +89,7 @@ eqx hold        on | off
 eqx compare     a | b | off | store a|b
 eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name>
                 | export [name] [--format parametric|apo] | import <file> [--name <preset>] [-f]
-eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]... [--transient]
+eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--graphic-compensation on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]... [--transient]
                 | patch '<json>' | reset [--scope eq|effects|all] | response <hz>...
 eqx fx          list | on <effect> | off <effect>
 eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | off|on [--output <name>] | fallback <preset>|none | profiles

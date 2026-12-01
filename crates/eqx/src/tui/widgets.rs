@@ -12,9 +12,9 @@ use crate::tui::state::{App, Drag, SpectrumMode, freq_to_x, rms_db};
 
 pub fn curve(settings: &EqSettings, sr: f64, points: usize) -> Vec<(f64, f64)> {
     let eff_pre = settings.effective_preamp_db(sr);
-    let solo = settings.solo_band.filter(|&i| i < settings.bands.len());
-    let coeffs: Vec<Coeffs> = settings
-        .bands
+    let bands = settings.effective_sound_bands(sr);
+    let solo = settings.solo_band.filter(|&i| i < bands.len());
+    let coeffs: Vec<Coeffs> = bands
         .iter()
         .enumerate()
         .filter(|(i, _)| solo.map(|s| *i == s).unwrap_or(true))
@@ -74,7 +74,7 @@ pub fn draw_hero_canvas(f: &mut Frame, area: Rect, app: &App) {
     let total_pts = curve(&app.settings, app.sample_rate, 180);
     let sel_pts: Option<Vec<(f64, f64)>> = app
         .settings
-        .bands
+        .effective_sound_bands(app.sample_rate)
         .get(app.selected)
         .filter(|b| b.enabled && !app.settings.bypass && app.settings.solo_band.is_none())
         .map(|b| {

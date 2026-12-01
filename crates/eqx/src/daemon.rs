@@ -283,7 +283,7 @@ fn start_engine(uid: Option<String>, settings: EqSettings, (layout, bypass): (La
     let (tx, rx) = mpsc::channel();
     let target = uid.clone();
     std::thread::spawn(move || {
-        let r = Engine::start_gated(target, &settings, &apps, &bypass_ids);
+        let r = Engine::start_gated(target, &settings.for_engine(48_000.0), &apps, &bypass_ids);
         match &r {
             Ok(e) => println!("engine on {} @ {} Hz", e.output_uid, e.sample_rate),
             Err(e) => eprintln!("engine not running: {e}"),
@@ -491,7 +491,7 @@ fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
         return 0.0;
     }
     const N: usize = 48;
-    let coeffs: Vec<Coeffs> = s.processing_bands().map(|b| Coeffs::design(&b, sr)).collect();
+    let coeffs: Vec<Coeffs> = s.processing_bands(sr).map(|b| Coeffs::design(&b, sr)).collect();
     let sum: f64 = (0..N)
         .map(|i| {
             let f = 100.0 * 80f64.powf(i as f64 / (N - 1) as f64);
@@ -513,6 +513,12 @@ fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
         s.auto_preamp = false;
         s.preamp_db = eff - corr + offset;
     }
+}
+
+/// Whether the playing bands are graphic-compensated, and their gains at the engine rate if so.
+fn graphic_info(state: &DaemonState) -> (bool, Vec<f64>) {
+    let gains = state.settings.graphic_gains(sample_rate(state)).unwrap_or_default();
+    (!gains.is_empty(), gains)
 }
 
 fn device_bypass(state: &DaemonState) -> bool {
@@ -538,7 +544,7 @@ fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
 fn play(state: &mut DaemonState) -> Result<(), String> {
     let live = live_for(state, &state.persisted);
     if let Some(e) = state.engine.as_mut() {
-        e.set_settings(live.clone())?;
+        e.set_settings(live.for_engine(e.sample_rate))?;
     }
     state.settings = live;
     Ok(())
@@ -635,6 +641,7 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
     let newer = |r: u64| since.is_none_or(|s| r > s);
     let sync = &state.sync;
     let live = serde_json::to_value(&state.settings).ok() != serde_json::to_value(&state.persisted).ok();
+    let (graphic_compensated, graphic_gains) = graphic_info(state);
     StateEvent {
         event: "state".into(),
         rev: sync.rev,
@@ -651,6 +658,8 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         device_bypass: state.status.device_bypass,
         device_off: state.prefs.off_outputs.iter().cloned().collect(),
         fallback_preset: state.prefs.fallback_preset.clone(),
+        graphic_compensated,
+        graphic_gains,
         presets: newer(sync.sections.presets).then(presets::list),
         corrections: newer(sync.sections.corrections).then(|| state.corrections.clone()),
         library: newer(sync.sections.corrections).then(|| state.library.clone()),
@@ -715,7 +724,7 @@ fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Opti
     let s = presets::sanitize(s);
     let live = if persist { live_for(state, &s) } else { EqSettings { bypass: s.bypass || device_bypass(state), ..s.clone() } };
     if let Some(e) = state.engine.as_mut()
-        && let Err(err) = e.set_settings(live.clone())
+        && let Err(err) = e.set_settings(live.for_engine(e.sample_rate))
     {
         return Response::err(err);
     }
@@ -1033,7 +1042,7 @@ fn run_loop() -> i32 {
                     }
                     gate.finished(Instant::now(), true);
                     state.engine_error = None;
-                    let _ = new.set_settings(state.settings.clone());
+                    let _ = new.set_settings(state.settings.for_engine(new.sample_rate));
                     apply_gains(&new, &layout, &state.volumes);
                     state.active_layout = layout;
                     state.active_bypass = bypass;
@@ -1462,7 +1471,8 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         Request::Reset { scope } => reset(state, scope),
         Request::Status => {
             state.last_ui_activity = Instant::now();
-            Response { ok: true, status: Some(state.status.clone()), ..Default::default() }
+            let (graphic_compensated, graphic_gains) = graphic_info(state);
+            Response { ok: true, status: Some(Status { graphic_compensated, graphic_gains, ..state.status.clone() }), ..Default::default() }
         }
         Request::Subscribe { .. } => Response::ok(),
         Request::ListOutputs => {
@@ -1894,6 +1904,38 @@ mod tests {
             b.gain_db = 6.0;
         }
         s
+    }
+
+    #[test]
+    fn graphic_compensation_shows_in_status_and_state_and_keeps_the_sliders() {
+        let mut s = presets::graphic_10_flat();
+        s.bands[5].gain_db = 6.0;
+        s.bands[6].gain_db = 6.0;
+        let mut state = state_with(s.clone());
+        let st = handle(Request::Status, &mut state).status.unwrap();
+        assert!(st.graphic_compensated);
+        assert_eq!(st.graphic_gains, s.graphic_gains(48_000.0).unwrap());
+        assert!(st.graphic_gains[5] < 6.0);
+        let ev = state_event(&state, None);
+        assert!(ev.graphic_compensated && ev.graphic_gains == st.graphic_gains);
+        assert_eq!(ev.settings.bands[5].gain_db, 6.0, "stored settings keep the slider values");
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["settings"]["graphic_compensation"], true);
+        assert_eq!(v["graphic_gains"].as_array().unwrap().len(), 10);
+
+        call(&mut state, serde_json::json!({"cmd":"set","settings":{"graphic_compensation":false}}));
+        let st = handle(Request::Status, &mut state).status.unwrap();
+        assert!(!st.graphic_compensated && st.graphic_gains.is_empty());
+        assert!(serde_json::to_value(&st).unwrap().get("graphic_gains").is_none());
+        assert_eq!(state.persisted.bands[5].gain_db, 6.0);
+    }
+
+    #[test]
+    fn loudness_estimate_uses_compensated_gains() {
+        let on = boosted();
+        let off = EqSettings { graphic_compensation: false, ..on.clone() };
+        assert!(loudness_estimate(&on, 48_000.0) < loudness_estimate(&off, 48_000.0) - 1.0);
+        assert!((loudness_estimate(&on, 48_000.0) - loudness_estimate(&on.for_engine(48_000.0), 48_000.0)).abs() < 1e-9);
     }
 
     #[test]

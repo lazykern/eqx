@@ -195,6 +195,9 @@ pub struct EqChange {
     pub preamp: Option<f64>,
     #[arg(long)]
     pub auto_preamp: Option<Switch>,
+    /// Solve a standard 10, 15 or 31-band graphic set so the response meets each band's gain
+    #[arg(long)]
+    pub graphic_compensation: Option<Switch>,
     /// -1 (left) .. 1 (right)
     #[arg(long, allow_negative_numbers = true)]
     pub balance: Option<f64>,
@@ -630,7 +633,7 @@ pub fn response_db(s: &EqSettings, hz: f64, sample_rate: f64) -> f64 {
     if s.bypass {
         return 0.0;
     }
-    s.effective_preamp_db(sample_rate) + s.processing_bands().map(|b| Coeffs::design(&b, sample_rate).magnitude_db(hz, sample_rate)).sum::<f64>()
+    s.effective_preamp_db(sample_rate) + s.processing_bands(sample_rate).map(|b| Coeffs::design(&b, sample_rate).magnitude_db(hz, sample_rate)).sum::<f64>()
 }
 
 /// Case-insensitive lookup: a unique exact match on any key wins, then a unique substring match.
@@ -1013,12 +1016,19 @@ fn print_settings(s: &EqSettings) {
     println!("balance     {:+.2}", s.balance);
     println!("limiter     {}", fmt_db(s.limiter_ceiling_db));
     println!("correction  {}", s.active_correction().map(correction_label).unwrap_or_else(|| "none".into()));
+    let runs = s.graphic_gains(48_000.0);
+    match (&runs, s.graphic_compensation) {
+        (Some(_), _) => println!("graphic     compensated (filter gains at 48 kHz shown after each band)"),
+        (None, true) => println!("graphic     compensation on, no standard 10, 15 or 31-band set"),
+        (None, false) => {}
+    }
     if s.bands.is_empty() {
         println!("bands       none");
     } else {
         println!("bands");
         for (i, b) in s.bands.iter().enumerate() {
-            println!("  {:>2}  {:<10} {:>8.1} Hz  {:>+7.2} dB  Q {:.2}{}", i + 1, format!("{:?}", b.kind), b.freq, b.gain_db, b.q, if b.enabled { "" } else { "  off" });
+            let run = runs.as_ref().map(|g| g[i]).filter(|g| *g != b.gain_db).map(|g| format!("  runs {g:+.2} dB")).unwrap_or_default();
+            println!("  {:>2}  {:<10} {:>8.1} Hz  {:>+7.2} dB  Q {:.2}{}{run}", i + 1, format!("{:?}", b.kind), b.freq, b.gain_db, b.q, if b.enabled { "" } else { "  off" });
         }
     }
     let fx: Vec<String> = s.effects.iter().map(|e| format!("{} {}", e.name(), if e.enabled() { "on" } else { "off" })).collect();
@@ -1039,6 +1049,9 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
             }
             if let Some(v) = change.auto_preamp {
                 patch.insert("auto_preamp".into(), json!(v == Switch::On));
+            }
+            if let Some(v) = change.graphic_compensation {
+                patch.insert("graphic_compensation".into(), json!(v == Switch::On));
             }
             if let Some(v) = change.balance {
                 patch.insert("balance".into(), json!(v));
@@ -1739,6 +1752,20 @@ mod tests {
         let err = f("pro").unwrap_err();
         assert!(err.contains("AirPods Pro") && err.contains("MacBook Pro Speakers"));
         assert!(f("sonos").is_err());
+    }
+
+    #[test]
+    fn response_meets_graphic_sliders_when_compensated() {
+        let mut s = crate::presets::graphic_10_flat();
+        s.bands[5].gain_db = 6.0;
+        s.bands[6].gain_db = 6.0;
+        assert!((response_db(&s, 1000.0, 44_100.0) - 6.0).abs() < 0.01);
+        s.graphic_compensation = false;
+        assert!(response_db(&s, 1000.0, 44_100.0) > 6.5);
+        match cmd(&["eq", "set", "--graphic-compensation", "off"]) {
+            Cmd::Eq(EqCmd::Set(EqSet { change, .. })) => assert_eq!(change.graphic_compensation, Some(Switch::Off)),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

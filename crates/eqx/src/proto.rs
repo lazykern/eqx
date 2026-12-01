@@ -237,6 +237,13 @@ pub struct StateEvent {
     pub device_off: Vec<String>,
     #[serde(default)]
     pub fallback_preset: Option<String>,
+    /// True when graphic compensation is on and the bands hold a standard graphic set.
+    #[serde(default)]
+    pub graphic_compensated: bool,
+    /// When compensated, the gains the sound bands actually run with, index for index with
+    /// `settings.bands`, at the engine's sample rate. Empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphic_gains: Vec<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +327,13 @@ pub struct Status {
     pub calls: Vec<CallApp>,
     #[serde(default)]
     pub device_bypass: bool,
+    /// True when graphic compensation is on and the bands hold a standard graphic set.
+    #[serde(default)]
+    pub graphic_compensated: bool,
+    /// When compensated, the gains the sound bands actually run with, index for index with
+    /// `settings.bands`, at the engine's sample rate. Empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphic_gains: Vec<f64>,
 }
 
 impl Request {

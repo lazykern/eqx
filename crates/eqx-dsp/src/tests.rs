@@ -156,6 +156,7 @@ fn bypass_is_transparent_and_settings_roundtrip_json() {
         effects: vec![],
         solo_band: None,
         correction: None,
+        graphic_compensation: false,
     };
     let mut chain = Chain::new(SR);
     chain.apply(&s);
@@ -1028,4 +1029,61 @@ fn rapid_effect_list_churn_stays_within_capacity_and_budget() {
     }
     assert!(buf.iter().all(|x| x.is_finite()));
     assert!(chain.fx_latencies().iter().sum::<usize>() <= 64);
+}
+
+fn graphic_10(gains: [f64; 10]) -> EqSettings {
+    let bands = crate::graphic::GRAPHIC_10_FREQS.iter().zip(gains).map(|(&f, g)| BandParams::new(FilterType::Peak, f, g, crate::graphic::GRAPHIC_10_Q)).collect();
+    EqSettings { bands, graphic_compensation: true, ..Default::default() }
+}
+
+#[test]
+fn graphic_compensation_is_off_for_old_files_and_round_trips() {
+    let old: EqSettings = serde_json::from_str(r#"{"bands":[],"preamp_db":0.0,"balance":0.0,"limiter_ceiling_db":-0.3,"bypass":false,"effects":[]}"#).unwrap();
+    assert!(!old.graphic_compensation);
+    assert!(!EqSettings::default().graphic_compensation);
+    let on = graphic_10([0.0; 10]);
+    let back: EqSettings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+    assert!(back.graphic_compensation);
+}
+
+#[test]
+fn engine_settings_carry_compensated_gains_and_play_the_sliders() {
+    let s = graphic_10([0.0, 2.0, 4.0, -3.0, 0.0, 6.0, 6.0, -4.0, 3.0, 0.0]);
+    let e = s.for_engine(SR);
+    assert!(!e.graphic_compensation);
+    assert_eq!(e.bands.iter().map(|b| b.gain_db).collect::<Vec<_>>(), s.graphic_gains(SR).unwrap());
+    assert_eq!(e.for_engine(SR).bands, e.bands, "resolving twice changes nothing");
+    assert_eq!(s.effective_sound_bands(SR), e.bands);
+    for (i, f) in [(5, 1000.0), (6, 2000.0), (2, 125.0), (7, 4000.0)] {
+        let got = tone_gain_db(&e, f);
+        assert!((got - s.bands[i].gain_db).abs() < 0.2, "{f} Hz: {got}");
+    }
+    assert!(tone_gain_db(&EqSettings { graphic_compensation: false, ..s.clone() }, 1000.0) > 6.5);
+    let off = EqSettings { graphic_compensation: false, ..s };
+    assert!(off.graphic_gains(SR).is_none());
+    assert_eq!(off.for_engine(SR).bands, off.bands);
+}
+
+#[test]
+fn auto_preamp_follows_the_compensated_response() {
+    let s = EqSettings { auto_preamp: true, ..graphic_10([0.0, 0.0, 0.0, 0.0, 0.0, 6.0, 6.0, 0.0, 0.0, 0.0]) };
+    let comp = s.effective_preamp_db(SR);
+    let raw = EqSettings { graphic_compensation: false, ..s.clone() }.effective_preamp_db(SR);
+    assert!(comp > raw + 0.5, "{comp} vs {raw}");
+    assert!((comp - s.for_engine(SR).effective_preamp_db(SR)).abs() < 1e-12);
+}
+
+#[test]
+fn chain_apply_never_solves() {
+    let s = EqSettings { auto_preamp: true, ..graphic_10([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 4.0, 3.0, 2.0]) };
+    let before = crate::graphic::SOLVES.with(|c| c.get());
+    let mut chain = Chain::new(SR);
+    chain.apply(&s);
+    chain.apply(&s.for_engine(SR));
+    let after_engine = crate::graphic::SOLVES.with(|c| c.get());
+    assert_eq!(after_engine - before, 1, "only for_engine solves");
+    let mut buf = vec![0.1f32; 512];
+    chain.process_interleaved(&mut buf);
+    chain.apply(&s);
+    assert_eq!(crate::graphic::SOLVES.with(|c| c.get()), after_engine);
 }

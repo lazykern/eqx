@@ -261,6 +261,17 @@ fn curve_reflects_gain_auto_preamp_solo_and_bypass() {
 }
 
 #[test]
+fn curve_meets_the_sliders_with_graphic_compensation() {
+    let mut s = presets::graphic_10_flat();
+    s.bands[5].gain_db = 6.0;
+    s.bands[6].gain_db = 6.0;
+    let top = |s: &EqSettings| curve(s, 48_000.0, 2000).iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    assert!((top(&s) - 6.0).abs() < 0.1, "{}", top(&s));
+    s.graphic_compensation = false;
+    assert!(top(&s) > 6.5, "{}", top(&s));
+}
+
+#[test]
 fn graphic_mode_arrows_and_hjkl_match_and_scrolls_many_bands() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
