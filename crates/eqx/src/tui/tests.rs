@@ -6,8 +6,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use crate::presets;
-use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
-use crate::tui::input::{apply_state, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, refresh, refresh_tab_data, tab_chain};
+use crate::proto::{AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::tui::input::{apply_state, apply_status, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, refresh, refresh_tab_data, tab_chain};
 use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
 use crate::tui::theme::ThemeKind;
@@ -79,6 +79,10 @@ impl Fake {
         match req {
             Request::Set { settings, .. } => r.settings = serde_json::from_value(settings.clone()).ok(),
             Request::Get => r.settings = self.remote.clone(),
+            Request::Calls { bypass } => {
+                r.calls_bypass = *bypass;
+                r.calls = Some(vec![]);
+            }
             Request::Reset { scope } => {
                 let flat = EqSettings { auto_preamp: true, ..presets::graphic_10_flat() };
                 r.settings = Some(if *scope == ResetScope::Effects { EqSettings { effects: vec![], ..presets::graphic_10_flat() } } else { flat });
@@ -869,4 +873,51 @@ fn help_footer_and_palette_are_derived_from_the_table() {
     let palette: Vec<&str> = palette_matches("").iter().map(|(b, _)| b.help).collect();
     let table: Vec<&str> = BINDINGS.iter().filter(|b| b.cmd.is_some()).map(|b| b.help).collect();
     assert_eq!(palette, table);
+}
+
+#[test]
+fn header_shows_engine_health_and_calls_and_calls_command_toggles_bypass() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    let old: Status = serde_json::from_str(r#"{"output_uid":"spk","output_name":"Speakers","sample_rate":48000,"in_rms":0,"out_rms":0,"callbacks":0,"unsupported":0}"#).unwrap();
+    apply_status(&mut app, old);
+    assert_eq!(app.engine.state, EngineState::Idle, "an old daemon without the field reads as idle");
+    let out = render(&app);
+    assert!(out.contains("· idle") && !out.contains("error"), "{out}");
+
+    let st = Status {
+        output_uid: "spk".into(),
+        output_name: "Speakers".into(),
+        sample_rate: 48000.0,
+        engine: EngineHealth { state: EngineState::NoPermission, message: Some(crate::proto::NO_PERMISSION_HINT.into()) },
+        calls_bypass: true,
+        calls: vec![CallApp { key: "us.zoom.xos".into(), name: "zoom.us".into() }],
+        ..Default::default()
+    };
+    apply_status(&mut app, st.clone());
+    let out = render(&app);
+    assert!(out.contains("no permission: allow System Audio Recording"), "{out}");
+    assert!(out.contains("zoom.us in call · unprocessed"), "{out}");
+
+    apply_status(&mut app, Status { engine: EngineHealth { state: EngineState::Error, message: Some("aggregate device could not be created because of reasons".into()) }, calls: vec![], ..st.clone() });
+    let out = render(&app);
+    assert!(out.contains("error: aggregate device could not be created b…"), "{out}");
+    assert!(!out.contains("in call"));
+
+    let ev = StateEvent { engine: EngineHealth { state: EngineState::Running, message: None }, calls_bypass: false, calls: vec![CallApp { key: "k".into(), name: "FaceTime".into() }], ..frame(1, app.settings.clone()) };
+    apply_state(&mut app, ev);
+    let out = render(&app);
+    assert!(!out.contains("idle") && !out.contains("error"), "{out}");
+    assert!(out.contains("FaceTime in call") && !out.contains("unprocessed"));
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "calls on");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Calls { bypass: Some(true) })));
+    assert!(app.calls_bypass);
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "calls off");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Calls { bypass: Some(false) })));
+    assert!(!app.calls_bypass);
 }

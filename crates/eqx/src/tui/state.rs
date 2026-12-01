@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 
 use eqx_dsp::Correction;
 
-use crate::proto::{AppInfo, AutoEqHit, Client, LoadScope, OutputItem, Request, Response, Slot, Status};
+use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, LoadScope, OutputItem, Request, Response, Slot, Status};
 use crate::tui::keymap::Key;
 use crate::tui::theme::{Theme, ThemeKind};
 
@@ -274,6 +274,9 @@ pub struct App {
     pub compare: Option<Slot>,
     pub match_loudness: bool,
     pub stored_slots: Vec<Slot>,
+    pub engine: EngineHealth,
+    pub calls_bypass: bool,
+    pub calls: Vec<CallApp>,
     pub cmd_sel: Option<usize>,
     pub selected: usize,
     pub eff_sel: usize,
@@ -330,6 +333,9 @@ impl App {
             compare: None,
             match_loudness: true,
             stored_slots: Vec::new(),
+            engine: EngineHealth::default(),
+            calls_bypass: true,
+            calls: Vec::new(),
             cmd_sel: None,
             selected: 0,
             eff_sel: 0,

@@ -76,6 +76,9 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
     app.compare = ev.compare;
     app.match_loudness = ev.match_loudness;
     app.stored_slots = ev.stored_slots;
+    app.engine = ev.engine;
+    app.calls_bypass = ev.calls_bypass;
+    app.calls = ev.calls;
     if let Some(st) = app.status.as_mut() {
         st.active_preset = ev.active_preset;
     }
@@ -107,6 +110,9 @@ pub fn apply_status(app: &mut App, st: Status) {
     app.peaks.update(&st);
     app.hold = st.hold;
     app.compare = st.compare;
+    app.engine = st.engine.clone();
+    app.calls_bypass = st.calls_bypass;
+    app.calls = st.calls.clone();
     app.status = Some(st);
 }
 
@@ -433,6 +439,24 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                     app.match_loudness = on;
                     app.message = format!("level matching {}", if on { "on" } else { "off" });
                 }
+            }
+        }
+        Action::Calls => {
+            let on = match arg.to_ascii_lowercase().as_str() {
+                "" => !app.calls_bypass,
+                "on" => true,
+                "off" => false,
+                _ => {
+                    app.message = "usage: :calls on|off".into();
+                    return false;
+                }
+            };
+            if let Some(r) = report(app, client.call(&Request::Calls { bypass: Some(on) })) {
+                app.calls_bypass = r.calls_bypass.unwrap_or(on);
+                if let Some(c) = r.calls {
+                    app.calls = c;
+                }
+                app.message = if app.calls_bypass { "calls stay unprocessed".into() } else { "calls go through eqx".into() };
             }
         }
         Action::Hold => {

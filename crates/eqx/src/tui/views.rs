@@ -4,6 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
+use crate::proto::EngineState;
 use crate::tui::input::{current_output_name, help_chain, palette_matches, picker, tab_chain};
 use crate::tui::keymap::{self, Action, Ctx, HelpLine};
 use crate::tui::state::{App, EditKind, EqViewMode, Modal, Tab, channel_short, type_name};
@@ -137,14 +138,44 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
                 spans.push(Span::styled(" · HOLD: original", Style::default().fg(th.warn).add_modifier(Modifier::BOLD | Modifier::REVERSED)));
             }
         }
-        Some(_) => {
-            spans.push(Span::styled(" ○ engine stopped", Style::default().fg(th.warn)));
-        }
+        Some(_) => {}
         None => {
             spans.push(Span::styled(" ✕ daemon offline", Style::default().fg(th.clip)));
         }
     }
+    if app.status.is_some() {
+        if let Some((text, bad)) = engine_label(app) {
+            spans.push(Span::styled(format!(" · {text}"), if bad { Style::default().fg(th.clip).add_modifier(Modifier::BOLD) } else if app.engine.state == EngineState::Idle { Style::default().fg(th.muted) } else { Style::default().fg(th.warn) }));
+        }
+        if let Some(text) = calls_label(app) {
+            spans.push(Span::styled(format!(" · {text}"), Style::default().fg(th.warn)));
+        }
+    }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+pub fn engine_label(app: &App) -> Option<(String, bool)> {
+    let short = |m: &Option<String>, n: usize| {
+        let m = m.as_deref().unwrap_or("").trim();
+        if m.chars().count() > n { format!("{}…", m.chars().take(n - 1).collect::<String>()) } else { m.to_string() }
+    };
+    match app.engine.state {
+        EngineState::Running => None,
+        EngineState::Starting => Some(("starting…".into(), false)),
+        EngineState::Idle => Some(("idle".into(), false)),
+        EngineState::NoPermission => Some(("no permission: allow System Audio Recording".into(), true)),
+        EngineState::Error => {
+            let m = short(&app.engine.message, 40);
+            Some((if m.is_empty() { "engine error".into() } else { format!("error: {m}") }, true))
+        }
+    }
+}
+
+pub fn calls_label(app: &App) -> Option<String> {
+    let first = app.calls.first()?;
+    let name = if first.name.is_empty() { &first.key } else { &first.name };
+    let more = if app.calls.len() > 1 { format!(" +{}", app.calls.len() - 1) } else { String::new() };
+    Some(if app.calls_bypass { format!("{name}{more} in call · unprocessed") } else { format!("{name}{more} in call") })
 }
 
 fn draw_active_tab(f: &mut Frame, area: Rect, app: &App) {
