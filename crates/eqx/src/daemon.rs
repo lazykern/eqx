@@ -17,7 +17,7 @@ use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, ResetScop
 
 enum Job {
     Rpc(Request, Sender<Response>),
-    Subscribe(SyncSender<String>, bool),
+    Subscribe(SyncSender<String>, bool, bool),
 }
 
 fn serve(stream: UnixStream, jobs: Sender<Job>) {
@@ -26,9 +26,9 @@ fn serve(stream: UnixStream, jobs: Sender<Job>) {
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
         match serde_json::from_str::<Request>(&line) {
-            Ok(Request::Subscribe { events }) => {
+            Ok(Request::Subscribe { events, meters }) => {
                 let (sub_tx, sub_rx) = mpsc::sync_channel::<String>(2);
-                if jobs.send(Job::Subscribe(sub_tx, events)).is_err() {
+                if jobs.send(Job::Subscribe(sub_tx, events, meters)).is_err() {
                     break;
                 }
                 while let Ok(frame) = sub_rx.recv() {
@@ -537,6 +537,22 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
     }
 }
 
+/// Meter subscribers keep the daemon in its fast UI tick; an events-only (`meters: false`)
+/// subscriber gets the initial status frame and state frames only.
+fn add_subscriber(status: &Status, tx: SyncSender<String>, events: bool, meters: bool, subscribers: &mut Vec<SyncSender<String>>, event_subs: &mut Vec<EventSub>) {
+    let Ok(mut line) = serde_json::to_string(status) else { return };
+    line.push('\n');
+    if tx.try_send(line).is_err() {
+        return;
+    }
+    if events {
+        event_subs.push(EventSub { tx: tx.clone(), sent: None });
+    }
+    if meters {
+        subscribers.push(tx);
+    }
+}
+
 struct EventSub {
     tx: SyncSender<String>,
     sent: Option<u64>,
@@ -788,17 +804,7 @@ fn run_loop() -> i32 {
                     debounce.note(Instant::now(), HalEvent::Processes);
                 }
             }
-            Ok(Job::Subscribe(tx, events)) => {
-                if let Ok(mut line) = serde_json::to_string(&state.status) {
-                    line.push('\n');
-                    if tx.try_send(line).is_ok() {
-                        if events {
-                            event_subs.push(EventSub { tx: tx.clone(), sent: None });
-                        }
-                        subscribers.push(tx);
-                    }
-                }
-            }
+            Ok(Job::Subscribe(tx, events, meters)) => add_subscriber(&state.status, tx, events, meters, &mut subscribers, &mut event_subs),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 flush_current(&mut state);
@@ -1622,5 +1628,19 @@ mod tests {
         call(&mut state, serde_json::json!({"cmd":"hold","on":false}));
         push_state_events(&state, &mut subs);
         assert_eq!(subs.len(), 1, "disconnected subscribers are dropped");
+    }
+
+    #[test]
+    fn events_only_subscribers_do_not_count_as_meter_subscribers() {
+        let status = Status::default();
+        let (mut subs, mut events) = (Vec::new(), Vec::new());
+        let (tx, rx) = mpsc::sync_channel::<String>(2);
+        add_subscriber(&status, tx, true, false, &mut subs, &mut events);
+        assert!(subs.is_empty());
+        assert_eq!(events.len(), 1);
+        assert!(rx.try_recv().unwrap().contains("output_uid"), "the initial status frame is still sent");
+        let (tx, _rx) = mpsc::sync_channel::<String>(2);
+        add_subscriber(&status, tx, false, true, &mut subs, &mut events);
+        assert_eq!((subs.len(), events.len()), (1, 1));
     }
 }

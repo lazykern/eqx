@@ -59,6 +59,8 @@ pub enum Request {
     Subscribe {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         events: bool,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        meters: bool,
     },
     Hold { on: bool },
     Compare {
@@ -71,6 +73,14 @@ pub enum Request {
         #[serde(default)]
         scope: ResetScope,
     },
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,7 +284,7 @@ impl Client {
     fn subscribe_with(path: &std::path::Path, events: bool) -> Result<BufReader<UnixStream>, String> {
         let (reader, mut writer) = open(path)?;
         let _ = reader.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
-        let mut line = serde_json::to_string(&Request::Subscribe { events }).map_err(|e| e.to_string())?;
+        let mut line = serde_json::to_string(&Request::Subscribe { events, meters: true }).map_err(|e| e.to_string())?;
         line.push('\n');
         writer.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
         Ok(reader)
@@ -328,9 +338,10 @@ mod tests {
 
     #[test]
     fn legacy_subscribe_and_set_lines_still_parse() {
-        assert!(matches!(serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap(), Request::Subscribe { events: false }));
-        assert_eq!(serde_json::to_string(&Request::Subscribe { events: false }).unwrap(), r#"{"cmd":"subscribe"}"#);
-        assert!(matches!(serde_json::from_str(r#"{"cmd":"subscribe","events":true}"#).unwrap(), Request::Subscribe { events: true }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap(), Request::Subscribe { events: false, meters: true }));
+        assert_eq!(serde_json::to_string(&Request::Subscribe { events: false, meters: true }).unwrap(), r#"{"cmd":"subscribe"}"#);
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"subscribe","events":true}"#).unwrap(), Request::Subscribe { events: true, meters: true }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"subscribe","events":true,"meters":false}"#).unwrap(), Request::Subscribe { events: true, meters: false }));
         assert!(matches!(serde_json::from_str(r#"{"cmd":"set","settings":{}}"#).unwrap(), Request::Set { base_rev: None, transient: false, .. }));
         assert!(matches!(serde_json::from_str(r#"{"cmd":"reset"}"#).unwrap(), Request::Reset { scope: ResetScope::All }));
         assert!(matches!(serde_json::from_str(r#"{"cmd":"compare","slot":null}"#).unwrap(), Request::Compare { slot: None, match_loudness: None }));
