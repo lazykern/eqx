@@ -54,7 +54,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 0) {
             MenuHeading("Output")
             ForEach(store.outputs) { o in
-                MenuRow(action: { store.setOutput(o.uid) }) {
+                MenuRow(height: 34, action: { store.setOutput(o.uid) }) {
                     DeviceIcon(symbol: Self.symbol(for: o.name), selected: o.is_default)
                     Text(o.name).lineLimit(1)
                     Spacer(minLength: 0)
@@ -87,8 +87,8 @@ struct PopoverView: View {
                 Divider()
                 Button("Find Your Headphones…") { openEditor(on: .headphones) }
             } label: {
-                MenuRowLabel {
-                    VStack(alignment: .leading, spacing: 0) {
+                MenuRowLabel(height: 40) {
+                    VStack(alignment: .leading, spacing: 1) {
                         Text("Headphone correction")
                         Text(c?.name ?? "None").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -105,9 +105,11 @@ struct PopoverView: View {
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .labelsHidden()
+                    .padding(.leading, 6)
                     .padding(.trailing, 14)
             }
         }
+        .padding(.top, 4)
     }
 
     private func openEditor(on page: Page) {
@@ -225,11 +227,12 @@ struct MenuHeading: View {
 }
 
 struct MenuRowLabel<Content: View>: View {
+    var height: CGFloat = 24
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         HStack(spacing: 8) { content() }
-            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
     }
 }
 
@@ -260,11 +263,12 @@ private struct MenuRowBody<Content: View>: View {
 }
 
 struct MenuRow<Content: View>: View {
+    var height: CGFloat = 24
     var action: () -> Void
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        Button(action: action) { MenuRowLabel(content: content) }
+        Button(action: action) { MenuRowLabel(height: height, content: content) }
             .buttonStyle(MenuRowStyle())
     }
 }
@@ -289,7 +293,7 @@ struct MenuToggleRow: View {
                 .labelsHidden()
         }
         .padding(.horizontal, 14)
-        .frame(minHeight: 26)
+        .frame(minHeight: 28)
         .accessibilityElement(children: .combine)
     }
 }
@@ -304,7 +308,6 @@ struct DeviceIcon: View {
             .foregroundStyle(selected ? Color.white : Color.primary)
             .frame(width: 24, height: 24)
             .background(Circle().fill(selected ? Color.accentColor : Color.primary.opacity(0.1)))
-            .padding(.vertical, 2)
     }
 }
 
