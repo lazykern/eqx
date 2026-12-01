@@ -20,16 +20,17 @@
 - **No driver.** Most system-wide EQs on macOS add a virtual audio device. eqx uses the process taps built into macOS 14.2, so your real output stays selected and nothing is installed into the audio system.
 - **Correction and taste are separate.** Headphone correction follows the output; presets change only your sound and never overwrite the correction.
 - **Fair comparisons.** A/B compare matches loudness, so the louder setting doesn't win just for being louder. Hold to hear the original at any time.
-- **Scriptable.** A CLI, a terminal UI and a JSON socket API alongside the menu bar app.
+- **Scriptable.** A CLI, a terminal UI and a JSON socket API alongside the menu bar app. The daemon pushes state changes, so every client stays in sync.
 
 ## What it does
 
-- EQ for everything your Mac plays: simple presets, a 10-band graphic EQ, or a parametric EQ with up to 64 bands and 8 filter types
-- Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt` or Equalizer APO config, kept separate from your sound presets
+- EQ for everything your Mac plays: simple presets with Bass, Mids and Treble, a 10-band graphic EQ, or a parametric EQ with up to 64 bands and 9 filter types
+- Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt` or Equalizer APO config, kept separate from your sound presets, with strength, bass shelf, tilt and keep-bass adjustments
 - Import and export [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) `config.txt` files (the format AutoEq, Peace and MacEQ share) as presets or corrections; unsupported lines are reported, not dropped silently
-- Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener
+- Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, exciter and tube saturation (both 4x oversampled), speaker boost
 - Preamp up to +24 dB with a limiter, balance, per-app volume
-- Live spectrum, level-matched A/B compare, press-and-hold to hear the original
+- Live spectrum, level-matched A/B compare, hold to hear the original
+- Apps in a call (mic and sound in use) play unprocessed; `eqx calls off` turns this off
 - A menu bar menu, an editor window, a terminal UI, and a CLI, all talking to one background daemon
 
 ## Requirements
@@ -74,31 +75,37 @@ cd ..
 - Effects
 - Headphones & Outputs
 - App Volume
+- Settings (accent colour, start at login)
 
-**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. `A` switches A/B compare (level-matched; `:compare off` ends it), `C` stores the current sound in the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
+**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it, `h`/`l` set the strength, `[`/`]` the bass shelf, `{`/`}` the tilt, `K` keeps the headphones' own bass). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. In the graphic fader view `h`/`l` select and `j`/`k` adjust. `A` switches A/B compare (level-matched; `:compare off` ends it), `C` stores the current sound in the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
 
 ![Terminal UI](assets/tui.png)
 
 **CLI.** Run `eqx` for help, `eqx <command> --help` for details.
 
 ```
-eqx on | off | toggle | status
+eqx on | off | toggle | status | watch
+eqx hold        on | off
+eqx compare     a | b | off | store a|b
 eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name>
-                | export [name] [--format parametric|apo] | import <config.txt> [--name <preset>]
-eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]...
-                | patch '<json>' | response <hz>...
+                | export [name] [--format parametric|apo] | import <file> [--name <preset>] [-f]
+eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]... [--transient]
+                | patch '<json>' | reset [--scope eq|effects|all] | response <hz>...
 eqx fx          list | on <effect> | off <effect>
 eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | profiles
-eqx correction  list | use <saved> | off | search <model> | apply <model> [n] | import <ParametricEQ.txt|config.txt>
-                | export [--output <name>] | save <model> [n] [--as <preset>] | forget <saved>
+eqx correction  list | show [--output <name>] | use <saved> | off | forget <saved>
+                | adjust [--strength %] [--bass DB] [--tilt DB] [--keep-bass on|off] [--reset]
+                | search <model> | apply <model> [n] | save <model> [n] [--as <preset>]
+                | import <ParametricEQ.txt|config.txt> [--name <name>] | export [--output <name>]
 eqx app         list | vol <app> <50%|0.5> | reset <app>
+eqx calls       [on | off | status]
 eqx daemon      run | quit | doctor | selftest | apptest
 eqx tui | ui | autostart on|off|status | completions <shell> | raw '<json request>'
 ```
 
 Equalizer APO import reads `Preamp`, `Filter` (PK, PEQ, Modal, LP, LPQ, HP, HPQ, BP, NO, AP, LS, LSC, HS, HSC with Q, `BW Oct` or a dB/oct slope), `GraphicEQ` (fitted with up to 31 peak filters, up to 16 kHz) and `Channel: L|R|all`. Other commands (`Include`, `Device`, `Convolution`, `Delay`, `Copy`, `Stage`, `If`, `Eval`, custom IIR) are skipped with a warning naming the line. `--format apo` exports at full precision with per-channel bands.
 
-Names (outputs, apps, presets, saved corrections) match on any unique part, case-insensitively. Bands are numbered from 1. `--json` prints the daemon's raw response. Exit codes: 0 ok, 1 the daemon rejected the request, 2 usage error, 3 the daemon isn't running.
+Names (outputs, apps, presets, saved corrections) match on any unique part, case-insensitively. Bands are numbered from 1; `--band` one past the last adds a band. `--transient` applies a change live without saving it. `--json` prints the daemon's raw response. Exit codes: 0 ok, 1 the daemon rejected the request, 2 usage error, 3 the daemon isn't running.
 
 Shell completions:
 
@@ -108,35 +115,36 @@ eqx completions zsh > "${fpath[1]}/_eqx"                    # or any directory i
 eqx completions bash > ~/.local/share/bash-completion/completions/eqx
 ```
 
-`eqx daemon doctor` checks that capture works. `eqx daemon selftest` plays a tone and measures the gain of the EQ, preamp and filters.
+`eqx status` shows the engine state (running, starting, no permission, error) and any apps in a call. `eqx watch` prints state changes as they happen. `eqx daemon doctor` checks that capture works. `eqx daemon selftest` plays a tone and measures the gain of the EQ, preamp and filters; `eqx daemon apptest` checks per-app volume with two tones. Both need the daemon stopped.
 
 ## Headphone correction
 
 Every headphone model colors the sound in its own way. A correction uses a lab measurement of your model to flatten that, so your headphones sound closer to a neutral reference and presets sound similar on any pair. It is optional: fit (especially with in-ears) and unit-to-unit variation change how well it works, and you may prefer your headphones as they are.
 
-Corrections are saved per output and are never changed by loading or saving a preset. macOS reports any wired headphones in the same jack or adapter as the same output, so when you swap pairs, pick the new pair under Headphone Correction in the menu or on the Headphones page.
+Corrections are saved per output and are never changed by loading or saving a preset. macOS reports any wired headphones in the same jack or adapter as the same output, so when you swap pairs, pick the new pair under Headphone Correction in the menu or on the Headphones & Outputs page.
 
 ![Headphones page](assets/headphones.png)
 
 ## How it works
 
 ```
-system audio ─► process tap (source muted) ─► correction ─► sound EQ ─► effects ─► preamp, balance, limiter ─► output device
-                                                    ▲
-                     eqx daemon ◄── unix socket ◄── menu bar app, editor, TUI, CLI
+apps ─► process tap (source muted) ─► per-app volume ─► preamp ─► correction ─► sound EQ ─► effects ─► balance, limiter ─► output device
+apps in a call ─────────────────────────────── not tapped, play unprocessed ──────────────────────────────────────────────► output device
+
+eqx daemon ◄── unix socket (requests, pushed state events) ──► menu bar app, editor, TUI, CLI
 ```
 
-The daemon captures system audio with a Core Audio process tap and a private aggregate device, runs it through the DSP chain in Rust, and plays the result to the real output device. It follows the system default output and switches the correction with it.
+The daemon captures system audio with Core Audio process taps and a private aggregate device, runs it through the DSP chain in Rust, and plays the result to the real output device. Core Audio listeners tell it when the default output, the device list, the sample rate or the set of playing apps changes (slow polling stays as a fallback). It then builds the new graph while the old one keeps playing, swaps them and fades in. It follows the system default output and switches the correction with it.
 
 | Path | Contents |
 |---|---|
-| `crates/eqx-dsp` | Filters, EQ chain, effects, spectrum |
-| `crates/eqx-engine` | Core Audio tap, aggregate device |
-| `crates/eqx` | Daemon, socket protocol, CLI, TUI, AutoEq client |
+| `crates/eqx-dsp` | Filters, EQ chain, effects, spectrum; `oversample.rs` is the 4x oversampler for the exciter and tube |
+| `crates/eqx-engine` | Core Audio tap and aggregate device (`lib.rs`), property listeners (`watch.rs`), rebuild planning (`plan.rs`), call detection (`calls.rs`), permission check (`perm.rs`) |
+| `crates/eqx` | Daemon, socket protocol, CLI (`cli.rs`), TUI, AutoEq client, Equalizer APO import and export (`apo.rs`) |
 | `crates/eqx-ui` | SwiftUI menu bar app and editor window |
 | `bundle.sh` | Builds and signs `eqx.app` |
 
-State lives in `~/.config/eqx`: `current.json`, `presets/`, `corrections.json`, `correction_library.json`, `device_profiles.json`, `apps.json`, and the socket.
+State lives in `~/.config/eqx`: `current.json`, `current_preset`, `presets/`, `corrections.json`, `correction_library.json`, `device_profiles.json`, `apps.json`, `daemon.json` (daemon settings such as calls passthrough), `ui.toml` (theme and accent), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
 
 ## Development
 
@@ -150,10 +158,13 @@ cargo test --workspace
 ## Known limits
 
 - eqx doesn't install an audio driver, so it can't appear as its own output device in System Settings, and it can't EQ your microphone for other apps.
-- Rebuilding the audio graph (an app starts playing, the output changes) causes a short dropout.
+- Rebuilding the audio graph (an app starts playing, the output or its sample rate changes) builds the new graph before the old one stops and fades in. A short gap is still possible.
+- Latency is the limiter lookahead (3 ms) plus 64 samples reserved for the oversampled effects, about 4.3 ms at 48 kHz, on top of the device buffers. It stays the same whether or not those effects are on.
 - Dolby Atmos and other object audio reach the tap as stereo. Apple's Spatial Audio head tracking is not available.
 - Bypass, A/B, EQ, preamp, balance and correction changes, adding or removing bands, toggling effects and effect levels fade over about 15 ms.
 - Per-app volume handles up to 8 apps.
+- Call detection treats any app that records and plays at the same time for a second as a call. DAWs, OBS and similar apps then play unprocessed. Turn it off with `eqx calls off`.
+- The permission check uses a private, undocumented macOS (TCC) call. When it can't tell, a tap that stays silent for 2 s while other apps play is reported as no permission. Real audio from the tap always overrides it.
 - If an app holds the output open while playing silence, the watchdog may rebuild the engine (at most every 30 s, backing off to 10 min).
 
 ## License

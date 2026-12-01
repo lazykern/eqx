@@ -8,11 +8,16 @@ Capture uses a Core Audio process tap and a private aggregate device. No driver,
 | Preamp and limiter | Works, up to +24 dB |
 | Balance | Works |
 | HDMI / DisplayPort | Multichannel output handled; not tested on HDMI hardware. System volume keys do not change eqx's gain |
-| Simple, 10-band and parametric EQ | Works; parametric up to 64 bands, 8 filter types |
-| Headphone correction | Works; AutoEq search and apply, `ParametricEQ.txt` import, per output, saved headphone list |
+| Simple, 10-band and parametric EQ | Works; parametric up to 64 bands, 9 filter types |
+| Headphone correction | Works; AutoEq search and apply, `ParametricEQ.txt` and Equalizer APO import, per output, saved headphone list. Strength, bass, tilt and keep-bass are unit-tested |
+| Equalizer APO import and export | Unit-tested with sample configs |
 | Spectrum | Works in the editor window and the TUI |
 | Compressor, bass enhancer, crossfeed, widener, loudness | Works |
+| Exciter, tube, speaker boost | Unit-tested; exciter and tube are 4x oversampled |
+| A/B compare and hold | Works; now run by the daemon for the app, TUI and CLI, not yet re-tested on hardware |
 | Per-app volume | Tested with separate processes; few real apps tested |
+| Calls passthrough | Detection unit-tested; not tested with real call apps |
+| Engine health in `eqx status` | Unit-tested |
 | Menu bar app | Native menu from the Swift app; without it the daemon runs headless |
 
 Out of scope: a virtual device in System Settings and microphone EQ. Both need a driver and admin rights.
@@ -20,7 +25,10 @@ Out of scope: a virtual device in System Settings and microphone EQ. Both need a
 ## Not verified
 
 - Behaviour after sleep and wake (the watchdog logic is unit-tested, not exercised on a real wake).
+- Core Audio listeners and make-before-break rebuilds on real output and app changes: whether the swap is gap-free.
+- The fade-in after a rebuild.
+- Rebuild when the output's sample rate changes.
+- Calls passthrough with Zoom, Google Meet (browser helper processes) and FaceTime.
+- Detection of a denied audio recording permission, which relies on a private TCC call.
 - Per-app volume with browsers and other multi-process apps (helper processes may have their own bundle ids).
 - HDMI and multichannel output, AirPods switching to the mic profile.
-- What happens when the audio recording permission is denied.
-- Light mode in the Swift app.
