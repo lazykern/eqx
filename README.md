@@ -78,17 +78,34 @@ cd ..
 
 ![Terminal UI](assets/tui.png)
 
-**CLI:**
+**CLI.** Run `eqx` for help, `eqx <command> --help` for details.
 
 ```
-eqx run | tui | doctor | selftest | apptest
-eqx ctl status|get|presets|apps|outputs|corrections|quit|output <uid>|load <name>|save <name>|set '<json>'
-eqx ctl au-list|au-add <subtype> <mfr>|appvol <key> <gain>|appclear <key>|response <hz>
-eqx autoeq search <name> | apply <name> [n] | file <ParametricEQ.txt> | clear | save <name> [n] [--as <preset>]
-eqx autostart on|off|status
+eqx on | off | toggle | status
+eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name> | export [name]
+eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]...
+                | patch '<json>' | response <hz>...
+eqx fx          list | on <effect> | off <effect>
+eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | profiles
+eqx correction  list | use <saved> | off | search <model> | apply <model> [n] | import <ParametricEQ.txt>
+                | save <model> [n] [--as <preset>] | forget <saved>
+eqx app         list | vol <app> <50%|0.5> | reset <app>
+eqx au          list | add <subtype> <manufacturer>
+eqx daemon      run | quit | doctor | selftest | apptest
+eqx tui | ui | autostart on|off|status | completions <shell> | raw '<json request>'
 ```
 
-`eqx doctor` checks that capture works. `eqx selftest` plays a tone and measures the gain of the EQ, preamp and filters.
+Names (outputs, apps, presets, saved corrections) match on any unique part, case-insensitively. Bands are numbered from 1. `--json` prints the daemon's raw response. Exit codes: 0 ok, 1 the daemon rejected the request, 2 usage error, 3 the daemon isn't running.
+
+Shell completions:
+
+```sh
+eqx completions fish > ~/.config/fish/completions/eqx.fish
+eqx completions zsh > "${fpath[1]}/_eqx"                    # or any directory in $fpath
+eqx completions bash > ~/.local/share/bash-completion/completions/eqx
+```
+
+`eqx daemon doctor` checks that capture works. `eqx daemon selftest` plays a tone and measures the gain of the EQ, preamp and filters.
 
 ## Headphone correction
 

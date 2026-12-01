@@ -223,6 +223,19 @@ fn start_engine(uid: Option<String>, settings: EqSettings, layout: &Layout) -> P
 }
 
 pub fn run(no_menubar: bool) -> i32 {
+    if UnixStream::connect(socket_path()).is_ok() {
+        if no_menubar {
+            eprintln!("another eqx daemon is already running");
+            return 1;
+        }
+        return match crate::ui_binary() {
+            Some(bin) => {
+                supervise_menubar_ui(&bin);
+                0
+            }
+            None => 1,
+        };
+    }
     let worker = std::thread::spawn(|| std::process::exit(run_loop()));
     if !no_menubar {
         match crate::ui_binary() {

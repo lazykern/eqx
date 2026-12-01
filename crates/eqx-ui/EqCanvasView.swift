@@ -13,6 +13,8 @@ struct EqGraph: View {
     @State private var dragIdx: Int? = nil
     @State private var dragStart: (freq: Double, gain: Double, point: CGPoint)? = nil
     @State private var hover: CGPoint? = nil
+    @State private var lastNudge: (idx: Int, at: Date)? = nil
+    @FocusState private var focused: Bool
 
     private let minHz = 20.0
     private let maxHz = 20_000.0
@@ -54,8 +56,15 @@ struct EqGraph: View {
                 if case .active(let p) = phase { hover = p } else { hover = nil }
             }
             .gesture(interactive ? SpatialTapGesture(count: 2).onEnded { v in addBand(at: v.location, plot: plot) } : nil)
-            .onTapGesture { if interactive { store.selectedBandIndex = nil } }
+            .onTapGesture {
+                guard interactive else { return }
+                store.selectedBandIndex = nil
+                focused = true
+            }
         }
+        .focusable(interactive)
+        .focused($focused)
+        .onKeyPress(phases: [.down, .repeat]) { press in interactive ? handleKey(press) : .ignored }
         .background(Palette.graphBackground)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: .separatorColor)))
@@ -221,27 +230,96 @@ struct EqGraph: View {
         }
         .frame(width: 18, height: 18)
         .opacity(band.enabled ? 1 : 0.6)
+        .frame(width: 30, height: 30)
+        .contentShape(Circle())
         .position(pos)
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { v in drag(idx: idx, v: v, plot: plot) }
+                .onChanged { v in
+                    focused = true
+                    drag(idx: idx, v: v, plot: plot)
+                }
                 .onEnded { _ in
                     dragIdx = nil
                     dragStart = nil
                 }
         )
-        .onScrollWheel { dy in
+        .onScrollWheel { dy in nudge(idx) { $0.q = ($0.q * pow(1.04, dy)).clamped(to: 0.1...20) } }
+        .contextMenu { nodeMenu(idx: idx, band: band) }
+        .help("\(band.kind.shortLabel) \(formatHz(band.freq))\(band.kind.hasGain ? " " + formatDb(band.gain_db) : "") · Q \(String(format: "%.2f", band.q))\nDrag to move · Scroll for width · ⌥-drag for fine control\nArrows nudge, ⇧ for bigger steps · [ ] or ⌥↑↓ for width · Tab for next band")
+        .accessibilityElement()
+        .accessibilityLabel(accessibilityLabel(idx: idx, band: band))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAdjustableAction { dir in
+            let up = dir == .increment
+            store.beginUndoGroup()
             store.mutate({ s in
                 guard idx < s.bands.count else { return }
-                s.bands[idx].q = (s.bands[idx].q * pow(1.04, dy)).clamped(to: 0.1...20)
+                let hasGain = s.bands[idx].kind.hasGain
+                Self.step(&s.bands[idx], gain: hasGain ? (up ? 0.5 : -0.5) : 0, semitones: hasGain ? 0 : (up ? 1 : -1))
             }, recordUndo: false)
         }
-        .contextMenu { nodeMenu(idx: idx, band: band) }
-        .help("\(band.kind.shortLabel) \(formatHz(band.freq))\(band.kind.hasGain ? " " + formatDb(band.gain_db) : "") · Q \(String(format: "%.2f", band.q))\nDrag to move · Scroll for width · ⌥-drag for fine control")
-        .accessibilityElement()
-        .accessibilityLabel("Band \(idx + 1), \(band.kind.shortLabel)")
-        .accessibilityValue("\(formatHz(band.freq)), \(formatDb(band.gain_db))")
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: "Delete band") { deleteBand(idx) }
+    }
+
+    private func accessibilityLabel(idx: Int, band: BandParams) -> String {
+        var parts = ["Band \(idx + 1)", band.kind.shortLabel.lowercased(), formatHz(band.freq)]
+        if band.kind.hasGain { parts.append(formatDb(band.gain_db)) }
+        parts.append("Q \(String(format: "%.1f", band.q))")
+        if !band.enabled { parts.append("off") }
+        return parts.joined(separator: ", ")
+    }
+
+    // MARK: Keyboard
+
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        let n = store.settings.bands.count
+        guard n > 0, press.modifiers.isDisjoint(with: [.command, .control]) else { return .ignored }
+        let shift = press.modifiers.contains(.shift)
+        let option = press.modifiers.contains(.option)
+        let backtab = press.characters == "\u{19}"
+        if press.key == .tab || backtab {
+            guard press.phase == .down else { return .handled }
+            let back = shift || backtab
+            let cur = store.selectedBandIndex ?? (back ? 0 : -1)
+            store.selectedBandIndex = ((cur + (back ? -1 : 1)) % n + n) % n
+            return .handled
+        }
+        guard let idx = store.selectedBandIndex, idx < n else { return .ignored }
+        let mult: Double = shift ? 4 : 1
+        let up = press.key == .upArrow, down = press.key == .downArrow
+        if (up && option) || press.characters == "]" || press.characters == "}" {
+            nudge(idx) { $0.q = ($0.q * pow(1.1, mult)).clamped(to: 0.1...20) }
+        } else if (down && option) || press.characters == "[" || press.characters == "{" {
+            nudge(idx) { $0.q = ($0.q / pow(1.1, mult)).clamped(to: 0.1...20) }
+        } else if up || down {
+            guard store.settings.bands[idx].kind.hasGain else { return .ignored }
+            nudge(idx) { Self.step(&$0, gain: (up ? 0.5 : -0.5) * mult, semitones: 0) }
+        } else if press.key == .rightArrow || press.key == .leftArrow {
+            nudge(idx) { Self.step(&$0, gain: 0, semitones: (press.key == .rightArrow ? 1 : -1) * mult) }
+        } else {
+            return .ignored
+        }
+        return .handled
+    }
+
+    /// Gain in 0.5 dB steps, frequency in 1/12-octave steps.
+    private static func step(_ b: inout BandParams, gain: Double, semitones: Double) {
+        if gain != 0, b.kind.hasGain {
+            b.gain_db = (((b.gain_db + gain) * 2).rounded() / 2).clamped(to: -24...24)
+        }
+        if semitones != 0 {
+            b.freq = (((b.freq * pow(2, semitones / 12)) * 10).rounded() / 10).clamped(to: 20...20000)
+        }
+    }
+
+    /// Edits one band; rapid repeats on the same band (held keys, a scroll gesture) share one undo step.
+    private func nudge(_ idx: Int, _ edit: (inout BandParams) -> Void) {
+        guard idx < store.settings.bands.count else { return }
+        let now = Date()
+        if let last = lastNudge, last.idx == idx, now.timeIntervalSince(last.at) < 0.6 {} else { store.beginUndoGroup() }
+        lastNudge = (idx, now)
+        store.mutate({ s in if idx < s.bands.count { edit(&s.bands[idx]) } }, recordUndo: false)
     }
 
     @ViewBuilder

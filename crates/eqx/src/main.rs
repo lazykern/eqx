@@ -1,4 +1,5 @@
 mod autoeq;
+mod cli;
 mod daemon;
 mod menubar;
 mod presets;
@@ -53,7 +54,7 @@ fn daemon_running() -> bool {
 
 fn refuse_if_daemon(cmd: &str) -> bool {
     if daemon_running() {
-        eprintln!("eqx {cmd} starts its own audio engine, which would capture the running daemon's output (feedback). Stop the daemon first: eqx autostart off && pkill -f eqx.app/Contents/MacOS/eqx");
+        eprintln!("eqx {cmd} starts its own audio engine, which would capture the running daemon's output (feedback). Stop the daemon first: eqx autostart off && eqx daemon quit");
         return true;
     }
     false
@@ -350,109 +351,6 @@ fn doctor() -> i32 {
     }
 }
 
-fn autoeq_cmd(args: &[String]) -> i32 {
-    use proto::{Client, Request};
-    let send = |req: Request, done: &str| -> i32 {
-        let mut client = match Client::connect() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("{e}");
-                return 1;
-            }
-        };
-        match client.call(&req) {
-            Ok(r) if r.ok => {
-                println!("{done}");
-                0
-            }
-            Ok(r) => {
-                eprintln!("{}", r.error.unwrap_or_default());
-                1
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        }
-    };
-    let apply = |preamp_db: f64, bands: Vec<eqx_dsp::BandParams>, label: &str| -> i32 {
-        let n = bands.len();
-        let correction = eqx_dsp::Correction { name: label.to_string(), enabled: true, preamp_db, bands };
-        send(Request::SetCorrection { correction: Some(correction) }, &format!("applied {label} as headphone correction for the current output: {n} filters, preamp {preamp_db:+.1} dB"))
-    };
-    match args.first().map(String::as_str) {
-        Some("clear") => send(Request::SetCorrection { correction: None }, "removed headphone correction for the current output"),
-        Some("file") if args.len() > 1 => match std::fs::read_to_string(&args[1]).map_err(|e| e.to_string()).and_then(|t| autoeq::parse_parametric(&t)) {
-            Ok((pre, bands)) => apply(pre, bands, &args[1]),
-            Err(e) => {
-                eprintln!("{e}");
-                1
-            }
-        },
-        Some("search") | Some("apply") | Some("save") if args.len() > 1 => {
-            let apply_mode = args[0] == "apply";
-            let save_mode = args[0] == "save";
-            let mut rest: Vec<String> = args[1..].to_vec();
-            let mut save_as: Option<String> = None;
-            if let Some(i) = rest.iter().position(|a| a == "--as") {
-                save_as = rest.get(i + 1).cloned();
-                rest.truncate(i);
-            }
-            let (pick, query) = match rest.last().and_then(|a| a.parse::<usize>().ok()) {
-                Some(n) if rest.len() > 1 => (n, rest[..rest.len() - 1].join(" ")),
-                _ => (1, rest.join(" ")),
-            };
-            let entries = match autoeq::fetch_index() {
-                Ok(e) => e,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return 1;
-                }
-            };
-            let hits = autoeq::search(&entries, &query);
-            if hits.is_empty() {
-                eprintln!("no AutoEq profile matches {query:?}");
-                return 1;
-            }
-            if !apply_mode && !save_mode {
-                for (i, h) in hits.iter().take(15).enumerate() {
-                    println!("{:>2}. {}  (by {})", i + 1, h.name, h.source);
-                }
-                return 0;
-            }
-            let Some(entry) = hits.get(pick.saturating_sub(1)) else {
-                eprintln!("only {} matches", hits.len());
-                return 1;
-            };
-            match autoeq::fetch_entry(entry) {
-                Ok((pre, bands)) if save_mode => {
-                    let name = save_as.unwrap_or_else(|| entry.name.clone());
-                    let n = bands.len();
-                    match presets::save(&name, &autoeq::to_settings(pre, bands, &EqSettings::default())) {
-                        Ok(()) => {
-                            println!("saved preset {name:?} from {} (by {}): {n} filters, preamp {pre:+.1} dB", entry.name, entry.source);
-                            0
-                        }
-                        Err(e) => {
-                            eprintln!("{e}");
-                            1
-                        }
-                    }
-                }
-                Ok((pre, bands)) => apply(pre, bands, &format!("{} (by {})", entry.name, entry.source)),
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            }
-        }
-        _ => {
-            eprintln!("usage: eqx autoeq search <name> | apply <name> [n] | file <ParametricEQ.txt> | clear | save <name> [n] [--as <preset>]");
-            2
-        }
-    }
-}
-
 const AGENT_LABEL: &str = "dev.lazykern.eqx";
 
 fn agent_plist_path() -> std::path::PathBuf {
@@ -533,109 +431,6 @@ fn autostart(args: &[String]) -> i32 {
     }
 }
 
-fn ctl(args: &[String]) -> i32 {
-    use proto::{Client, Request};
-    let req = match args.first().map(String::as_str) {
-        Some("status") => Request::Status,
-        Some("get") => Request::Get,
-        Some("presets") => Request::ListPresets,
-        Some("apps") => Request::ListApps,
-        Some("outputs") => Request::ListOutputs,
-        Some("corrections") => Request::ListCorrections,
-        Some("quit") => Request::Quit,
-        Some("output") if args.len() > 1 => Request::SetOutput { uid: args[1..].join(" ") },
-        Some("au-list") => Request::ListAudioUnits,
-        Some("au-add") if args.len() > 2 => Request::AddAudioUnit { subtype: args[1].clone(), manufacturer: args[2].clone() },
-        Some("appvol") if args.len() > 2 => match args[2].parse::<f64>() {
-            Ok(g) => Request::SetAppVolume { key: args[1].clone(), gain: g },
-            Err(_) => {
-                eprintln!("gain must be a number, 1.0 = 100%");
-                return 2;
-            }
-        },
-        Some("appclear") if args.len() > 1 => Request::ClearApp { key: args[1].clone() },
-        Some("response") if args.len() > 1 => {
-            let f: f64 = args[1].parse().unwrap_or(1000.0);
-            let r = Client::connect().and_then(|mut c| {
-                let s = c.call(&Request::Get)?.settings.unwrap_or_default();
-                let sr = c.call(&Request::Status)?.status.map(|s| s.sample_rate).filter(|r| *r > 0.0).unwrap_or(48_000.0);
-                Ok((s, sr))
-            });
-            return match r {
-                Ok((s, sr)) => {
-                    let db: f64 = if s.bypass { 0.0 } else { s.preamp_db + s.bands.iter().map(|b| eqx_dsp::Coeffs::design(b, sr).magnitude_db(f, sr)).sum::<f64>() };
-                    println!("{db:.2}");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            };
-        }
-        Some("load") if args.len() > 1 => {
-            let mut scope = proto::LoadScope::All;
-            let mut parts: Vec<&str> = Vec::new();
-            for a in &args[1..] {
-                match a.as_str() {
-                    "--eq" => scope = proto::LoadScope::EqOnly,
-                    "--fx" => scope = proto::LoadScope::FxOnly,
-                    _ => parts.push(a.as_str()),
-                }
-            }
-            Request::LoadPreset { name: parts.join(" "), scope }
-        }
-        Some("save") if args.len() > 1 => Request::SavePreset { name: args[1..].join(" ") },
-        Some("delete-preset") if args.len() > 1 => Request::DeletePreset { name: args[1..].join(" ") },
-        Some("device-profiles") => Request::ListDeviceProfiles,
-        Some("bind-device") if args.len() > 2 => Request::SetDeviceProfile { uid: args[1].clone(), preset: Some(args[2..].join(" ")) },
-        Some("unbind-device") if args.len() > 1 => Request::SetDeviceProfile { uid: args[1].clone(), preset: None },
-        Some("export") => {
-            return match Client::connect().and_then(|mut c| c.call(&Request::Get)) {
-                Ok(r) if r.ok => {
-                    if let Some(s) = r.settings {
-                        print!("{}", autoeq::export_parametric(&s));
-                    }
-                    0
-                }
-                Ok(r) => {
-                    eprintln!("{}", r.error.unwrap_or_default());
-                    1
-                }
-                Err(e) => {
-                    eprintln!("{e}");
-                    1
-                }
-            };
-        }
-        Some("set") if args.len() > 1 => match serde_json::from_str::<serde_json::Value>(&args[1]) {
-            Ok(s) if s.is_object() => Request::Set { settings: s, transient: false },
-            Ok(_) => {
-                eprintln!("bad settings json: expected an object");
-                return 2;
-            }
-            Err(e) => {
-                eprintln!("bad settings json: {e}");
-                return 2;
-            }
-        },
-        _ => {
-            eprintln!("usage: eqx ctl status|get|presets|apps|outputs|output <uid>|au-list|au-add <subtype> <manufacturer>|appvol <key> <gain>|appclear <key>|response <hz>|load <name> [--eq|--fx]|save <name>|delete-preset <name>|device-profiles|bind-device <uid> <preset>|unbind-device <uid>|export|set '<json>'");
-            return 2;
-        }
-    };
-    match Client::connect().and_then(|mut c| c.call(&req)) {
-        Ok(r) => {
-            println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
-            if r.ok { 0 } else { 1 }
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
-    }
-}
-
 pub(crate) fn ui_binary() -> Option<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
@@ -671,21 +466,15 @@ pub(crate) fn launch_ui(args: &[String]) -> i32 {
 }
 
 fn main() {
-    let code = match std::env::args().nth(1).as_deref() {
-        Some("selftest") => selftest(),
-        Some("doctor") => doctor(),
-        Some("menubar-test") => menubar_test(),
-        Some("apptest") => apptest(),
-        Some("run") | None => daemon::run(std::env::args().any(|a| a == "--no-menubar")),
-        Some("tui") => tui::run(),
-        Some("ui") => launch_ui(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some("autostart") => autostart(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some("autoeq") => autoeq_cmd(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some("ctl") => ctl(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some(other) => {
-            eprintln!("unknown command {other}; use: run | tui | ui | ctl | autoeq | autostart | doctor | selftest");
-            2
-        }
-    };
-    std::process::exit(code);
+    use clap::{CommandFactory, Parser};
+    let args: Vec<String> = std::env::args().collect();
+    if std::env::current_exe().is_ok_and(|exe| cli::is_bundle_launch(&args, &exe)) {
+        std::process::exit(daemon::run(false));
+    }
+    if args.len() < 2 {
+        let _ = cli::Cli::command().print_help();
+        std::process::exit(0);
+    }
+    let parsed = cli::Cli::parse_from(cli::rewrite_legacy(args));
+    std::process::exit(cli::run(parsed));
 }

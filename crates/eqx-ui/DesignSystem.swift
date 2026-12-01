@@ -182,7 +182,7 @@ struct OutputMeter: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.12))
                 Capsule()
-                    .fill(db > -1 ? Palette.clip : (db > -6 ? Palette.warning : Color.accentColor))
+                    .fill(db > -1 ? Palette.clip : (db > -9 ? Color(nsColor: .systemYellow) : Color(nsColor: .systemGreen)))
                     .frame(width: geo.size.width * frac)
             }
         }
