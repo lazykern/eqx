@@ -93,7 +93,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(item("Quit eqx…", key: "q") { [weak self] in self?.store.confirmQuitAll() })
     }
 
-    /// One row: the current output, with the headphone correction as its subtitle. Everything else is in the submenu.
     private func addOutput() {
         let c = store.settings.correction
         let sub = NSMenu()
@@ -139,7 +138,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(parent)
     }
 
-    /// The active preset as one row, then only the presets the user pinned.
     private func addSound() {
         guard !store.presets.isEmpty else { return }
         let active = store.activePreset
@@ -178,7 +176,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// Toggles only for effects in the chain; the rest stay in a submenu.
     private func addEffects() {
         let chain = store.settings.effects
         let inChain = Set(chain.map(\.kind))

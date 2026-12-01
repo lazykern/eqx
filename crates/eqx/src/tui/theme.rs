@@ -194,7 +194,6 @@ impl Theme {
         }
     }
 
-    /// OLED palette from the app icon; only live or selected things use the accent.
     pub fn eqx(accent: Color) -> Self {
         let ink = Color::Rgb(245, 242, 235);
         Self {
@@ -240,27 +239,43 @@ struct UiPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accent: Option<String>,
     #[serde(flatten)]
-    rest: serde_json::Map<String, serde_json::Value>,
+    rest: toml::Table,
 }
 
 fn prefs_path() -> std::path::PathBuf {
-    crate::proto::config_dir().join("ui.json")
+    crate::proto::config_dir().join("ui.toml")
 }
 
 fn load_prefs() -> UiPrefs {
-    std::fs::read_to_string(prefs_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    if let Ok(t) = std::fs::read_to_string(prefs_path()) {
+        return toml::from_str(&t).unwrap_or_default();
+    }
+    let legacy = crate::proto::config_dir().join("ui.json");
+    let Some(theme) = std::fs::read_to_string(&legacy)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| serde_json::from_value::<ThemeKind>(v.get("theme")?.clone()).ok())
+    else {
+        return UiPrefs::default();
+    };
+    let p = UiPrefs { theme, ..Default::default() };
+    save_prefs(&p);
+    let _ = std::fs::remove_file(legacy);
+    p
 }
 
 fn save_prefs(p: &UiPrefs) {
+    if cfg!(test) {
+        return;
+    }
     let _ = std::fs::create_dir_all(crate::proto::config_dir());
-    if let Ok(t) = serde_json::to_string_pretty(p) {
+    if let Ok(t) = toml::to_string(p) {
         let _ = std::fs::write(prefs_path(), t);
     }
 }
 
 pub const ACCENT_NAMES: [&str; 3] = ["orange", "blue", "system"];
 
-/// Accepts a name from `ACCENT_NAMES` or `#RRGGBB`.
 pub fn parse_accent(s: &str) -> Option<Color> {
     match s.trim().to_ascii_lowercase().as_str() {
         "orange" | "" => Some(Color::Rgb(255, 107, 61)),
@@ -310,4 +325,9 @@ pub fn save_theme(kind: ThemeKind) {
     let mut p = load_prefs();
     p.theme = kind;
     save_prefs(&p);
+}
+
+#[cfg(test)]
+pub fn roundtrip_prefs(t: &str) -> String {
+    toml::to_string(&toml::from_str::<UiPrefs>(t).unwrap()).unwrap()
 }

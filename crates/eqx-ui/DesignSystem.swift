@@ -37,14 +37,12 @@ extension Color {
 }
 
 extension Font {
-    /// Departure Mono for numbers, readouts and short labels. Body text stays in the system font.
     static func pixel(_ size: CGFloat) -> Font {
         PixelFont.register()
         return .custom(PixelFont.postScriptName, size: size)
     }
 }
 
-/// UI preferences shared with the terminal UI through ~/.config/eqx/ui.json.
 @Observable
 final class UiPrefs: @unchecked Sendable {
     static let shared = UiPrefs()
@@ -53,9 +51,8 @@ final class UiPrefs: @unchecked Sendable {
 
     private(set) var accent = "orange"
 
-    private var url: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/eqx/ui.json")
-    }
+    private var dir: URL { URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/eqx") }
+    private var url: URL { dir.appendingPathComponent("ui.toml") }
 
     init() { reload() }
 
@@ -71,23 +68,44 @@ final class UiPrefs: @unchecked Sendable {
     var isCustom: Bool { !Self.choices.contains { $0.id == accent } }
 
     func reload() {
-        let value = readJSON()["accent"] as? String ?? "orange"
+        let value = Self.readValue("accent", in: (try? String(contentsOf: url, encoding: .utf8)) ?? "") ?? "orange"
         if value != accent { accent = value }
     }
 
     func setAccent(_ value: String) {
         accent = value.lowercased()
-        var dict = readJSON()
-        dict["accent"] = accent
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: url, options: .atomic)
+        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? legacyTheme().map { "theme = \"\($0)\"\n" } ?? ""
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let line = "accent = \"\(accent)\""
+        if let i = lines.firstIndex(where: { Self.key(of: $0) == "accent" }) {
+            lines[i] = line
+        } else {
+            if lines.last == "" { lines.removeLast() }
+            lines.append(line)
         }
+        text = lines.joined(separator: "\n") + "\n"
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("ui.json"))
     }
 
-    private func readJSON() -> [String: Any] {
-        guard let data = try? Data(contentsOf: url), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-        return obj
+    private func legacyTheme() -> String? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("ui.json")),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj["theme"] as? String
+    }
+
+    private static func key(of line: String) -> String? {
+        guard let eq = line.firstIndex(of: "=") else { return nil }
+        return line[..<eq].trimmingCharacters(in: .whitespaces)
+    }
+
+    static func readValue(_ key: String, in text: String) -> String? {
+        for line in text.split(separator: "\n").map(String.init) where Self.key(of: line) == key {
+            let raw = line[line.index(after: line.firstIndex(of: "=")!)...].trimmingCharacters(in: .whitespaces)
+            return raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        }
+        return nil
     }
 }
 
@@ -269,9 +287,7 @@ struct OutputMeter: View {
     }
 
     private func segmentColor(_ i: Int, of n: Int) -> Color {
-        let top = Double(i + 1) / Double(n) * 60 - 60
-        if top > -1 { return Palette.clip }
-        if top > -9 { return Palette.accent }
+        if Double(i + 1) / Double(n) * 60 - 60 > -9 { return Palette.accent }
         return Palette.ink.opacity(0.85)
     }
 }

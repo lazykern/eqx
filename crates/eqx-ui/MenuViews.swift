@@ -5,7 +5,7 @@ struct MenuHeaderView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("eqx").font(.pixel(16)).foregroundStyle(Palette.ink)
+            Text("eqx").font(.pixel(22)).foregroundStyle(Palette.ink)
             Spacer()
             if store.connected && !store.settings.bypass { OutputMeter(store: store) }
             Toggle("Enabled", isOn: Binding(get: { !store.settings.bypass }, set: { store.setEnabled($0) }))

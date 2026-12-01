@@ -423,3 +423,10 @@ fn accent_parses_names_and_hex() {
     assert_eq!(parse_accent("#12345"), None);
     assert_eq!(parse_accent("teal"), None);
 }
+
+#[test]
+fn ui_prefs_toml_keeps_unknown_keys() {
+    let t = "theme = \"Eqx\"\naccent = \"blue\"\nfuture = 3\n";
+    let back = crate::tui::theme::roundtrip_prefs(t);
+    assert!(back.contains("theme = \"Eqx\"") && back.contains("accent = \"blue\"") && back.contains("future = 3"), "{back}");
+}
