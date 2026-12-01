@@ -29,16 +29,6 @@ impl EqType {
         }
     }
 
-    pub fn wire(self) -> &'static str {
-        match self {
-            EqType::Simple => "simple",
-            EqType::Graphic10 => "graphic10",
-            EqType::Graphic15 => "graphic15",
-            EqType::Graphic31 => "graphic31",
-            EqType::Parametric => "parametric",
-        }
-    }
-
     pub fn graphic_count(self) -> Option<usize> {
         match self {
             EqType::Graphic10 => Some(10),
@@ -352,7 +342,6 @@ mod tests {
     fn wire_forms() {
         let names: Vec<String> = EqType::ALL.iter().map(|t| serde_json::to_value(t).unwrap().as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["simple", "graphic10", "graphic15", "graphic31", "parametric"]);
-        assert!(EqType::ALL.iter().all(|t| serde_json::to_value(t).unwrap() == t.wire()));
         let v = serde_json::to_value(EqModel::default()).unwrap();
         assert_eq!(v["eq_type"], "graphic10");
         assert_eq!(v["eq_slots"]["graphic31"].as_array().unwrap().len(), 31);

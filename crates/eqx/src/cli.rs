@@ -5,7 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, FilterType, BASS_RANGE, STRENGTH_RANGE, TILT_RANGE};
 use serde_json::{Map, Value, json};
 
-use crate::proto::{AutoEqHit, CallApp, Client, EngineHealth, EngineState, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, socket_path};
+use crate::proto::{AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status, socket_path};
 use crate::{apo, autoeq, presets};
 
 #[derive(Parser, Debug)]
@@ -176,6 +176,42 @@ pub enum EqCmd {
         #[arg(required = true, value_parser = parse_hz)]
         hz: Vec<f64>,
     },
+    /// Show or switch the EQ type. Each type keeps its own bands; only the selected one plays
+    Type {
+        eq_type: Option<TypeArg>,
+        /// Copy the playing bands into Parametric and switch to it
+        #[arg(long, conflicts_with = "eq_type")]
+        copy_to_parametric: bool,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeArg {
+    Simple,
+    Graphic10,
+    Graphic15,
+    Graphic31,
+    Parametric,
+}
+
+impl From<TypeArg> for EqType {
+    fn from(t: TypeArg) -> EqType {
+        match t {
+            TypeArg::Simple => EqType::Simple,
+            TypeArg::Graphic10 => EqType::Graphic10,
+            TypeArg::Graphic15 => EqType::Graphic15,
+            TypeArg::Graphic31 => EqType::Graphic31,
+            TypeArg::Parametric => EqType::Parametric,
+        }
+    }
+}
+
+/// The type a daemon reports, or for one older than EQ types, the type its bands look like.
+pub fn eq_type_label(st: &Status, s: &EqSettings) -> &'static str {
+    if st.proto > 0 {
+        return st.eq_type.label();
+    }
+    crate::eqmodel::classify(&s.bands).map_or("Parametric", EqType::label)
 }
 
 #[derive(Args, Debug)]
@@ -884,6 +920,7 @@ fn status(ctx: &mut Ctx) -> Res {
     println!("eqx         {}", eqx_label(s.bypass, st.device_bypass));
     println!("engine      {}", engine_label(&st.engine));
     println!("preset      {}", or_dash(&st.active_preset));
+    println!("eq          {}", eq_type_label(&st, &s));
     if st.output_uid.is_empty() {
         println!("output      none (engine not running)");
     } else {
@@ -1088,6 +1125,22 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
             ctx.show(&r, |r| print_settings(&r.settings.clone().unwrap_or_default()));
             Ok(())
         }
+        EqCmd::Type { eq_type, copy_to_parametric } => {
+            let req = match (eq_type, copy_to_parametric) {
+                (Some(t), _) => Request::SetEqType { eq_type: t.into() },
+                (None, true) => Request::CopyToParametric,
+                (None, false) => {
+                    let r = ctx.call(&Request::Status)?;
+                    let st = r.status.clone().unwrap_or_default();
+                    let s = ctx.settings()?;
+                    ctx.show(&r, |_| println!("{}", eq_type_label(&st, &s)));
+                    return Ok(());
+                }
+            };
+            let r = ctx.call(&req)?;
+            ctx.show(&r, |r| print_settings(&r.settings.clone().unwrap_or_default()));
+            Ok(())
+        }
         EqCmd::Response { hz } => {
             let s = ctx.settings()?;
             let sr = ctx.call(&Request::Status)?.status.map(|s| s.sample_rate).filter(|r| *r > 0.0).unwrap_or(48_000.0);
@@ -1141,7 +1194,7 @@ fn describe_event(ev: &StateEvent) -> String {
         format!("preset {}", or_dash(&ev.active_preset)),
         format!("eq {}", if s.bypass { "off" } else { "on" }),
         format!("preamp {}{}", fmt_db(s.preamp_db), if s.auto_preamp { " (auto)" } else { "" }),
-        format!("{} bands", s.bands.len()),
+        format!("{} {} bands", if ev.proto > 0 { ev.eq_type.label() } else { "eq" }, s.bands.len()),
     ];
     let fx: Vec<&str> = s.effects.iter().filter(|e| e.enabled()).map(|e| e.name()).collect();
     parts.push(format!("fx {}", if fx.is_empty() { "none".into() } else { fx.join(",") }));
@@ -1791,5 +1844,18 @@ mod tests {
         assert!(matches!(cmd(&["eq", "reset", "--scope", "all"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::All })));
         assert!(matches!(cmd(&["watch", "--json"]), Cmd::Watch));
         assert!(parse(&["compare", "a", "--match", "--no-match"]).is_err());
+    }
+
+    #[test]
+    fn eq_type_parses_and_labels() {
+        assert!(matches!(cmd(&["eq", "type"]), Cmd::Eq(EqCmd::Type { eq_type: None, copy_to_parametric: false })));
+        assert!(matches!(cmd(&["eq", "type", "graphic31"]), Cmd::Eq(EqCmd::Type { eq_type: Some(TypeArg::Graphic31), .. })));
+        assert!(matches!(cmd(&["eq", "type", "--copy-to-parametric"]), Cmd::Eq(EqCmd::Type { copy_to_parametric: true, .. })));
+        assert!(parse(&["eq", "type", "simple", "--copy-to-parametric"]).is_err());
+        assert!(parse(&["eq", "type", "graphic12"]).is_err());
+        let s = crate::presets::load("Vocal").unwrap();
+        assert_eq!(eq_type_label(&Status::default(), &s), "Graphic 10", "an older daemon's bands are classified locally");
+        let st = Status { proto: crate::proto::PROTO_VERSION, eq_type: EqType::Simple, ..Default::default() };
+        assert_eq!(eq_type_label(&st, &s), "Simple");
     }
 }

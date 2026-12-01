@@ -58,7 +58,7 @@ pub fn draw_hero_canvas(f: &mut Frame, area: Rect, app: &App) {
         _ => String::new(),
     };
     let fft_tag = if app.spectrum_mode == SpectrumMode::PinkTilt { String::new() } else { format!(" · {}", app.spectrum_mode.label()) };
-    let title = format!(" {preset_label} · ±{:.0} dB{fft_tag}{auto_tag}{solo_tag}{drag_hud} ", range);
+    let title = format!(" {preset_label} · {} · ±{:.0} dB{fft_tag}{auto_tag}{solo_tag}{drag_hud} ", app.eq_type_label(), range);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(th.border_type)

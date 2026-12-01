@@ -6,7 +6,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use crate::presets;
-use crate::proto::{AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::eqmodel::default_bands;
+use crate::proto::{AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, EqType, LoadScope, OutputItem, PROTO_VERSION, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::input::{apply_state, apply_status, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, refresh, refresh_tab_data, tab_chain};
 use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
@@ -134,6 +135,7 @@ impl Fake {
             Request::AutoEqSearch { .. } => {
                 r.autoeq_hits = Some(vec![AutoEqHit { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "oratory1990/HD650".into() }]);
             }
+            Request::SetEqType { eq_type } => r.settings = Some(EqSettings { bands: crate::eqmodel::default_bands(*eq_type), ..presets::graphic_10_flat() }),
             Request::AutoEqApply { name, .. } => return Ok(self.set_corr(Some(corr(name, 10)))),
             Request::SetCorrection { correction } => return Ok(self.set_corr(correction.clone())),
             Request::ImportCorrection { name, text } => {
@@ -1073,4 +1075,71 @@ fn headphones_tab_turns_eqx_off_for_an_output_and_sets_the_fallback() {
     keys(&mut app, &mut c, "fallback nope");
     key(&mut app, &mut c, KeyCode::Enter);
     assert!(app.message.contains("no such preset"), "{}", app.message);
+}
+
+fn palette(app: &mut App, c: &mut Fake, line: &str) {
+    key(app, c, KeyCode::Char(':'));
+    keys(app, c, line);
+    key(app, c, KeyCode::Enter);
+}
+
+fn sent_types(c: &Fake) -> Vec<EqType> {
+    c.sent.iter().filter_map(|r| if let Request::SetEqType { eq_type } = r { Some(*eq_type) } else { None }).collect()
+}
+
+#[test]
+fn eq_type_shows_and_switches_by_key_and_palette() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    assert!(render(&app).contains("Custom · Graphic 10 · ±18 dB"), "{}", render(&app));
+    palette(&mut app, &mut c, "eq simple");
+    assert_eq!(app.eq_type, EqType::Simple);
+    assert_eq!(app.settings.bands, default_bands(EqType::Simple));
+    assert!(render(&app).contains("· Simple ·"));
+    palette(&mut app, &mut c, "bands 31");
+    assert_eq!(app.eq_type, EqType::Graphic31);
+    assert_eq!(app.eq_view, EqViewMode::Graphic);
+    palette(&mut app, &mut c, "eq graphic");
+    palette(&mut app, &mut c, "eq parametric");
+    assert_eq!(app.eq_view, EqViewMode::Parametric);
+    key(&mut app, &mut c, KeyCode::Char('T'));
+    key(&mut app, &mut c, KeyCode::Char('T'));
+    key(&mut app, &mut c, KeyCode::Char('T'));
+    assert_eq!(sent_types(&c), [EqType::Simple, EqType::Graphic31, EqType::Graphic31, EqType::Parametric, EqType::Simple, EqType::Graphic10, EqType::Parametric]);
+    palette(&mut app, &mut c, "bands 12");
+    assert!(app.message.contains("usage: :bands"), "{}", app.message);
+    palette(&mut app, &mut c, "eq loud");
+    assert!(app.message.contains("usage: :eq"), "{}", app.message);
+    palette(&mut app, &mut c, "toparametric");
+    assert!(matches!(c.sent.last(), Some(Request::CopyToParametric)));
+}
+
+#[test]
+fn undo_after_a_type_switch_restores_the_type_with_its_bands() {
+    let mut app = App::new(presets::load("Vocal").unwrap());
+    let mut c = Fake::new();
+    let vocal = app.settings.bands.clone();
+    palette(&mut app, &mut c, "eq simple");
+    assert_eq!(app.eq_slots.graphic10, vocal);
+    key(&mut app, &mut c, KeyCode::Char('u'));
+    assert_eq!((app.eq_type, &app.settings.bands), (EqType::Graphic10, &vocal));
+    let Some(Request::Set { settings, .. }) = c.sent.last() else { panic!("{:?}", c.sent.last()) };
+    assert_eq!(settings["eq_type"], "graphic10");
+    assert_eq!(settings["eq_slots"]["graphic10"], serde_json::to_value(&vocal).unwrap());
+    assert_eq!(settings["eq_slots"]["simple"], serde_json::to_value(default_bands(EqType::Simple)).unwrap());
+    ctrl(&mut app, &mut c, 'r');
+    assert_eq!(app.eq_type, EqType::Simple);
+}
+
+#[test]
+fn eq_type_follows_the_daemon_and_an_old_daemon_is_classified_locally() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let ev = StateEvent { proto: PROTO_VERSION, eq_type: EqType::Parametric, ..frame(3, presets::graphic_10_flat()) };
+    apply_state(&mut app, ev);
+    assert_eq!(app.eq_type_label(), "Parametric");
+    apply_status(&mut app, Status { proto: PROTO_VERSION, eq_type: EqType::Graphic15, ..Default::default() });
+    assert_eq!(app.eq_type, EqType::Graphic15);
+    apply_status(&mut app, Status::default());
+    assert_eq!(app.proto, 0);
+    assert_eq!(app.eq_type_label(), "Graphic 10", "no proto: the bands decide");
 }

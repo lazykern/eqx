@@ -77,7 +77,7 @@ cd ..
 - App Volume
 - Settings (accent colour, start at login)
 
-**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it, `h`/`l` set the strength, `[`/`]` the bass shelf, `{`/`}` the tilt, `K` keeps the headphones' own bass). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. In the graphic fader view `h`/`l` select and `j`/`k` adjust. `A` switches A/B compare (level-matched; `:compare off` ends it), `C` stores the current sound in the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
+**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it, `h`/`l` set the strength, `[`/`]` the bass shelf, `{`/`}` the tilt, `K` keeps the headphones' own bass). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. In the graphic fader view `h`/`l` select and `j`/`k` adjust. `T` cycles the EQ type (Simple, Graphic, Parametric; each keeps its own bands), `:eq <type>` and `:bands 10|15|31` pick one. `A` switches A/B compare (level-matched; `:compare off` ends it), `C` stores the current sound in the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
 
 ![Terminal UI](assets/tui.png)
 
@@ -91,6 +91,7 @@ eqx preset      list | load <name> [--eq|--fx] | save <name> | rm <name>
                 | export [name] [--format parametric|apo] | import <file> [--name <preset>] [-f]
 eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--graphic-compensation on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]... [--transient]
                 | patch '<json>' | reset [--scope eq|effects|all] | response <hz>...
+                | type [simple|graphic10|graphic15|graphic31|parametric] [--copy-to-parametric]
 eqx fx          list | on <effect> | off <effect>
 eqx output      list | use <name> | bind <preset> [--output <name>] | unbind [--output <name>] | off|on [--output <name>] | fallback <preset>|none | profiles
 eqx correction  list | show [--output <name>] | use <saved> | off | forget <saved>

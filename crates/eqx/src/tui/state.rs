@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 
 use eqx_dsp::Correction;
 
-use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, LoadScope, OutputItem, Request, Response, Slot, Status};
+use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, EqSlots, EqType, LoadScope, OutputItem, Request, Response, Slot, Status};
 use crate::tui::keymap::Key;
 use crate::tui::theme::{Theme, ThemeKind};
 
@@ -160,16 +160,25 @@ pub struct Hit {
     pub master_limiter: Rect,
 }
 
+/// An undo step: the settings with the EQ type and every type's bands, so undoing a type
+/// switch brings the previous type back with its bands.
+#[derive(Clone, Debug)]
+pub struct Snap {
+    pub settings: EqSettings,
+    pub eq_type: EqType,
+    pub eq_slots: EqSlots,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UndoStack {
-    undo: Vec<EqSettings>,
-    redo: Vec<EqSettings>,
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
     last_tag: Option<&'static str>,
     last_at: Option<Instant>,
 }
 
 impl UndoStack {
-    pub fn push(&mut self, prev: EqSettings) {
+    pub fn push(&mut self, prev: Snap) {
         self.undo.push(prev);
         if self.undo.len() > 50 {
             self.undo.remove(0);
@@ -179,7 +188,7 @@ impl UndoStack {
         self.last_at = None;
     }
 
-    pub fn push_coalesced(&mut self, prev: EqSettings, tag: &'static str) {
+    pub fn push_coalesced(&mut self, prev: Snap, tag: &'static str) {
         let now = Instant::now();
         if self.last_tag == Some(tag)
             && self.last_at.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500))
@@ -194,14 +203,14 @@ impl UndoStack {
         self.last_at = Some(now);
     }
 
-    pub fn undo(&mut self, current: EqSettings) -> Option<EqSettings> {
+    pub fn undo(&mut self, current: Snap) -> Option<Snap> {
         let prev = self.undo.pop()?;
         self.redo.push(current);
         self.last_tag = None;
         Some(prev)
     }
 
-    pub fn redo(&mut self, current: EqSettings) -> Option<EqSettings> {
+    pub fn redo(&mut self, current: Snap) -> Option<Snap> {
         let next = self.redo.pop()?;
         self.undo.push(current);
         self.last_tag = None;
@@ -267,6 +276,10 @@ pub struct App {
     pub theme: Theme,
     pub settings: EqSettings,
     pub confirmed: EqSettings,
+    /// The daemon's protocol number; 0 for a daemon older than EQ types.
+    pub proto: u32,
+    pub eq_type: EqType,
+    pub eq_slots: EqSlots,
     pub undo: UndoStack,
     pub rev: u64,
     pub events_live: bool,
@@ -319,8 +332,23 @@ impl App {
         self.compare.is_some()
     }
 
+    /// The EQ type the daemon reports, or what the bands look like to an older daemon.
+    pub fn eq_type_label(&self) -> &'static str {
+        if self.proto > 0 {
+            return self.eq_type.label();
+        }
+        crate::eqmodel::classify(&self.settings.bands).map_or("Parametric", EqType::label)
+    }
+
+    pub fn snap(&self) -> Snap {
+        let mut eq_slots = self.eq_slots.clone();
+        *eq_slots.get_mut(self.eq_type) = self.settings.bands.clone();
+        Snap { settings: self.settings.clone(), eq_type: self.eq_type, eq_slots }
+    }
+
     pub fn new(settings: EqSettings) -> Self {
         let confirmed = settings.clone();
+        let eq = crate::eqmodel::EqModel::from_bands(&settings.bands);
         Self {
             tab: Tab::Eq,
             eq_view: EqViewMode::Parametric,
@@ -329,6 +357,9 @@ impl App {
             theme: Theme::from_kind(ThemeKind::StudioDark),
             settings,
             confirmed,
+            proto: 0,
+            eq_type: eq.active,
+            eq_slots: eq.slots,
             undo: UndoStack::default(),
             rev: 0,
             events_live: false,

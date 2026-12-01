@@ -5,9 +5,9 @@ use eqx_dsp::{BandParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, 
 use ratatui::layout::Rect;
 
 use crate::presets;
-use crate::proto::{AutoEqHit, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::proto::{AutoEqHit, EqSlots, EqType, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::keymap::{self, Action, Bind, Cmd, Ctx, Key, Lookup, key_of, lookup, show_seq};
-use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, Edit, EditKind, EqViewMode, Modal, TYPES, Tab, x_to_freq};
+use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, Edit, EditKind, EqViewMode, Modal, Snap, TYPES, Tab, x_to_freq};
 use crate::tui::theme::save_theme;
 
 pub fn adopt(app: &mut App, settings: EqSettings) {
@@ -31,10 +31,17 @@ fn adopt_resp(app: &mut App, r: &Response) {
 }
 
 pub fn push(client: &mut impl Api, app: &mut App) {
+    push_with(client, app, None);
+}
+
+fn push_with(client: &mut impl Api, app: &mut App, eq: Option<serde_json::Value>) {
     app.last_edit = Instant::now();
     let mut req = Request::set(&app.settings);
-    if let Request::Set { base_rev, .. } = &mut req {
+    if let Request::Set { base_rev, settings, .. } = &mut req {
         *base_rev = (app.rev > 0).then_some(app.rev);
+        if let (Some(serde_json::Value::Object(eq)), Some(obj)) = (eq, settings.as_object_mut()) {
+            obj.extend(eq);
+        }
     }
     match client.call(&req) {
         Ok(r) if r.ok => {
@@ -64,6 +71,41 @@ pub fn push(client: &mut impl Api, app: &mut App) {
     }
 }
 
+/// Undo and redo restore the whole EQ model: the settings plus the type and every slot.
+fn restore(client: &mut impl Api, app: &mut App, snap: Snap) {
+    app.settings = snap.settings;
+    app.eq_type = snap.eq_type;
+    app.eq_slots = snap.eq_slots;
+    let eq = serde_json::json!({"eq_type": app.eq_type, "eq_slots": app.eq_slots});
+    push_with(client, app, Some(eq));
+}
+
+fn switch_eq(app: &mut App, client: &mut impl Api, req: Request) {
+    let prev = app.snap();
+    let Some(r) = report(app, client.call(&req)) else { return };
+    app.undo.push(prev.clone());
+    *app.eq_slots.get_mut(app.eq_type) = prev.settings.bands;
+    app.eq_type = match req {
+        Request::SetEqType { eq_type } => eq_type,
+        _ => EqType::Parametric,
+    };
+    adopt_resp(app, &r);
+    *app.eq_slots.get_mut(app.eq_type) = app.settings.bands.clone();
+    app.selected = 0;
+    app.eq_view = if app.eq_type.graphic_count().is_some() { EqViewMode::Graphic } else { EqViewMode::Parametric };
+    app.message = format!("EQ: {}", app.eq_type.label());
+}
+
+fn adopt_eq(app: &mut App, proto: u32, eq_type: EqType, eq_slots: Option<EqSlots>) {
+    app.proto = proto;
+    if proto > 0 {
+        app.eq_type = eq_type;
+        if let Some(s) = eq_slots {
+            app.eq_slots = s;
+        }
+    }
+}
+
 pub fn apply_state(app: &mut App, ev: StateEvent) {
     app.events_live = true;
     if ev.rev >= app.rev {
@@ -71,6 +113,7 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
         if !same(&ev.settings, &app.confirmed) {
             adopt(app, ev.settings);
         }
+        adopt_eq(app, ev.proto, ev.eq_type, Some(ev.eq_slots));
     }
     app.hold = ev.hold;
     app.compare = ev.compare;
@@ -111,6 +154,7 @@ pub fn apply_status(app: &mut App, st: Status) {
         app.sample_rate = st.sample_rate;
     }
     app.peaks.update(&st);
+    adopt_eq(app, st.proto, st.eq_type, st.eq_slots.clone());
     app.hold = st.hold;
     app.compare = st.compare;
     app.engine = st.engine.clone();
@@ -183,7 +227,7 @@ fn apply_edit(app: &mut App, client: &mut impl Api, kind: EditKind, value: f64) 
     let sel = app.selected.min(app.settings.bands.len().saturating_sub(1));
     match kind {
         EditKind::Freq | EditKind::Gain | EditKind::Q => {
-            app.undo.push(app.settings.clone());
+            app.undo.push(app.snap());
             let Some(b) = app.settings.bands.get_mut(sel) else { return };
             match kind {
                 EditKind::Freq => b.freq = value.clamp(20.0, 20_000.0),
@@ -193,7 +237,7 @@ fn apply_edit(app: &mut App, client: &mut impl Api, kind: EditKind, value: f64) 
             push(client, app);
         }
         EditKind::Param => {
-            app.undo.push(app.settings.clone());
+            app.undo.push(app.snap());
             let esel = app.eff_sel.min(app.settings.effects.len().saturating_sub(1));
             let idx = app.param_sel.min(max_param(app, esel));
             if let Some(e) = app.settings.effects.get_mut(esel) {
@@ -202,13 +246,13 @@ fn apply_edit(app: &mut App, client: &mut impl Api, kind: EditKind, value: f64) 
             }
         }
         EditKind::Preamp => {
-            app.undo.push(app.settings.clone());
+            app.undo.push(app.snap());
             app.settings.auto_preamp = false;
             app.settings.preamp_db = value.clamp(-24.0, 24.0);
             push(client, app);
         }
         EditKind::Limiter => {
-            app.undo.push(app.settings.clone());
+            app.undo.push(app.snap());
             app.settings.limiter_ceiling_db = value.clamp(-12.0, 6.0);
             push(client, app);
         }
@@ -358,7 +402,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             }
         }
         Action::Bypass | Action::On | Action::Off => {
-            app.undo.push(app.settings.clone());
+            app.undo.push(app.snap());
             app.settings.bypass = match action {
                 Action::On => false,
                 Action::Off => true,
@@ -377,34 +421,53 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                     return false;
                 }
             };
-            let prev = app.settings.clone();
+            let prev = app.snap();
             if let Some(r) = report(app, client.call(&Request::Reset { scope })) {
                 app.undo.push(prev);
                 adopt_resp(app, &r);
                 app.selected = 0;
                 app.message = match scope {
-                    ResetScope::Eq => "EQ reset to 10-band flat".into(),
+                    ResetScope::Eq => format!("{} reset", app.eq_type_label()),
                     ResetScope::Effects => "effects cleared".into(),
-                    ResetScope::All => "reset to 10-band flat".into(),
+                    ResetScope::All => format!("reset ({} back to its default)", app.eq_type_label()),
                 };
             }
         }
-        Action::Undo => match app.undo.undo(app.settings.clone()) {
+        Action::Undo => match app.undo.undo(app.snap()) {
             Some(prev) => {
-                app.settings = prev;
-                push(client, app);
+                restore(client, app, prev);
                 app.message = "undo".into();
             }
             None => app.message = "nothing to undo".into(),
         },
-        Action::Redo => match app.undo.redo(app.settings.clone()) {
+        Action::Redo => match app.undo.redo(app.snap()) {
             Some(next) => {
-                app.settings = next;
-                push(client, app);
+                restore(client, app, next);
                 app.message = "redo".into();
             }
             None => app.message = "nothing to redo".into(),
         },
+        Action::EqType => {
+            let graphic = if app.eq_type.graphic_count().is_some() { app.eq_type } else { EqType::Graphic10 };
+            let t = if arg.is_empty() {
+                match app.eq_type {
+                    EqType::Simple => graphic,
+                    EqType::Parametric => EqType::Simple,
+                    _ => EqType::Parametric,
+                }
+            } else if let Some(t) = EqType::parse(arg, graphic) {
+                t
+            } else {
+                app.message = "usage: :eq simple|graphic|parametric".into();
+                return false;
+            };
+            switch_eq(app, client, Request::SetEqType { eq_type: t });
+        }
+        Action::GraphicBands => match arg.trim().parse().ok().and_then(EqType::graphic) {
+            Some(t) => switch_eq(app, client, Request::SetEqType { eq_type: t }),
+            None => app.message = "usage: :bands 10|15|31".into(),
+        },
+        Action::CopyToParametric => switch_eq(app, client, Request::CopyToParametric),
         Action::AbSwap => {
             let slot = match arg.to_ascii_lowercase().as_str() {
                 "" => Some(app.compare.map_or(Slot::B, Slot::other)),
@@ -515,7 +578,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             if arg.is_empty() {
                 start_edit(app, EditKind::Preamp);
             } else if arg.eq_ignore_ascii_case("auto") {
-                app.undo.push(app.settings.clone());
+                app.undo.push(app.snap());
                 app.settings.auto_preamp = true;
                 push(client, app);
                 app.message = "auto preamp on".into();
@@ -527,14 +590,14 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             }
         }
         Action::PreampUp | Action::PreampDown => {
-            app.undo.push_coalesced(app.settings.clone(), "preamp");
+            app.undo.push_coalesced(app.snap(), "preamp");
             app.settings.auto_preamp = false;
             let d = if action == Action::PreampUp { 0.5 } else { -0.5 };
             app.settings.preamp_db = (app.settings.preamp_db + d).clamp(-24.0, 24.0);
             push(client, app);
         }
         Action::AutoPreamp => {
-            app.undo.push(app.settings.clone());
+            app.undo.push(app.snap());
             app.settings.auto_preamp = !app.settings.auto_preamp;
             push(client, app);
         }
@@ -549,13 +612,13 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             }
         }
         Action::LimiterUp | Action::LimiterDown => {
-            app.undo.push_coalesced(app.settings.clone(), "limiter");
+            app.undo.push_coalesced(app.snap(), "limiter");
             let d = if action == Action::LimiterUp { 0.5 } else { -0.5 };
             app.settings.limiter_ceiling_db = (app.settings.limiter_ceiling_db + d).clamp(-12.0, 6.0);
             push(client, app);
         }
         Action::BalanceLeft | Action::BalanceRight => {
-            app.undo.push_coalesced(app.settings.clone(), "balance");
+            app.undo.push_coalesced(app.snap(), "balance");
             let d = if action == Action::BalanceRight { 0.05 } else { -0.05 };
             app.settings.balance = (app.settings.balance + d).clamp(-1.0, 1.0);
             push(client, app);
@@ -641,7 +704,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             Tab::Eq => edit_band(app, client, false, |b| b.enabled = !b.enabled),
             Tab::Effects => {
                 if let Some(sel) = clamp_sel(app.eff_sel, app.settings.effects.len()) {
-                    app.undo.push(app.settings.clone());
+                    app.undo.push(app.snap());
                     let e = &mut app.settings.effects[sel];
                     e.set_enabled(!e.enabled());
                     push(client, app);
@@ -652,7 +715,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         },
         Action::Add => match app.tab {
             Tab::Eq if app.settings.bands.len() < eqx_dsp::MAX_BANDS => {
-                app.undo.push(app.settings.clone());
+                app.undo.push(app.snap());
                 app.settings.bands.push(BandParams::new(FilterType::Peak, 1000.0, 0.0, 1.0));
                 app.selected = app.settings.bands.len() - 1;
                 push(client, app);
@@ -708,7 +771,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             let sel = app.eff_sel.min(n.saturating_sub(1));
             let to = if action == Action::MoveUp { sel.checked_sub(1) } else { (sel + 1 < n).then_some(sel + 1) };
             if let Some(to) = to {
-                app.undo.push(app.settings.clone());
+                app.undo.push(app.snap());
                 app.settings.effects.swap(sel, to);
                 app.eff_sel = to;
                 app.param_sel = 0;
@@ -888,9 +951,9 @@ fn edit_band(app: &mut App, client: &mut impl Api, coalesce: bool, f: impl FnOnc
             EditKind::Q => "q",
             _ => "gain",
         };
-        app.undo.push_coalesced(app.settings.clone(), tag);
+        app.undo.push_coalesced(app.snap(), tag);
     } else {
-        app.undo.push(app.settings.clone());
+        app.undo.push(app.snap());
     }
     f(&mut app.settings.bands[sel]);
     push(client, app);
@@ -915,7 +978,7 @@ fn adjust(app: &mut App, client: &mut impl Api, dir: f64, coarse: bool) {
             }
             let idx = app.param_sel.min(params.len() - 1);
             let step = params[idx].step * dir * if coarse { 5.0 } else { 1.0 };
-            app.undo.push_coalesced(app.settings.clone(), "fx");
+            app.undo.push_coalesced(app.snap(), "fx");
             app.settings.effects[sel].set_param(idx, params[idx].value + step);
             push(client, app);
         }
@@ -942,7 +1005,7 @@ fn delete(app: &mut App, client: &mut impl Api) {
     match app.tab {
         Tab::Eq => {
             if let Some(sel) = clamp_sel(app.selected, app.settings.bands.len()) {
-                app.undo.push(app.settings.clone());
+                app.undo.push(app.snap());
                 app.settings.bands.remove(sel);
                 app.selected = sel.saturating_sub(1);
                 app.settings.solo_band = None;
@@ -952,7 +1015,7 @@ fn delete(app: &mut App, client: &mut impl Api) {
         }
         Tab::Effects => {
             if let Some(sel) = clamp_sel(app.eff_sel, app.settings.effects.len()) {
-                app.undo.push(app.settings.clone());
+                app.undo.push(app.snap());
                 let e = app.settings.effects.remove(sel);
                 app.eff_sel = sel.saturating_sub(1);
                 app.param_sel = 0;
@@ -991,7 +1054,7 @@ fn paste(app: &mut App, client: &mut impl Api) {
             let n = app.settings.bands.len();
             match app.yanked_band {
                 Some(b) if n < eqx_dsp::MAX_BANDS => {
-                    app.undo.push(app.settings.clone());
+                    app.undo.push(app.snap());
                     let pos = if n == 0 { 0 } else { (app.selected.min(n - 1) + 1).min(n) };
                     app.settings.bands.insert(pos, b);
                     app.selected = pos;
@@ -1006,7 +1069,7 @@ fn paste(app: &mut App, client: &mut impl Api) {
             let n = app.settings.effects.len();
             match app.yanked_effect.clone() {
                 Some(e) if n < eqx_dsp::MAX_EFFECTS => {
-                    app.undo.push(app.settings.clone());
+                    app.undo.push(app.snap());
                     let pos = if n == 0 { 0 } else { (app.eff_sel.min(n - 1) + 1).min(n) };
                     app.settings.effects.insert(pos, e);
                     app.eff_sel = pos;
@@ -1044,7 +1107,7 @@ fn refresh_presets(app: &mut App, client: &mut impl Api) {
 
 fn load_preset(app: &mut App, client: &mut impl Api, name: String, scope: LoadScope) {
     if let Some(r) = report(app, client.call(&Request::LoadPreset { name: name.clone(), scope })) {
-        app.undo.push(app.settings.clone());
+        app.undo.push(app.snap());
         adopt_resp(app, &r);
         app.message = match scope {
             LoadScope::All => format!("loaded {name}"),
@@ -1424,7 +1487,7 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
                     if app.settings.effects.len() < eqx_dsp::MAX_EFFECTS
                         && let Some(e) = EffectSpec::default_for(&value)
                     {
-                        app.undo.push(app.settings.clone());
+                        app.undo.push(app.snap());
                         app.settings.effects.push(e);
                         app.eff_sel = app.settings.effects.len() - 1;
                         app.param_sel = 0;
@@ -1583,7 +1646,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                 if let Some((idx, _)) = best {
                     app.tab = Tab::Eq;
                     app.selected = idx;
-                    app.undo.push(app.settings.clone());
+                    app.undo.push(app.snap());
                     app.drag = Some(Drag::CanvasNode { idx });
                 } else {
                     let now = Instant::now();
@@ -1593,7 +1656,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                     if is_dbl && app.settings.bands.len() < eqx_dsp::MAX_BANDS {
                         app.last_canvas_click = None;
                         app.tab = Tab::Eq;
-                        app.undo.push(app.settings.clone());
+                        app.undo.push(app.snap());
                         app.settings.bands.push(BandParams::new(FilterType::Peak, freq.round(), (gain * 2.0).round() / 2.0, 1.0));
                         app.selected = app.settings.bands.len() - 1;
                         push(client, app);
@@ -1621,7 +1684,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 if app.selected < app.settings.bands.len() {
-                    app.undo.push_coalesced(app.settings.clone(), "q");
+                    app.undo.push_coalesced(app.snap(), "q");
                     let b = &mut app.settings.bands[app.selected];
                     if ev.kind == MouseEventKind::ScrollUp {
                         b.q = (b.q * 1.1).clamp(0.1, 18.0);
@@ -1662,7 +1725,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                 if let Some(col_w) = (h.graphic_area.width as usize).checked_div(n).map(|w| w.max(1)) {
                     let idx = ((ev.column - h.graphic_area.x) as usize / col_w).min(n - 1);
                     app.selected = idx;
-                    app.undo.push(app.settings.clone());
+                    app.undo.push(app.snap());
                     app.drag = Some(Drag::GraphicFader { idx });
                 }
                 return;
@@ -1674,19 +1737,19 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                 let col = BAND_COLS.iter().position(|(a, b)| rel_x >= *a && rel_x <= *b);
                 match col {
                     Some(1) => {
-                        app.undo.push(app.settings.clone());
+                        app.undo.push(app.snap());
                         app.settings.bands[idx].enabled = !app.settings.bands[idx].enabled;
                         push(client, app);
                     }
                     Some(2) => {
-                        app.undo.push(app.settings.clone());
+                        app.undo.push(app.snap());
                         let b = &mut app.settings.bands[idx];
                         let i = CHANNELS.iter().position(|c| *c == b.channel).unwrap_or(0);
                         b.channel = CHANNELS[(i + 1) % CHANNELS.len()];
                         push(client, app);
                     }
                     Some(3) => {
-                        app.undo.push(app.settings.clone());
+                        app.undo.push(app.snap());
                         let b = &mut app.settings.bands[idx];
                         let i = TYPES.iter().position(|t| *t == b.kind).unwrap_or(0);
                         b.kind = TYPES[(i + 1) % TYPES.len()];
@@ -1709,7 +1772,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                 app.param_sel = 0;
                 let rel_x = ev.column.saturating_sub(h.effects.x + 1);
                 if (4..7).contains(&rel_x) {
-                    app.undo.push(app.settings.clone());
+                    app.undo.push(app.snap());
                     let e = &mut app.settings.effects[idx];
                     e.set_enabled(!e.enabled());
                     push(client, app);
@@ -1740,7 +1803,7 @@ pub fn handle_mouse(app: &mut App, client: &mut impl Api, ev: MouseEvent) {
                     return;
                 }
                 if !moved {
-                    app.undo.push(app.settings.clone());
+                    app.undo.push(app.snap());
                 }
                 app.drag = Some(Drag::BandCell { kind, idx, start_row, start_val, moved: true });
                 let Some(b) = app.settings.bands.get_mut(idx) else { return };
