@@ -48,6 +48,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.applicationIconImage = PixelArt.appIcon(size: 512)
         if isAgent { store.refreshAll() } else { store.start() }
         if isAgent {
+            DaemonLauncher.ownsMenuBar = true
             installStatusItem()
             GlobalHotKey.action = { [weak self] in self?.store.toggleEnabledFromDaemon() }
             hotKey = GlobalHotKey(keyCode: UInt32(kVK_ANSI_E), modifiers: UInt32(cmdKey | optionKey | controlKey))
@@ -90,7 +91,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.post(name: .eqxSavePreset, object: nil)
     }
     @objc private func toggleEnabled(_ sender: Any?) { store.setEnabled(store.settings.bypass) }
-    @objc private func quitAll(_ sender: Any?) { store.quitAll() }
+    @objc private func quitAll(_ sender: Any?) { store.confirmQuitAll() }
 
     private func installMainMenu() {
         let main = NSMenu()
@@ -106,9 +107,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         appMenu.addItem(withTitle: "Hide eqx", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         if isAgent {
-            let close = NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "q")
-            appMenu.addItem(close)
-            let quit = NSMenuItem(title: "Quit eqx Completely", action: #selector(quitAll(_:)), keyEquivalent: "")
+            let quit = NSMenuItem(title: "Quit eqx…", action: #selector(quitAll(_:)), keyEquivalent: "q")
             quit.target = self
             appMenu.addItem(quit)
         } else {

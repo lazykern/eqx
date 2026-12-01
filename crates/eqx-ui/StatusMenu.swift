@@ -11,8 +11,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private var signature = ""
     private let width: CGFloat = 300
 
-    private let favorites = ["Flat", "Bass boost", "Vocal", "Warm", "Podcast - speech"]
-
     init(store: EqxStore) {
         self.store = store
         super.init()
@@ -38,6 +36,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         watchTimer?.invalidate()
         watchTimer = nil
+        store.message = ""
         onClose()
     }
 
@@ -46,13 +45,22 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let c = store.settings.correction.map { "\($0.name)\($0.enabled)" } ?? "-"
         let apps = store.apps.prefix(5).map(\.key).joined()
         return [outs, c, store.library.keys.joined(), store.activePreset, store.presets.joined(), apps,
-                "\(store.connected)", "\(store.startAtLogin)", store.suggestion?.hit.name ?? ""].joined(separator: "|")
+                "\(store.connected)", "\(store.startAtLogin)", store.suggestion?.hit.name ?? "",
+                PinnedPresets.current.joined(separator: ","), "\(store.otherEffectsOnCount)", store.message].joined(separator: "|")
     }
 
     private func rebuild() {
         signature = currentSignature()
         menu.removeAllItems()
         menu.addItem(hosted(MenuHeaderView(store: store)))
+        if !store.message.isEmpty {
+            let text = store.message.count > 70 ? String(store.message.prefix(69)) + "…" : store.message
+            let err = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            err.toolTip = store.message
+            err.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Error")
+            err.isEnabled = false
+            menu.addItem(err)
+        }
         menu.addItem(.separator())
 
         if store.connected {
@@ -66,6 +74,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                     .help(k.blurb)
                 menu.addItem(hosted(row))
             }
+            let others = store.otherEffectsOnCount
+            if others > 0 {
+                menu.addItem(item("\(others) other effect\(others == 1 ? "" : "s") on…") { [weak self] in self?.onOpenEditor(.effects) })
+            }
             if !store.apps.isEmpty {
                 menu.addItem(.separator())
                 menu.addItem(.sectionHeader(title: "Apps"))
@@ -77,6 +89,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             let off = NSMenuItem(title: "eqx isn't running", action: nil, keyEquivalent: "")
             off.isEnabled = false
             menu.addItem(off)
+            menu.addItem(item("Start eqx") { [weak self] in
+                guard let self else { return }
+                DaemonLauncher.start(store: self.store)
+            })
         }
 
         menu.addItem(.separator())
@@ -89,7 +105,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(login)
         menu.addItem(item("Open Editor in Terminal") { [weak self] in self?.store.openTerminalEditor() })
         menu.addItem(.separator())
-        menu.addItem(item("Quit eqx", key: "q") { [weak self] in self?.store.quitAll() })
+        menu.addItem(item("Quit eqx…", key: "q") { [weak self] in self?.store.confirmQuitAll() })
     }
 
     private func addOutputs() {
@@ -137,23 +153,37 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
     private func addSound() {
         menu.addItem(.sectionHeader(title: "Sound"))
-        for p in favorites where store.presets.contains(p) {
-            let it = item(p == "Podcast - speech" ? "Speech" : p) { [weak self] in self?.store.loadPreset(p) }
+        let pinned = PinnedPresets.current.filter { store.presets.contains($0) }
+        for p in pinned {
+            let it = item(PinnedPresets.menuTitle(p)) { [weak self] in self?.store.loadPreset(p) }
             it.state = store.activePreset == p ? .on : .off
             menu.addItem(it)
         }
-        let others = store.presets.filter { !favorites.contains($0) }
-        guard !others.isEmpty else { return }
+        guard !store.presets.isEmpty else { return }
         let sub = NSMenu()
         sub.autoenablesItems = false
-        for p in others {
+        for p in store.presets where !pinned.contains(p) {
             let it = item(p) { [weak self] in self?.store.loadPreset(p) }
             it.state = store.activePreset == p ? .on : .off
             sub.addItem(it)
         }
-        let active = !favorites.contains(store.activePreset) && !store.activePreset.isEmpty
-        let more = NSMenuItem(title: active ? store.activePreset : "More Presets", action: nil, keyEquivalent: "")
-        more.state = active ? .on : .off
+        if sub.numberOfItems > 0 { sub.addItem(.separator()) }
+        let pins = NSMenu()
+        pins.autoenablesItems = false
+        for p in store.presets {
+            let it = item(p) { PinnedPresets.toggle(p) }
+            it.state = pinned.contains(p) ? .on : .off
+            pins.addItem(it)
+        }
+        let pinsItem = NSMenuItem(title: "Show in Menu", action: nil, keyEquivalent: "")
+        pinsItem.submenu = pins
+        sub.addItem(pinsItem)
+
+        let more = NSMenuItem(title: "Presets", action: nil, keyEquivalent: "")
+        let active = store.activePreset
+        if !active.isEmpty, !pinned.contains(active) {
+            if #available(macOS 14.4, *) { more.subtitle = active } else { more.title = "Presets: \(active)" }
+        }
         more.submenu = sub
         menu.addItem(more)
     }

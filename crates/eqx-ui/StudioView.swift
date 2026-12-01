@@ -29,7 +29,7 @@ struct StudioView: View {
                 Divider()
                 Group {
                 if !store.connected {
-                    OfflineView()
+                    OfflineView(store: store)
                 } else {
                     switch page {
                     case .sound: SoundPage(store: store)
@@ -42,6 +42,8 @@ struct StudioView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea(.container, edges: .top)
+            .overlay(alignment: .top) { MessageBanner(store: store).padding(.horizontal, 20) }
+            .animation(.easeOut(duration: 0.15), value: store.message.isEmpty)
         }
         .toolbar(.hidden, for: .windowToolbar)
         .sheet(isPresented: $saving) { SavePresetSheet(store: store, isPresented: $saving) }
@@ -49,11 +51,6 @@ struct StudioView: View {
         .onAppear { if !onboarded { showOnboarding = true } }
         .onReceive(NotificationCenter.default.publisher(for: .eqxShowOnboarding)) { _ in showOnboarding = true }
         .onReceive(NotificationCenter.default.publisher(for: .eqxSavePreset)) { _ in saving = true }
-        .alert("eqx", isPresented: Binding(get: { !store.message.isEmpty }, set: { if !$0 { store.message = "" } })) {
-            Button("OK") { store.message = "" }
-        } message: {
-            Text(store.message)
-        }
     }
 }
 
@@ -119,14 +116,19 @@ struct SidebarFooter: View {
 }
 
 struct OfflineView: View {
+    @Bindable var store: EqxStore
+
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "speaker.slash").font(.system(size: 40)).foregroundStyle(.secondary)
             Text("eqx isn't running").font(.title2.weight(.semibold))
-            Text("Start it from the menu bar or run `eqx run` in Terminal. This window reconnects automatically.")
+            Text("EQ and effects are not being applied. This window reconnects automatically once eqx is running.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
+            Button("Start eqx") { DaemonLauncher.start(store: store) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -135,6 +137,7 @@ struct OfflineView: View {
 struct PresetMenu: View {
     @Bindable var store: EqxStore
     var onSave: () -> Void
+    @AppStorage(PinnedPresets.key) private var pinnedRaw: String?
 
     var body: some View {
         Menu {
@@ -157,6 +160,14 @@ struct PresetMenu: View {
             }
             Divider()
             Button("Save As…") { onSave() }
+            if store.presets.contains(store.activePreset) {
+                let pinned = PinnedPresets.decode(pinnedRaw)
+                Toggle("Show “\(store.activePreset)” in Menu Bar", isOn: Binding(get: { pinned.contains(store.activePreset) }, set: { on in
+                    var names = pinned.filter { $0 != store.activePreset }
+                    if on { names.append(store.activePreset) }
+                    pinnedRaw = PinnedPresets.encode(names)
+                }))
+            }
             if store.userPresets.contains(store.activePreset) {
                 Button("Delete “\(store.activePreset)”", role: .destructive) { store.deletePreset(store.activePreset) }
             }
