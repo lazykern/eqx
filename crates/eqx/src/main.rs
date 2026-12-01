@@ -1,7 +1,6 @@
 mod autoeq;
 mod cli;
 mod daemon;
-mod menubar;
 mod presets;
 mod proto;
 mod tui;
@@ -211,57 +210,6 @@ fn apptest() -> i32 {
     let _ = pb.wait();
     drop(engine);
     println!("{}", if failed == 0 { "APPTEST PASS" } else { "APPTEST FAIL" });
-    failed
-}
-
-fn menubar_test() -> i32 {
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::NSMenuItem;
-    use proto::{Client, Request};
-    let Some(mtm) = MainThreadMarker::new() else {
-        println!("FAIL: not on main thread");
-        return 1;
-    };
-    if !daemon_running() {
-        println!("FAIL: daemon must be running (the menu is a client of it)");
-        return 1;
-    }
-    let bar = menubar::install(mtm);
-    let titles = bar.titles();
-    println!("menu: {titles:?}");
-    let mut failed = 0;
-    let mut check = |name: &str, ok: bool| {
-        println!("{} {name}", if ok { "PASS" } else { "FAIL" });
-        if !ok {
-            failed += 1;
-        }
-    };
-    check("menu has expected entries", ["Equalizer enabled", "Presets", "Start at login", "Quit eqx"].iter().all(|t| titles.iter().any(|x| x == t)));
-    let bypass = || Client::connect().ok().and_then(|mut c| c.call(&Request::Get).ok()).and_then(|r| r.settings).map(|s| s.bypass);
-    let before = bypass();
-    let idx = titles.iter().position(|t| t == "Equalizer enabled").unwrap_or(0) as isize;
-    bar.menu.performActionForItemAtIndex(idx);
-    let toggled = bypass();
-    check("clicking 'Equalizer enabled' toggles bypass in the daemon", before.is_some() && toggled == before.map(|b| !b));
-    bar.refresh();
-    let item: Option<objc2::rc::Retained<NSMenuItem>> = bar.menu.itemAtIndex(idx);
-    check("checkmark follows state after refresh", item.map(|i| i.state() == if toggled == Some(true) { 0 } else { 1 }).unwrap_or(false));
-    bar.menu.performActionForItemAtIndex(idx);
-    check("clicking again restores", bypass() == before);
-    let presets_idx = titles.iter().position(|t| t == "Presets").unwrap_or(0) as isize;
-    let sub = bar.menu.itemAtIndex(presets_idx).and_then(|i| i.submenu());
-    let names: Vec<String> = sub.as_ref().map(|m| (0..m.numberOfItems()).filter_map(|i| m.itemAtIndex(i).map(|x| x.title().to_string())).collect()).unwrap_or_default();
-    println!("presets submenu: {} items", names.len());
-    check("presets submenu lists built-in presets", names.iter().any(|n| n == "Bass boost") && names.iter().any(|n| n == "Flat"));
-    if let Some(m) = &sub {
-        let bi = names.iter().position(|n| n == "Bass boost").unwrap_or(0) as isize;
-        m.performActionForItemAtIndex(bi);
-        let pre = Client::connect().ok().and_then(|mut c| c.call(&Request::Get).ok()).and_then(|r| r.settings).map(|s| s.preamp_db);
-        check("clicking a preset loads it in the daemon (Bass boost has -6 dB preamp)", pre == Some(-6.0));
-        let fi = names.iter().position(|n| n == "Flat").unwrap_or(0) as isize;
-        m.performActionForItemAtIndex(fi);
-    }
-    println!("{}", if failed == 0 { "MENUBAR PASS" } else { "MENUBAR FAIL" });
     failed
 }
 

@@ -77,8 +77,6 @@ pub enum Cmd {
     Selftest,
     #[command(hide = true)]
     Apptest,
-    #[command(hide = true, name = "menubar-test")]
-    MenubarTest,
 }
 
 #[derive(Subcommand, Debug)]
@@ -277,8 +275,6 @@ pub enum DaemonCmd {
     Selftest,
     /// Check per-app volume with two tones (daemon must be stopped)
     Apptest,
-    #[command(hide = true, name = "menubar-test")]
-    MenubarTest,
 }
 
 #[derive(Subcommand, Debug)]
@@ -632,7 +628,6 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Doctor | Cmd::Daemon(DaemonCmd::Doctor) => return crate::doctor(),
         Cmd::Selftest | Cmd::Daemon(DaemonCmd::Selftest) => return crate::selftest(),
         Cmd::Apptest | Cmd::Daemon(DaemonCmd::Apptest) => return crate::apptest(),
-        Cmd::MenubarTest | Cmd::Daemon(DaemonCmd::MenubarTest) => return crate::menubar_test(),
         Cmd::Tui => return crate::tui::run(),
         Cmd::Ui { args } => return crate::launch_ui(&args),
         Cmd::Autostart(a) => {
@@ -1087,9 +1082,9 @@ mod tests {
         assert!(matches!(cmd(&["daemon", "run", "--no-menubar"]), Cmd::Daemon(DaemonCmd::Run { no_menubar: true })));
         assert!(matches!(cmd(&["doctor"]), Cmd::Doctor));
         assert!(matches!(cmd(&["selftest"]), Cmd::Selftest));
-        assert!(matches!(cmd(&["menubar-test"]), Cmd::MenubarTest));
+        assert!(parse(&["menubar-test"]).is_err());
         let help = Cli::command().render_help().to_string();
-        assert!(!help.contains("selftest") && !help.contains("menubar-test") && help.contains("daemon"));
+        assert!(!help.contains("selftest") && help.contains("daemon"));
     }
 
     #[test]

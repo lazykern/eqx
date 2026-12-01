@@ -191,11 +191,7 @@ pub fn run(no_menubar: bool) -> i32 {
     if !no_menubar {
         match crate::ui_binary() {
             Some(bin) => supervise_menubar_ui(&bin),
-            None => {
-                if let Some(mtm) = objc2::MainThreadMarker::new() {
-                    crate::menubar::run_main(mtm);
-                }
-            }
+            None => eprintln!("eqx-ui not found; running without a menu bar"),
         }
     }
     let _ = worker.join();

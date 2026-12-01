@@ -13,7 +13,7 @@ Capture uses a Core Audio process tap and a private aggregate device. No driver,
 | Spectrum | Works in the editor window and the TUI |
 | Compressor, bass enhancer, crossfeed, widener, loudness | Works |
 | Per-app volume | Tested with separate processes; few real apps tested |
-| Menu bar app | Native menu from the Swift app, with a plain Rust menu as fallback |
+| Menu bar app | Native menu from the Swift app; without it the daemon runs headless |
 
 Out of scope: a virtual device in System Settings and microphone EQ. Both need a driver and admin rights.
 
