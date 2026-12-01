@@ -276,13 +276,11 @@ fn save_prefs(p: &UiPrefs) {
     }
 }
 
-pub const ACCENT_NAMES: [&str; 3] = ["orange", "blue", "system"];
+pub const ACCENT_NAMES: [&str; 1] = ["system"];
 
 pub fn parse_accent(s: &str) -> Option<Color> {
     match s.trim().to_ascii_lowercase().as_str() {
-        "orange" | "" => Some(Color::Rgb(255, 107, 61)),
-        "blue" => Some(Color::Rgb(47, 107, 255)),
-        "system" => Some(system_accent()),
+        "system" | "" => Some(system_accent()),
         hex => {
             let h = hex.strip_prefix('#')?;
             if h.len() != 6 {
@@ -310,7 +308,7 @@ fn system_accent() -> Color {
 }
 
 pub fn load_accent() -> Color {
-    load_prefs().accent.as_deref().and_then(parse_accent).unwrap_or(Color::Rgb(255, 107, 61))
+    load_prefs().accent.as_deref().and_then(parse_accent).unwrap_or_else(system_accent)
 }
 
 pub fn save_accent(value: &str) {

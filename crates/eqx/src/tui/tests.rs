@@ -418,8 +418,8 @@ fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
 fn accent_parses_names_and_hex() {
     use crate::tui::theme::parse_accent;
     use ratatui::style::Color;
-    assert_eq!(parse_accent("blue"), Some(Color::Rgb(47, 107, 255)));
-    assert_eq!(parse_accent("Orange"), Some(Color::Rgb(255, 107, 61)));
+    assert!(parse_accent("System").is_some());
+    assert_eq!(parse_accent("blue"), None);
     assert_eq!(parse_accent("#00ff80"), Some(Color::Rgb(0, 255, 128)));
     assert_eq!(parse_accent("#12345"), None);
     assert_eq!(parse_accent("teal"), None);

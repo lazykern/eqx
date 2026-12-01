@@ -47,9 +47,7 @@ extension Font {
 final class UiPrefs: @unchecked Sendable {
     static let shared = UiPrefs()
 
-    static let choices: [(id: String, label: String)] = [("orange", "eqx orange"), ("blue", "Blue"), ("system", "macOS accent")]
-
-    private(set) var accent = "orange"
+    private(set) var accent = "system"
 
     private var dir: URL { URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/eqx") }
     private var url: URL { dir.appendingPathComponent("ui.toml") }
@@ -57,18 +55,13 @@ final class UiPrefs: @unchecked Sendable {
     init() { reload() }
 
     var accentColor: Color {
-        switch accent {
-        case "orange": return Color(hex: 0xFF6B3D)
-        case "blue": return Color(hex: 0x2F6BFF)
-        case "system": return Color(nsColor: .controlAccentColor)
-        default: return Color(hexString: accent) ?? Color(hex: 0xFF6B3D)
-        }
+        Color(hexString: accent) ?? Color(nsColor: .controlAccentColor)
     }
 
-    var isCustom: Bool { !Self.choices.contains { $0.id == accent } }
+    var isCustom: Bool { Color(hexString: accent) != nil }
 
     func reload() {
-        let value = Self.readValue("accent", in: (try? String(contentsOf: url, encoding: .utf8)) ?? "") ?? "orange"
+        let value = Self.readValue("accent", in: (try? String(contentsOf: url, encoding: .utf8)) ?? "") ?? "system"
         if value != accent { accent = value }
     }
 

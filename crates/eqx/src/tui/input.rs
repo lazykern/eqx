@@ -199,7 +199,7 @@ pub const COMMANDS: &[PaletteCommand] = &[
     PaletteCommand { name: "preamp", aliases: &[], args: "<dB|auto>", about: "Set the preamp or let eqx pick it" },
     PaletteCommand { name: "limiter", aliases: &[], args: "<dB>", about: "Set the limiter ceiling" },
     PaletteCommand { name: "autoeq", aliases: &[], args: "<headphones>", about: "Search headphone corrections" },
-    PaletteCommand { name: "accent", aliases: &[], args: "<orange|blue|system|#hex>", about: "Set the accent colour" },
+    PaletteCommand { name: "accent", aliases: &[], args: "<system|#hex>", about: "Set the accent colour" },
     PaletteCommand { name: "theme", aliases: &[], args: "<name|next>", about: "Switch the colour theme" },
     PaletteCommand { name: "help", aliases: &["h"], args: "", about: "Show all keys" },
     PaletteCommand { name: "quit", aliases: &["q"], args: "", about: "Quit the terminal UI" },

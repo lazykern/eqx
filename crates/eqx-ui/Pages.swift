@@ -358,30 +358,33 @@ struct AppVolumeRow: View {
 
 struct SettingsPage: View {
     @Bindable var store: EqxStore
-    @State private var custom = Palette.accent
+    @State private var custom = UiPrefs.shared.isCustom ? Palette.accent : Color(hex: 0x2F6BFF)
 
     var body: some View {
         let prefs = UiPrefs.shared
         Form {
             Section {
-                HStack(spacing: 10) {
-                    ForEach(UiPrefs.choices, id: \.id) { choice in
-                        AccentSwatch(label: choice.label, color: color(for: choice.id), selected: prefs.accent == choice.id) {
-                            prefs.setAccent(choice.id)
-                        }
+                HStack(alignment: .top, spacing: 16) {
+                    AccentSwatch(label: "macOS accent", color: Color(nsColor: .controlAccentColor), selected: !prefs.isCustom) {
+                        prefs.setAccent("system")
                     }
-                    ColorPicker(selection: Binding(get: { custom }, set: { c in
-                        custom = c
-                        prefs.setAccent(c.hexString)
-                    }), supportsOpacity: false) {
+                    VStack(spacing: 6) {
+                        ColorPicker("Custom", selection: Binding(get: { custom }, set: { c in
+                            custom = c
+                            prefs.setAccent(c.hexString)
+                        }), supportsOpacity: false)
+                        .labelsHidden()
+                        .frame(width: 44, height: 26)
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(prefs.isCustom ? Palette.ink : .clear, lineWidth: 2).allowsHitTesting(false))
                         Text("Custom").font(.caption).foregroundStyle(prefs.isCustom ? Palette.ink : .secondary)
                     }
-                    .fixedSize()
+                    .onTapGesture { prefs.setAccent(custom.hexString) }
+                    Spacer()
                 }
             } header: {
                 HStack {
                     Text("Accent")
-                    InfoButton(text: "Used only for what is live: the EQ curve, switches, the selected band and meter peaks. The terminal UI shares it (:accent).")
+                    InfoButton(text: "Used only for what is live: the EQ curve, switches, the selected band and meter peaks. Follows your macOS accent unless you pick a custom colour. The terminal UI shares it (:accent).")
                 }
             }
             Section("General") {
@@ -396,14 +399,6 @@ struct SettingsPage: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .onAppear { store.refreshLogin() }
-    }
-
-    private func color(for id: String) -> Color {
-        switch id {
-        case "blue": return Color(hex: 0x2F6BFF)
-        case "system": return Color(nsColor: .controlAccentColor)
-        default: return Color(hex: 0xFF6B3D)
-        }
     }
 }
 
