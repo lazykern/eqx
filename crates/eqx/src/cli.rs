@@ -5,7 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use eqx_dsp::{BandParams, Coeffs, Correction, EffectSpec, EqSettings, FilterType};
 use serde_json::{Map, Value, json};
 
-use crate::proto::{AutoEqHit, Client, LoadScope, OutputItem, Request, Response};
+use crate::proto::{AutoEqHit, Client, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, socket_path};
 use crate::{autoeq, presets};
 
 #[derive(Parser, Debug)]
@@ -28,6 +28,23 @@ pub enum Cmd {
     Toggle,
     /// Show what the daemon is doing
     Status,
+    /// Hear the original sound until turned off (not saved)
+    Hold { state: Switch },
+    /// A/B compare: `a`/`b` plays a slot, `off` ends compare, `store a|b` saves the current sound into a slot
+    Compare {
+        #[arg(value_enum)]
+        action: CompareAction,
+        #[arg(value_enum)]
+        slot: Option<SlotArg>,
+        /// Level-match: turn the louder slot down to the quieter one
+        #[arg(long = "match", conflicts_with = "no_match")]
+        match_loudness: bool,
+        /// Compare without level matching
+        #[arg(long)]
+        no_match: bool,
+    },
+    /// Print state changes as they happen
+    Watch,
     /// Sound presets
     #[command(subcommand)]
     Preset(PresetCmd),
@@ -122,6 +139,11 @@ pub enum EqCmd {
         #[arg(long)]
         transient: bool,
     },
+    /// Reset to flat: `eq` (bands and preamp), `effects`, or `all` (keeps the headphone correction)
+    Reset {
+        #[arg(long, value_enum, default_value = "eq")]
+        scope: ScopeArg,
+    },
     /// Print the EQ response (correction + sound EQ + preamp) in dB at the given frequencies
     Response {
         #[arg(required = true, value_parser = parse_hz)]
@@ -156,6 +178,36 @@ pub struct EqChange {
     /// I:gain=DB,freq=HZ,q=Q,type=peak|lowshelf|highshelf|lowpass|highpass|bandpass|notch|allpass|tilt,on|off
     #[arg(long = "band", value_name = "I:KEY=VAL,..", value_parser = parse_band_edit, allow_hyphen_values = true)]
     pub bands: Vec<BandEdit>,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareAction {
+    A,
+    B,
+    Off,
+    Store,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotArg {
+    A,
+    B,
+}
+
+impl From<SlotArg> for Slot {
+    fn from(s: SlotArg) -> Slot {
+        match s {
+            SlotArg::A => Slot::A,
+            SlotArg::B => Slot::B,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopeArg {
+    Eq,
+    Effects,
+    All,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -560,7 +612,11 @@ impl Ctx {
     }
 
     fn patch(&mut self, patch: Value, transient: bool, human: impl FnOnce(&Response)) -> Res {
-        let r = self.call(&Request::Set { settings: patch, transient })?;
+        self.patch_at(patch, transient, None, human)
+    }
+
+    fn patch_at(&mut self, patch: Value, transient: bool, base_rev: Option<u64>, human: impl FnOnce(&Response)) -> Res {
+        let r = self.call(&Request::Set { settings: patch, transient, base_rev })?;
         self.show(&r, human);
         Ok(())
     }
@@ -651,6 +707,12 @@ pub fn run(cli: Cli) -> i32 {
             ctx.patch(json!({"bypass": !on}), false, |_| println!("eqx {}", if on { "on" } else { "off" }))
         }),
         Cmd::Status => status(&mut ctx),
+        Cmd::Hold { state } => {
+            let on = state == Switch::On;
+            ctx.call(&Request::Hold { on }).map(|r| ctx.show(&r, |_| println!("{}", if on { "holding: playing the original sound" } else { "hold off" })))
+        }
+        Cmd::Compare { action, slot, match_loudness, no_match } => compare(&mut ctx, action, slot, (match_loudness || no_match).then_some(match_loudness)),
+        Cmd::Watch => watch(ctx.json),
         Cmd::Preset(c) => preset(&mut ctx, c),
         Cmd::Eq(c) => eq(&mut ctx, c),
         Cmd::Fx(c) => fx(&mut ctx, c),
@@ -781,14 +843,17 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
             if let Some(v) = change.limiter {
                 patch.insert("limiter_ceiling_db".into(), json!(v));
             }
+            let mut base_rev = None;
             if !change.bands.is_empty() {
-                let mut bands = ctx.settings()?.bands;
+                let r = ctx.call(&Request::Get)?;
+                base_rev = r.rev;
+                let mut bands = r.settings.unwrap_or_default().bands;
                 for e in &change.bands {
                     local(apply_band_edit(&mut bands, e))?;
                 }
                 patch.insert("bands".into(), json!(bands));
             }
-            ctx.patch(Value::Object(patch), transient, |r| print_settings(&r.settings.clone().unwrap_or_default()))
+            ctx.patch_at(Value::Object(patch), transient, base_rev, |r| print_settings(&r.settings.clone().unwrap_or_default()))
         }
         EqCmd::Patch { settings, transient } => {
             let v: Value = serde_json::from_str(&settings).map_err(|e| Fail::Usage(format!("bad settings json: {e}")))?;
@@ -796,6 +861,16 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
                 return Err(Fail::Usage("bad settings json: expected an object".into()));
             }
             ctx.patch(v, transient, |r| print_settings(&r.settings.clone().unwrap_or_default()))
+        }
+        EqCmd::Reset { scope } => {
+            let scope = match scope {
+                ScopeArg::Eq => ResetScope::Eq,
+                ScopeArg::Effects => ResetScope::Effects,
+                ScopeArg::All => ResetScope::All,
+            };
+            let r = ctx.call(&Request::Reset { scope })?;
+            ctx.show(&r, |r| print_settings(&r.settings.clone().unwrap_or_default()));
+            Ok(())
         }
         EqCmd::Response { hz } => {
             let s = ctx.settings()?;
@@ -814,6 +889,87 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
                 }
             }
             Ok(())
+        }
+    }
+}
+
+fn compare(ctx: &mut Ctx, action: CompareAction, slot: Option<SlotArg>, match_loudness: Option<bool>) -> Res {
+    let req = match (action, slot) {
+        (CompareAction::Store, Some(s)) => Request::CompareStore { slot: s.into() },
+        (CompareAction::Store, None) => return Err(Fail::Usage("compare store needs a slot: a or b".into())),
+        (_, Some(_)) => return Err(Fail::Usage("a slot is only taken by `compare store`".into())),
+        (CompareAction::A, None) => Request::Compare { slot: Some(Slot::A), match_loudness },
+        (CompareAction::B, None) => Request::Compare { slot: Some(Slot::B), match_loudness },
+        (CompareAction::Off, None) => Request::Compare { slot: None, match_loudness },
+    };
+    let r = ctx.call(&req)?;
+    ctx.show(&r, |_| match (action, slot) {
+        (CompareAction::Store, Some(s)) => println!("stored the current sound in slot {}", slot_name(s.into())),
+        (CompareAction::Off, _) => println!("compare off"),
+        _ => println!("playing slot {}", if action == CompareAction::A { "A" } else { "B" }),
+    });
+    Ok(())
+}
+
+fn slot_name(s: Slot) -> &'static str {
+    match s {
+        Slot::A => "A",
+        Slot::B => "B",
+    }
+}
+
+fn describe_event(ev: &StateEvent) -> String {
+    let s = &ev.settings;
+    let mut parts = vec![
+        format!("rev {}", ev.rev),
+        format!("preset {}", or_dash(&ev.active_preset)),
+        format!("eq {}", if s.bypass { "off" } else { "on" }),
+        format!("preamp {}{}", fmt_db(s.preamp_db), if s.auto_preamp { " (auto)" } else { "" }),
+        format!("{} bands", s.bands.len()),
+    ];
+    let fx: Vec<&str> = s.effects.iter().filter(|e| e.enabled()).map(|e| e.name()).collect();
+    parts.push(format!("fx {}", if fx.is_empty() { "none".into() } else { fx.join(",") }));
+    if ev.hold {
+        parts.push("hold".into());
+    }
+    if let Some(c) = ev.compare {
+        parts.push(format!("compare {}{}", slot_name(c), if ev.match_loudness { " (level-matched)" } else { "" }));
+    }
+    if let Some(l) = &ev.live
+        && !ev.hold
+        && l.preamp_db != s.preamp_db
+    {
+        parts.push(format!("playing preamp {}", fmt_db(l.preamp_db)));
+    }
+    let sections = [("presets", ev.presets.is_some()), ("corrections", ev.corrections.is_some()), ("device profiles", ev.device_profiles.is_some()), ("app volumes", ev.app_volumes.is_some())];
+    let changed: Vec<&str> = sections.iter().filter(|(_, c)| *c).map(|(n, _)| *n).collect();
+    if !changed.is_empty() {
+        parts.push(format!("updated: {}", changed.join(", ")));
+    }
+    parts.join("  ")
+}
+
+fn watch(json: bool) -> Res {
+    use std::io::BufRead;
+    let mut reader = Client::subscribe_events(&socket_path()).map_err(Fail::Unreachable)?;
+    let mut line = String::new();
+    loop {
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err(Fail::Unreachable("daemon closed the connection".into())),
+            Ok(_) => {
+                if let Ok(ev) = serde_json::from_str::<StateEvent>(&line)
+                    && ev.event == "state"
+                {
+                    if json {
+                        println!("{}", line.trim_end());
+                    } else {
+                        println!("{}", describe_event(&ev));
+                    }
+                }
+                line.clear();
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+            Err(e) => return Err(Fail::Unreachable(e.to_string())),
         }
     }
 }
@@ -1225,5 +1381,17 @@ mod tests {
         assert!((response_db(&s, 1000.0, sr) - 4.0).abs() < 0.01);
         s.bypass = true;
         assert_eq!(response_db(&s, 1000.0, sr), 0.0);
+    }
+
+    #[test]
+    fn hold_compare_reset_and_watch_parse() {
+        assert!(matches!(cmd(&["hold", "on"]), Cmd::Hold { state: Switch::On }));
+        assert!(matches!(cmd(&["compare", "a", "--match"]), Cmd::Compare { action: CompareAction::A, slot: None, match_loudness: true, no_match: false }));
+        assert!(matches!(cmd(&["compare", "off"]), Cmd::Compare { action: CompareAction::Off, .. }));
+        assert!(matches!(cmd(&["compare", "store", "b"]), Cmd::Compare { action: CompareAction::Store, slot: Some(SlotArg::B), .. }));
+        assert!(matches!(cmd(&["eq", "reset"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::Eq })));
+        assert!(matches!(cmd(&["eq", "reset", "--scope", "all"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::All })));
+        assert!(matches!(cmd(&["watch", "--json"]), Cmd::Watch));
+        assert!(parse(&["compare", "a", "--match", "--no-match"]).is_err());
     }
 }

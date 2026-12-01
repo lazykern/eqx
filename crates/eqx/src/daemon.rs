@@ -4,17 +4,17 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use eqx_dsp::{Correction, EqSettings};
+use eqx_dsp::{Coeffs, Correction, EqSettings};
 use eqx_dsp::spectrum::Analyzer;
 use eqx_engine::{AudioProcess, Engine, MAX_APPS, MeterSnapshot, default_output_uid, friendly_app_name, is_virtual_loopback, list_audio_processes, list_output_devices, set_default_output};
 
 use crate::autoeq;
 use crate::presets;
-use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, Response, Status, config_dir, socket_path};
+use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir, socket_path};
 
 enum Job {
     Rpc(Request, Sender<Response>),
-    Subscribe(SyncSender<String>),
+    Subscribe(SyncSender<String>, bool),
 }
 
 fn serve(stream: UnixStream, jobs: Sender<Job>) {
@@ -23,9 +23,9 @@ fn serve(stream: UnixStream, jobs: Sender<Job>) {
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
         match serde_json::from_str::<Request>(&line) {
-            Ok(Request::Subscribe) => {
+            Ok(Request::Subscribe { events }) => {
                 let (sub_tx, sub_rx) = mpsc::sync_channel::<String>(2);
-                if jobs.send(Job::Subscribe(sub_tx)).is_err() {
+                if jobs.send(Job::Subscribe(sub_tx, events)).is_err() {
                     break;
                 }
                 while let Ok(frame) = sub_rx.recv() {
@@ -237,6 +237,291 @@ struct DaemonState {
     status: Status,
     last_ui_activity: Instant,
     current_dirty: bool,
+    sync: SyncState,
+}
+
+#[derive(Default)]
+struct SectionRevs {
+    presets: u64,
+    corrections: u64,
+    device_profiles: u64,
+    app_volumes: u64,
+}
+
+enum Section {
+    Settings,
+    Presets,
+    Corrections,
+    DeviceProfiles,
+    AppVolumes,
+}
+
+struct SyncState {
+    rev: u64,
+    key_revs: BTreeMap<String, u64>,
+    sections: SectionRevs,
+    hold: bool,
+    compare: Option<Slot>,
+    match_loudness: bool,
+    slots: [Option<(EqSettings, String)>; 2],
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        Self { rev: 0, key_revs: BTreeMap::new(), sections: SectionRevs::default(), hold: false, compare: None, match_loudness: true, slots: [None, None] }
+    }
+}
+
+fn bump(state: &mut DaemonState, section: Section) -> u64 {
+    let sync = &mut state.sync;
+    sync.rev += 1;
+    let rev = sync.rev;
+    match section {
+        Section::Settings => {}
+        Section::Presets => sync.sections.presets = rev,
+        Section::Corrections => sync.sections.corrections = rev,
+        Section::DeviceProfiles => sync.sections.device_profiles = rev,
+        Section::AppVolumes => sync.sections.app_volumes = rev,
+    }
+    state.status.rev = rev;
+    state.status.hold = sync.hold;
+    state.status.compare = sync.compare;
+    rev
+}
+
+struct Before {
+    persisted: serde_json::Value,
+    live: serde_json::Value,
+    preset: String,
+    modes: serde_json::Value,
+}
+
+fn modes_value(sync: &SyncState) -> serde_json::Value {
+    serde_json::json!([sync.hold, sync.compare, sync.match_loudness, sync.slots])
+}
+
+fn before(state: &DaemonState) -> Before {
+    Before {
+        persisted: serde_json::to_value(&state.persisted).unwrap_or_default(),
+        live: serde_json::to_value(&state.settings).unwrap_or_default(),
+        preset: state.active_preset.clone(),
+        modes: modes_value(&state.sync),
+    }
+}
+
+fn changed_keys(a: &serde_json::Value, b: &serde_json::Value) -> Vec<String> {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else { return Vec::new() };
+    let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).filter(|k| a.get(*k) != b.get(*k)).collect();
+    keys.into_iter().cloned().collect()
+}
+
+/// Bumps the revision if anything observable changed since `b`, recording which persisted
+/// settings keys changed so a stale `base_rev` set can be detected per key.
+fn commit(state: &mut DaemonState, b: Before) {
+    let changed = changed_keys(&b.persisted, &serde_json::to_value(&state.persisted).unwrap_or_default());
+    let live_changed = serde_json::to_value(&state.settings).unwrap_or_default() != b.live;
+    if changed.is_empty() && !live_changed && b.preset == state.active_preset && b.modes == modes_value(&state.sync) {
+        return;
+    }
+    let rev = bump(state, Section::Settings);
+    for k in changed {
+        state.sync.key_revs.insert(k, rev);
+    }
+}
+
+fn sample_rate(state: &DaemonState) -> f64 {
+    state.engine.as_ref().map(|e| e.sample_rate).filter(|r| *r > 0.0).unwrap_or(48_000.0)
+}
+
+/// Rough perceived level of the EQ curve in dB, averaged over 100 Hz to 8 kHz on a log scale.
+fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
+    if s.bypass {
+        return 0.0;
+    }
+    const N: usize = 48;
+    let coeffs: Vec<Coeffs> = s.processing_bands().map(|b| Coeffs::design(b, sr)).collect();
+    let sum: f64 = (0..N)
+        .map(|i| {
+            let f = 100.0 * 80f64.powf(i as f64 / (N - 1) as f64);
+            coeffs.iter().map(|c| c.magnitude_db(f, sr)).sum::<f64>()
+        })
+        .sum();
+    s.effective_preamp_db(sr) + sum / N as f64
+}
+
+/// Lowers `s` to the loudness of `other` when it is the louder of the two.
+fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
+    if s.bypass || other.bypass {
+        return;
+    }
+    let mine = loudness_estimate(s, sr);
+    let offset = mine.min(loudness_estimate(other, sr)) - mine;
+    if offset < -0.05 {
+        let eff = s.effective_preamp_db(sr);
+        let corr = s.active_correction().map_or(0.0, |c| c.preamp_db);
+        s.auto_preamp = false;
+        s.preamp_db = eff - corr + offset;
+    }
+}
+
+/// What the engine plays for the given persisted settings under the current hold/compare modes.
+fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
+    let mut s = persisted.clone();
+    if state.sync.hold {
+        s.bypass = true;
+        return s;
+    }
+    if let Some(sel) = state.sync.compare
+        && state.sync.match_loudness
+        && let Some((other, _)) = &state.sync.slots[sel.other().index()]
+    {
+        let other = EqSettings { correction: s.correction.clone(), ..other.clone() };
+        level_match(&mut s, &other, sample_rate(state));
+    }
+    s
+}
+
+fn play(state: &mut DaemonState) -> Result<(), String> {
+    let live = live_for(state, &state.persisted);
+    if let Some(e) = state.engine.as_mut() {
+        e.set_settings(live.clone())?;
+    }
+    state.settings = live;
+    Ok(())
+}
+
+fn finish_mode_change(state: &mut DaemonState, b: Before) -> Response {
+    let r = play(state);
+    commit(state, b);
+    match r {
+        Ok(()) => Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() },
+        Err(e) => Response::err(e),
+    }
+}
+
+fn set_hold(state: &mut DaemonState, on: bool) -> Response {
+    let b = before(state);
+    state.sync.hold = on;
+    finish_mode_change(state, b)
+}
+
+/// A/B compare. The selected slot is always the persisted settings, so edits go to (and are heard
+/// on) the selected slot; the other slot is a stored snapshot. Switching stores the persisted
+/// settings into the slot being left and loads the other one, keeping the device correction.
+/// Selecting a slot from off first stores the current settings into the other slot if it is empty.
+/// `slot: null` ends compare, keeps whatever is playing and drops both snapshots.
+fn compare(state: &mut DaemonState, slot: Option<Slot>, match_loudness: Option<bool>) -> Response {
+    let b = before(state);
+    if let Some(m) = match_loudness {
+        state.sync.match_loudness = m;
+    }
+    let snapshot = (state.persisted.clone(), state.active_preset.clone());
+    let mut load = None;
+    match (state.sync.compare, slot) {
+        (_, None) => {
+            state.sync.compare = None;
+            state.sync.slots = [None, None];
+        }
+        (Some(cur), Some(x)) if cur == x => {}
+        (cur, Some(x)) => {
+            match cur {
+                Some(c) => state.sync.slots[c.index()] = Some(snapshot),
+                None => {
+                    let o = x.other().index();
+                    if state.sync.slots[o].is_none() {
+                        state.sync.slots[o] = Some(snapshot);
+                    }
+                }
+            }
+            state.sync.compare = Some(x);
+            load = state.sync.slots[x.index()].take();
+        }
+    }
+    if let Some((stored, name)) = load {
+        state.persisted = presets::sanitize(EqSettings { correction: state.persisted.correction.clone(), ..stored });
+        state.active_preset = name;
+        state.status.active_preset = state.active_preset.clone();
+        state.current_dirty = true;
+    }
+    finish_mode_change(state, b)
+}
+
+fn compare_store(state: &mut DaemonState, slot: Slot) -> Response {
+    if state.sync.compare == Some(slot) {
+        return Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() };
+    }
+    let b = before(state);
+    state.sync.slots[slot.index()] = Some((state.persisted.clone(), state.active_preset.clone()));
+    finish_mode_change(state, b)
+}
+
+fn same_sound(a: &EqSettings, b: &EqSettings) -> bool {
+    serde_json::to_value((&a.bands, &a.effects)).ok() == serde_json::to_value((&b.bands, &b.effects)).ok()
+}
+
+fn reset(state: &mut DaemonState, scope: ResetScope) -> Response {
+    let p = state.persisted.clone();
+    let flat = presets::graphic_10_flat();
+    let s = match scope {
+        ResetScope::Eq => EqSettings { bands: flat.bands, preamp_db: 0.0, auto_preamp: true, solo_band: None, ..p.clone() },
+        ResetScope::Effects => EqSettings { effects: Vec::new(), ..p.clone() },
+        ResetScope::All => EqSettings { correction: p.correction.clone(), auto_preamp: true, ..flat },
+    };
+    let name = same_sound(&s, &p).then(|| state.active_preset.clone());
+    apply_settings(state, s, name)
+}
+
+fn stale_keys(state: &DaemonState, patch: &serde_json::Value, base_rev: u64) -> bool {
+    let Some(obj) = patch.as_object() else { return false };
+    let newer = |k: &str| state.sync.key_revs.get(k).is_some_and(|r| *r > base_rev);
+    obj.keys().any(|k| newer(k)) || (obj.contains_key("bands") && !obj.contains_key("solo_band") && newer("solo_band"))
+}
+
+fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
+    let newer = |r: u64| since.is_none_or(|s| r > s);
+    let sync = &state.sync;
+    let live = serde_json::to_value(&state.settings).ok() != serde_json::to_value(&state.persisted).ok();
+    StateEvent {
+        event: "state".into(),
+        rev: sync.rev,
+        settings: state.persisted.clone(),
+        live: live.then(|| state.settings.clone()),
+        active_preset: state.active_preset.clone(),
+        hold: sync.hold,
+        compare: sync.compare,
+        match_loudness: sync.match_loudness,
+        stored_slots: [Slot::A, Slot::B].into_iter().filter(|s| sync.compare == Some(*s) || sync.slots[s.index()].is_some()).collect(),
+        presets: newer(sync.sections.presets).then(presets::list),
+        corrections: newer(sync.sections.corrections).then(|| state.corrections.clone()),
+        library: newer(sync.sections.corrections).then(|| state.library.clone()),
+        device_profiles: newer(sync.sections.device_profiles).then(|| state.device_profiles.clone()),
+        app_volumes: newer(sync.sections.app_volumes).then(|| state.volumes.clone()),
+    }
+}
+
+struct EventSub {
+    tx: SyncSender<String>,
+    sent: Option<u64>,
+}
+
+/// Sends a state frame to every event subscriber that has not seen the current revision. A full
+/// channel is retried on the next loop pass, so bursts coalesce and no revision is lost.
+fn push_state_events(state: &DaemonState, subs: &mut Vec<EventSub>) {
+    subs.retain_mut(|sub| {
+        if sub.sent == Some(state.sync.rev) {
+            return true;
+        }
+        let Ok(mut line) = serde_json::to_string(&state_event(state, sub.sent)) else { return true };
+        line.push('\n');
+        match sub.tx.try_send(line) {
+            Ok(()) => {
+                sub.sent = Some(state.sync.rev);
+                true
+            }
+            Err(TrySendError::Full(_)) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+        }
+    });
 }
 
 fn resolve_output_name(uid: &str) -> String {
@@ -252,18 +537,21 @@ fn apply_settings(state: &mut DaemonState, s: EqSettings, preset_name: Option<St
 
 fn apply_settings_with(state: &mut DaemonState, s: EqSettings, preset_name: Option<String>, persist: bool) -> Response {
     let s = presets::sanitize(s);
+    let live = if persist { live_for(state, &s) } else { s.clone() };
     if let Some(e) = state.engine.as_mut()
-        && let Err(err) = e.set_settings(s.clone())
+        && let Err(err) = e.set_settings(live.clone())
     {
         return Response::err(err);
     }
+    let b = before(state);
     if persist {
         state.persisted = s.clone();
         state.current_dirty = true;
     }
-    state.settings = s.clone();
+    state.settings = live;
     state.active_preset = preset_name.unwrap_or_else(|| "Custom".into());
     state.status.active_preset = state.active_preset.clone();
+    commit(state, b);
     Response { ok: true, settings: Some(s), ..Default::default() }
 }
 
@@ -311,6 +599,7 @@ fn set_correction(state: &mut DaemonState, correction: Option<Correction>) -> Re
         }
     };
     presets::save_corrections(&state.corrections);
+    bump(state, Section::Corrections);
     let s = EqSettings { correction, ..state.persisted.clone() };
     let name = state.active_preset.clone();
     let mut r = apply_settings(state, s, Some(name));
@@ -376,6 +665,7 @@ fn run_loop() -> i32 {
         status: Status::default(),
         last_ui_activity: Instant::now() - Duration::from_secs(10),
         current_dirty: false,
+        sync: SyncState::default(),
     };
 
     let mut watchdog = Watchdog::new(Instant::now());
@@ -390,6 +680,7 @@ fn run_loop() -> i32 {
     let mut analyzer: Option<Analyzer> = None;
     let mut spec_buf: Vec<f32> = Vec::new();
     let mut subscribers: Vec<SyncSender<String>> = Vec::new();
+    let mut event_subs: Vec<EventSub> = Vec::new();
     let mut last_current_save = Instant::now() - Duration::from_secs(1);
 
     loop {
@@ -420,10 +711,13 @@ fn run_loop() -> i32 {
                 let resp = handle(req, &mut state);
                 let _ = reply.send(resp);
             }
-            Ok(Job::Subscribe(tx)) => {
+            Ok(Job::Subscribe(tx, events)) => {
                 if let Ok(mut line) = serde_json::to_string(&state.status) {
                     line.push('\n');
                     if tx.try_send(line).is_ok() {
+                        if events {
+                            event_subs.push(EventSub { tx: tx.clone(), sent: None });
+                        }
                         subscribers.push(tx);
                     }
                 }
@@ -434,6 +728,7 @@ fn run_loop() -> i32 {
                 return 0;
             }
         }
+        push_state_events(&state, &mut event_subs);
 
         if state.current_dirty && last_current_save.elapsed() >= Duration::from_millis(500) {
             last_current_save = Instant::now();
@@ -641,23 +936,37 @@ fn patch_settings(current: &EqSettings, patch: serde_json::Value) -> Result<EqSe
 }
 
 fn handle(req: Request, state: &mut DaemonState) -> Response {
+    let mut r = handle_request(req, state);
+    r.rev = Some(state.sync.rev);
+    r
+}
+
+fn handle_request(req: Request, state: &mut DaemonState) -> Response {
     match req {
         Request::Get => Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() },
-        Request::Set { settings: patch, transient } => {
+        Request::Set { settings: patch, transient, base_rev } => {
+            if let Some(base) = base_rev
+                && stale_keys(state, &patch, base)
+            {
+                return Response { code: Some("stale".into()), ..Response::err(format!("stale: the settings changed since rev {base} (now rev {})", state.sync.rev)) };
+            }
             let base = if transient { &state.settings } else { &state.persisted };
             let s = match patch_settings(base, patch) {
                 Ok(s) => s,
                 Err(e) => return Response::err(e),
             };
-            let same_sound = serde_json::to_value((&s.bands, &s.effects)).ok() == serde_json::to_value((&state.settings.bands, &state.settings.effects)).ok();
-            let name = same_sound.then(|| state.active_preset.clone());
+            let name = same_sound(&s, &state.settings).then(|| state.active_preset.clone());
             apply_settings_with(state, s, name, !transient)
         }
+        Request::Hold { on } => set_hold(state, on),
+        Request::Compare { slot, match_loudness } => compare(state, slot, match_loudness),
+        Request::CompareStore { slot } => compare_store(state, slot),
+        Request::Reset { scope } => reset(state, scope),
         Request::Status => {
             state.last_ui_activity = Instant::now();
             Response { ok: true, status: Some(state.status.clone()), ..Default::default() }
         }
-        Request::Subscribe => Response::ok(),
+        Request::Subscribe { .. } => Response::ok(),
         Request::ListOutputs => {
             let items = list_output_devices().into_iter().filter(|d| !is_virtual_loopback(&d.uid)).map(|d| OutputItem { uid: d.uid, name: d.name, is_default: d.is_default }).collect();
             Response { ok: true, outputs: Some(items), ..Default::default() }
@@ -696,7 +1005,9 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
                 return Response::err(format!("at most {MAX_APPS} apps can have a volume"));
             }
             let gain = if gain.is_finite() { gain.clamp(0.0, 2.0) } else { 1.0 };
-            state.volumes.insert(key.clone(), gain);
+            if state.volumes.insert(key.clone(), gain) != Some(gain) {
+                bump(state, Section::AppVolumes);
+            }
             presets::save_apps(&state.volumes);
             if let (Some(e), Some(i)) = (state.engine.as_ref(), state.active_layout.iter().position(|(k, _)| *k == key)) {
                 e.set_app_gain(i, gain as f32);
@@ -704,7 +1015,9 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
             Response::ok()
         }
         Request::ClearApp { key } => {
-            state.volumes.remove(&key);
+            if state.volumes.remove(&key).is_some() {
+                bump(state, Section::AppVolumes);
+            }
             presets::save_apps(&state.volumes);
             Response::ok()
         }
@@ -721,16 +1034,21 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
                 state.active_preset = name;
                 state.status.active_preset = state.active_preset.clone();
                 presets::save_current_preset(&state.active_preset);
+                bump(state, Section::Presets);
                 Response::ok()
             }
             Err(e) => Response::err(e),
         },
         Request::DeletePreset { name } => match presets::delete(&name) {
-            Ok(()) => Response::ok(),
+            Ok(()) => {
+                bump(state, Section::Presets);
+                Response::ok()
+            }
             Err(e) => Response::err(e),
         },
         Request::ListDeviceProfiles => Response { ok: true, device_profiles: Some(state.device_profiles.clone()), ..Default::default() },
         Request::SetDeviceProfile { uid, preset } => {
+            let prev = state.device_profiles.clone();
             match preset {
                 Some(p) if !p.is_empty() => {
                     if let Err(e) = presets::load(&p) {
@@ -743,6 +1061,9 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
                 }
             }
             presets::save_device_profiles(&state.device_profiles);
+            if prev != state.device_profiles {
+                bump(state, Section::DeviceProfiles);
+            }
             Response { ok: true, device_profiles: Some(state.device_profiles.clone()), ..Default::default() }
         }
         Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
@@ -754,7 +1075,9 @@ fn handle(req: Request, state: &mut DaemonState) -> Response {
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() },
         Request::ForgetCorrection { name } => {
-            state.library.remove(&name);
+            if state.library.remove(&name).is_some() {
+                bump(state, Section::Corrections);
+            }
             presets::save_library(&state.library);
             Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() }
         }
@@ -905,7 +1228,7 @@ mod tests {
 
     fn wire_set(line: &str) -> (serde_json::Value, bool) {
         match serde_json::from_str(line).unwrap() {
-            Request::Set { settings, transient } => (settings, transient),
+            Request::Set { settings, transient, .. } => (settings, transient),
             r => panic!("{r:?}"),
         }
     }
@@ -971,6 +1294,7 @@ mod tests {
             status: Status::default(),
             last_ui_activity: Instant::now(),
             current_dirty: false,
+            sync: SyncState::default(),
         }
     }
 
@@ -1003,5 +1327,205 @@ mod tests {
         assert!(!state.persisted.bypass, "a partial non-transient set patches the persisted settings");
         assert_eq!(state.persisted.balance, 0.1);
         assert!(state.current_dirty);
+    }
+
+    fn call(state: &mut DaemonState, req: serde_json::Value) -> Response {
+        handle(serde_json::from_value(req).unwrap(), state)
+    }
+
+    fn json(s: &EqSettings) -> serde_json::Value {
+        serde_json::to_value(s).unwrap()
+    }
+
+    fn boosted() -> EqSettings {
+        let mut s = presets::graphic_10_flat();
+        for b in &mut s.bands {
+            b.gain_db = 6.0;
+        }
+        s
+    }
+
+    #[test]
+    fn rev_bumps_on_real_changes_only_and_rides_on_every_response() {
+        let mut state = state_with(current());
+        let r0 = handle(Request::Get, &mut state).rev.unwrap();
+        let r = call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":-4}}));
+        let r1 = r.rev.unwrap();
+        assert!(r1 > r0);
+        assert_eq!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":-4}})).rev, Some(r1), "an identical set is not a change");
+        let full = serde_json::to_value(Request::set(&state.persisted)).unwrap();
+        assert_eq!(call(&mut state, full).rev, Some(r1));
+        assert_eq!(handle(Request::Status, &mut state).status.unwrap().rev, r1);
+        let r2 = call(&mut state, serde_json::json!({"cmd":"set","settings":{"bypass":true},"transient":true})).rev.unwrap();
+        assert!(r2 > r1, "a transient change is audible, so it is a change too");
+        let r3 = call(&mut state, serde_json::json!({"cmd":"hold","on":true})).rev.unwrap();
+        assert!(r3 > r2);
+        assert_eq!(call(&mut state, serde_json::json!({"cmd":"hold","on":true})).rev, Some(r3));
+    }
+
+    #[test]
+    fn stale_base_rev_is_rejected_only_for_keys_changed_since() {
+        let mut state = state_with(current());
+        let base = handle(Request::Get, &mut state).rev.unwrap();
+        call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":-4}}));
+        let r = call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":2},"base_rev":base}));
+        assert!(!r.ok);
+        assert_eq!(r.code.as_deref(), Some("stale"));
+        assert_eq!(r.rev, Some(state.sync.rev));
+        assert_eq!(state.persisted.preamp_db, -4.0, "a rejected set changes nothing");
+        let r = call(&mut state, serde_json::json!({"cmd":"set","settings":{"balance":-0.2},"base_rev":base}));
+        assert!(r.ok, "an edit to a key nobody else touched still applies");
+        let full = serde_json::json!({"cmd":"set","settings":json(&current()),"base_rev":base});
+        assert_eq!(call(&mut state, full).code.as_deref(), Some("stale"), "a full-object set overlaps every changed key");
+        let now = state.sync.rev;
+        assert!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":2},"base_rev":now})).ok);
+        assert!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":3}})).ok, "sets without base_rev are never rejected");
+    }
+
+    #[test]
+    fn solo_cleared_by_a_bands_set_counts_as_touching_solo() {
+        let mut state = state_with(current());
+        let base = state.sync.rev;
+        call(&mut state, serde_json::json!({"cmd":"set","settings":{"solo_band":2}}));
+        let r = call(&mut state, serde_json::json!({"cmd":"set","settings":{"bands":json(&current())["bands"]},"base_rev":base}));
+        assert_eq!(r.code.as_deref(), Some("stale"));
+    }
+
+    #[test]
+    fn hold_plays_bypass_but_is_never_persisted() {
+        let mut state = state_with(current());
+        let r = call(&mut state, serde_json::json!({"cmd":"hold","on":true}));
+        assert!(r.ok);
+        assert!(state.settings.bypass);
+        assert!(!state.persisted.bypass);
+        assert!(!state.current_dirty);
+        assert!(handle(Request::Status, &mut state).status.unwrap().hold);
+        call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":-5}}));
+        assert!(state.settings.bypass, "edits during hold keep holding");
+        assert!(!state.persisted.bypass);
+        assert!(!handle(Request::Get, &mut state).settings.unwrap().bypass);
+        call(&mut state, serde_json::json!({"cmd":"hold","on":false}));
+        assert_eq!(json(&state.settings), json(&state.persisted));
+        assert_eq!(state.settings.preamp_db, -5.0);
+    }
+
+    #[test]
+    fn level_matched_compare_lowers_only_the_louder_slot_and_never_persists_the_offset() {
+        let flat = presets::graphic_10_flat();
+        let mut state = state_with(flat.clone());
+        assert!(call(&mut state, serde_json::json!({"cmd":"compare_store","slot":"b"})).ok);
+        call(&mut state, serde_json::json!({"cmd":"set","settings":json(&boosted())}));
+        let r = call(&mut state, serde_json::json!({"cmd":"compare","slot":"a","match_loudness":true}));
+        assert!(r.ok);
+        assert_eq!(handle(Request::Status, &mut state).status.unwrap().compare, Some(Slot::A));
+        assert_eq!(json(&state.persisted), json(&presets::sanitize(boosted())), "the selected slot is the persisted settings, without the offset");
+        let offset = loudness_estimate(&flat, 48_000.0) - loudness_estimate(&boosted(), 48_000.0);
+        assert!(offset < -3.0, "{offset}");
+        assert!(!state.settings.auto_preamp);
+        assert!((state.settings.preamp_db - offset).abs() < 1e-9, "{} vs {offset}", state.settings.preamp_db);
+        assert!((loudness_estimate(&state.settings, 48_000.0) - loudness_estimate(&flat, 48_000.0)).abs() < 1e-9);
+        assert_eq!(handle(Request::Get, &mut state).settings.unwrap().preamp_db, 0.0);
+
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"b"}));
+        assert_eq!(json(&state.persisted), json(&flat), "switching loads slot B");
+        assert_eq!(json(&state.settings), json(&flat), "the quieter slot plays unchanged");
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"a"}));
+        assert_eq!(state.persisted.bands, presets::sanitize(boosted()).bands, "slot A was kept when switching away");
+
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"a","match_loudness":false}));
+        assert_eq!(json(&state.settings), json(&state.persisted));
+
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":null}));
+        assert_eq!(state.sync.compare, None);
+        assert!(state.sync.slots.iter().all(Option::is_none));
+        assert_eq!(state.persisted.bands, presets::sanitize(boosted()).bands, "ending compare keeps what was playing");
+        assert_eq!(json(&state.settings), json(&state.persisted));
+    }
+
+    #[test]
+    fn compare_switch_keeps_the_device_correction() {
+        let mut state = state_with(EqSettings { correction: Some(corr("HD 650")), ..presets::graphic_10_flat() });
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"a"}));
+        state.persisted.correction = Some(corr("HD 800"));
+        call(&mut state, serde_json::json!({"cmd":"compare","slot":"b"}));
+        assert_eq!(state.persisted.correction.unwrap().name, "HD 800");
+    }
+
+    #[test]
+    fn reset_scopes() {
+        let start = EqSettings { effects: vec![eqx_dsp::EffectSpec::default_for("Compressor").unwrap()], ..current() };
+        let flat_bands = presets::graphic_10_flat().bands;
+
+        let mut state = state_with(start.clone());
+        assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"eq"})).ok);
+        assert_eq!(state.persisted.bands, flat_bands);
+        assert_eq!(state.persisted.preamp_db, 0.0);
+        assert!(state.persisted.auto_preamp);
+        assert_eq!(state.persisted.solo_band, None);
+        assert_eq!(state.persisted.effects.len(), 1);
+        assert_eq!(state.persisted.balance, 0.3);
+        assert_eq!(state.persisted.correction, start.correction);
+
+        let mut state = state_with(start.clone());
+        call(&mut state, serde_json::json!({"cmd":"reset","scope":"effects"}));
+        assert!(state.persisted.effects.is_empty());
+        assert_eq!(state.persisted.bands, start.bands);
+        assert_eq!(state.persisted.preamp_db, -2.0);
+
+        let mut state = state_with(EqSettings { bypass: true, ..start.clone() });
+        call(&mut state, serde_json::json!({"cmd":"reset"}));
+        assert_eq!(state.persisted.bands, flat_bands);
+        assert!(state.persisted.effects.is_empty());
+        assert!(!state.persisted.bypass);
+        assert_eq!(state.persisted.balance, 0.0);
+        assert_eq!(state.persisted.correction, start.correction);
+        assert!(state.current_dirty);
+    }
+
+    fn recv_event(rx: &mpsc::Receiver<String>) -> StateEvent {
+        serde_json::from_str(&rx.try_recv().expect("a state frame")).unwrap()
+    }
+
+    #[test]
+    fn subscribers_get_a_full_frame_then_one_per_revision_with_only_changed_sections() {
+        let mut state = state_with(current());
+        state.volumes.insert("com.spotify.client".into(), 0.5);
+        let (tx, rx) = mpsc::sync_channel::<String>(2);
+        let mut subs = vec![EventSub { tx, sent: None }];
+
+        push_state_events(&state, &mut subs);
+        let ev = recv_event(&rx);
+        assert_eq!(ev.event, "state");
+        assert!(ev.corrections.is_some() && ev.app_volumes.is_some() && ev.device_profiles.is_some(), "the first frame carries everything");
+        assert!(ev.live.is_none());
+        push_state_events(&state, &mut subs);
+        assert!(rx.try_recv().is_err(), "nothing new, nothing sent");
+
+        call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":-7}}));
+        call(&mut state, serde_json::json!({"cmd":"hold","on":true}));
+        push_state_events(&state, &mut subs);
+        let ev = recv_event(&rx);
+        assert_eq!(ev.rev, state.sync.rev, "a burst coalesces into one frame at the latest rev");
+        assert_eq!(ev.settings.preamp_db, -7.0);
+        assert!(ev.hold);
+        assert!(ev.live.unwrap().bypass);
+        assert!(!ev.settings.bypass);
+        assert!(ev.corrections.is_none() && ev.app_volumes.is_none());
+
+        state.volumes.insert("com.apple.Music".into(), 0.7);
+        bump(&mut state, Section::AppVolumes);
+        let (full_tx, full_rx) = mpsc::sync_channel::<String>(1);
+        full_tx.try_send("status\n".into()).unwrap();
+        subs.push(EventSub { tx: full_tx, sent: Some(ev.rev) });
+        push_state_events(&state, &mut subs);
+        assert_eq!(recv_event(&rx).app_volumes.unwrap().len(), 2);
+        assert_eq!(full_rx.try_recv().unwrap(), "status\n");
+        push_state_events(&state, &mut subs);
+        assert!(recv_event(&full_rx).app_volumes.is_some(), "a frame dropped on a full channel is retried");
+
+        drop(rx);
+        call(&mut state, serde_json::json!({"cmd":"hold","on":false}));
+        push_state_events(&state, &mut subs);
+        assert_eq!(subs.len(), 1, "disconnected subscribers are dropped");
     }
 }

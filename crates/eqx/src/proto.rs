@@ -30,7 +30,13 @@ pub enum LoadScope {
 pub enum Request {
     Status,
     Get,
-    Set { settings: serde_json::Value, #[serde(default, skip_serializing_if = "std::ops::Not::not")] transient: bool },
+    Set {
+        settings: serde_json::Value,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        transient: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_rev: Option<u64>,
+    },
     ListPresets,
     LoadPreset { name: String, #[serde(default)] scope: LoadScope },
     SavePreset { name: String },
@@ -50,7 +56,53 @@ pub enum Request {
     ForgetCorrection { name: String },
     Quit,
     LoginItem { #[serde(default)] on: Option<bool> },
-    Subscribe,
+    Subscribe {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        events: bool,
+    },
+    Hold { on: bool },
+    Compare {
+        slot: Option<Slot>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        match_loudness: Option<bool>,
+    },
+    CompareStore { slot: Slot },
+    Reset {
+        #[serde(default)]
+        scope: ResetScope,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    pub fn index(self) -> usize {
+        match self {
+            Slot::A => 0,
+            Slot::B => 1,
+        }
+    }
+
+    pub fn other(self) -> Slot {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ResetScope {
+    Eq,
+    Effects,
+    #[default]
+    All,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -78,6 +130,34 @@ pub struct Response {
     pub library: Option<BTreeMap<String, Correction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct StateEvent {
+    pub event: String,
+    pub rev: u64,
+    pub settings: EqSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<EqSettings>,
+    pub active_preset: String,
+    pub hold: bool,
+    pub compare: Option<Slot>,
+    pub match_loudness: bool,
+    pub stored_slots: Vec<Slot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrections: Option<BTreeMap<String, Correction>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<BTreeMap<String, Correction>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_profiles: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_volumes: Option<BTreeMap<String, f64>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
@@ -137,11 +217,17 @@ pub struct Status {
     pub unsupported: u64,
     #[serde(default)]
     pub spectrum: Vec<f32>,
+    #[serde(default)]
+    pub rev: u64,
+    #[serde(default)]
+    pub hold: bool,
+    #[serde(default)]
+    pub compare: Option<Slot>,
 }
 
 impl Request {
     pub fn set(s: &EqSettings) -> Request {
-        Request::Set { settings: serde_json::to_value(s).unwrap_or_default(), transient: false }
+        Request::Set { settings: serde_json::to_value(s).unwrap_or_default(), transient: false, base_rev: None }
     }
 }
 
@@ -178,9 +264,17 @@ impl Client {
     }
 
     pub fn subscribe_stream(path: &std::path::Path) -> Result<BufReader<UnixStream>, String> {
+        Self::subscribe_with(path, false)
+    }
+
+    pub fn subscribe_events(path: &std::path::Path) -> Result<BufReader<UnixStream>, String> {
+        Self::subscribe_with(path, true)
+    }
+
+    fn subscribe_with(path: &std::path::Path, events: bool) -> Result<BufReader<UnixStream>, String> {
         let (reader, mut writer) = open(path)?;
         let _ = reader.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
-        let mut line = serde_json::to_string(&Request::Subscribe).map_err(|e| e.to_string())?;
+        let mut line = serde_json::to_string(&Request::Subscribe { events }).map_err(|e| e.to_string())?;
         line.push('\n');
         writer.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
         Ok(reader)
@@ -230,6 +324,22 @@ mod tests {
         let p = std::env::temp_dir().join(format!("eqx-test-{name}-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    #[test]
+    fn legacy_subscribe_and_set_lines_still_parse() {
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"subscribe"}"#).unwrap(), Request::Subscribe { events: false }));
+        assert_eq!(serde_json::to_string(&Request::Subscribe { events: false }).unwrap(), r#"{"cmd":"subscribe"}"#);
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"subscribe","events":true}"#).unwrap(), Request::Subscribe { events: true }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"set","settings":{}}"#).unwrap(), Request::Set { base_rev: None, transient: false, .. }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"reset"}"#).unwrap(), Request::Reset { scope: ResetScope::All }));
+        assert!(matches!(serde_json::from_str(r#"{"cmd":"compare","slot":null}"#).unwrap(), Request::Compare { slot: None, match_loudness: None }));
+    }
+
+    #[test]
+    fn state_events_are_not_mistaken_for_status_frames() {
+        let ev = serde_json::to_string(&StateEvent { event: "state".into(), ..Default::default() }).unwrap();
+        assert!(serde_json::from_str::<Status>(&ev).is_err());
     }
 
     #[test]
