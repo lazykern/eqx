@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use eqx_dsp::{ChannelMode, EqSettings, FilterType};
+use eqx_dsp::{BandParams, ChannelMode, Correction, EqSettings, FilterType};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use crate::presets;
-use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, Response, Status};
-use crate::tui::input::{handle_apps_key, handle_effects_key, handle_key, handle_mouse, parse_value};
+use crate::proto::{AppInfo, AutoEqHit, LoadScope, OutputItem, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::tui::input::{apply_state, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, refresh, refresh_tab_data, tab_chain};
+use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
 use crate::tui::theme::ThemeKind;
 use crate::tui::views::draw;
@@ -17,12 +18,36 @@ struct Fake {
     sent: Vec<Request>,
     fail: bool,
     remote: Option<EqSettings>,
+    corr: Option<Correction>,
+    library: BTreeMap<String, Correction>,
+    rev: u64,
+    stale: bool,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { sent: vec![], fail: false, remote: None }
+        Self { sent: vec![], fail: false, remote: None, corr: None, library: BTreeMap::new(), rev: 0, stale: false }
     }
+
+    fn corrections(&self) -> BTreeMap<String, Correction> {
+        self.corr.iter().map(|c| ("spk".to_string(), c.clone())).collect()
+    }
+
+    fn set_corr(&mut self, c: Option<Correction>) -> Response {
+        if let Some(c) = &c {
+            self.library.insert(c.name.clone(), Correction { enabled: true, ..c.clone() });
+        }
+        self.corr = c;
+        let mut r = Response::ok();
+        r.settings = Some(EqSettings { correction: self.corr.clone(), ..presets::graphic_10_flat() });
+        r.corrections = Some(self.corrections());
+        r.library = Some(self.library.clone());
+        r
+    }
+}
+
+fn corr(name: &str, n: usize) -> Correction {
+    Correction { name: name.into(), enabled: true, preamp_db: -3.0, bands: vec![BandParams::new(FilterType::Peak, 1000.0, -2.0, 1.0); n], ..Default::default() }
 }
 
 impl Api for Fake {
@@ -31,10 +56,33 @@ impl Api for Fake {
         if self.fail {
             return Err("daemon gone".into());
         }
+        if self.stale && matches!(req, Request::Set { base_rev: Some(_), .. }) {
+            self.stale = false;
+            return Ok(Response { code: Some("stale".into()), rev: Some(self.rev), ..Response::err("stale") });
+        }
+        if !matches!(req, Request::Get | Request::Status | Request::ListPresets | Request::ListOutputs | Request::ListApps | Request::ListCorrections | Request::ListDeviceProfiles) {
+            self.rev += 1;
+        }
+        let mut r = self.answer(req)?;
+        r.rev = Some(self.rev);
+        Ok(r)
+    }
+
+    fn call_slow(&mut self, req: &Request) -> Result<Response, String> {
+        self.call(req)
+    }
+}
+
+impl Fake {
+    fn answer(&mut self, req: &Request) -> Result<Response, String> {
         let mut r = Response::ok();
         match req {
             Request::Set { settings, .. } => r.settings = serde_json::from_value(settings.clone()).ok(),
             Request::Get => r.settings = self.remote.clone(),
+            Request::Reset { scope } => {
+                let flat = EqSettings { auto_preamp: true, ..presets::graphic_10_flat() };
+                r.settings = Some(if *scope == ResetScope::Effects { EqSettings { effects: vec![], ..presets::graphic_10_flat() } } else { flat });
+            }
             Request::ListPresets => r.presets = Some(vec!["Flat".into(), "Bass boost".into()]),
             Request::LoadPreset { name, .. } => {
                 if let Ok(s) = presets::load(name) {
@@ -60,13 +108,19 @@ impl Api for Fake {
             Request::AutoEqSearch { .. } => {
                 r.autoeq_hits = Some(vec![AutoEqHit { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "oratory1990/HD650".into() }]);
             }
+            Request::AutoEqApply { name, .. } => return Ok(self.set_corr(Some(corr(name, 10)))),
+            Request::SetCorrection { correction } => return Ok(self.set_corr(correction.clone())),
+            Request::ImportCorrection { name, text } => {
+                let n = text.lines().filter(|l| l.starts_with("Filter")).count();
+                return Ok(self.set_corr(Some(corr(name, n))));
+            }
+            Request::ListCorrections => {
+                r.corrections = Some(self.corrections());
+                r.library = Some(self.library.clone());
+            }
             _ => {}
         }
         Ok(r)
-    }
-
-    fn call_slow(&mut self, req: &Request) -> Result<Response, String> {
-        self.call(req)
     }
 }
 
@@ -85,6 +139,16 @@ fn key(app: &mut App, c: &mut Fake, code: KeyCode) -> bool {
     handle_key(app, c, code, KeyModifiers::NONE)
 }
 
+fn keys(app: &mut App, c: &mut Fake, s: &str) {
+    for ch in s.chars() {
+        key(app, c, KeyCode::Char(ch));
+    }
+}
+
+fn ctrl(app: &mut App, c: &mut Fake, ch: char) -> bool {
+    handle_key(app, c, KeyCode::Char(ch), KeyModifiers::CONTROL)
+}
+
 #[test]
 fn esc_never_quits_while_ctrl_q_quits_and_tabs_work_everywhere() {
     let mut app = App::new(presets::graphic_10_flat());
@@ -94,7 +158,7 @@ fn esc_never_quits_while_ctrl_q_quits_and_tabs_work_everywhere() {
     assert_eq!(app.tab, Tab::Effects);
     assert!(!key(&mut app, &mut c, KeyCode::Char('1')));
     assert_eq!(app.tab, Tab::Eq);
-    assert!(handle_key(&mut app, &mut c, KeyCode::Char('q'), KeyModifiers::CONTROL));
+    assert!(ctrl(&mut app, &mut c, 'q'));
 }
 
 #[test]
@@ -166,11 +230,17 @@ fn graphic_mode_arrows_and_hjkl_match_and_scrolls_many_bands() {
     assert_eq!(app.eq_view, EqViewMode::Graphic);
     key(&mut app, &mut c, KeyCode::Char('k'));
     assert_eq!(app.settings.bands[0].gain_db, 0.5);
+    key(&mut app, &mut c, KeyCode::Char('K'));
+    assert_eq!(app.settings.bands[0].gain_db, 2.5);
     key(&mut app, &mut c, KeyCode::Char('l'));
     assert_eq!(app.selected, 1);
     key(&mut app, &mut c, KeyCode::Up);
     assert_eq!(app.settings.bands[1].gain_db, 0.5);
     key(&mut app, &mut c, KeyCode::Char('h'));
+    assert_eq!(app.selected, 0);
+    key(&mut app, &mut c, KeyCode::Char('L'));
+    assert_eq!(app.selected, 3);
+    key(&mut app, &mut c, KeyCode::Char('H'));
     assert_eq!(app.selected, 0);
 
     key(&mut app, &mut c, KeyCode::Char('v'));
@@ -180,6 +250,50 @@ fn graphic_mode_arrows_and_hjkl_match_and_scrolls_many_bands() {
     assert_eq!(app.settings.bands[0].kind, FilterType::LowShelf);
     key(&mut app, &mut c, KeyCode::Char('S'));
     assert_eq!(app.settings.solo_band, Some(0));
+}
+
+#[test]
+fn field_focus_moves_hl_between_gain_freq_and_q() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    let f0 = app.settings.bands[0].freq;
+    key(&mut app, &mut c, KeyCode::Char('['));
+    assert_eq!(app.band_field, EditKind::Freq);
+    key(&mut app, &mut c, KeyCode::Char('L'));
+    assert!((app.settings.bands[0].freq / f0 - 2f64.powf(1.0 / 3.0)).abs() < 1e-9);
+    assert_eq!(app.settings.bands[0].gain_db, 0.0);
+    keys(&mut app, &mut c, "]]");
+    assert_eq!(app.band_field, EditKind::Q);
+    let q0 = app.settings.bands[0].q;
+    key(&mut app, &mut c, KeyCode::Char('l'));
+    assert!((app.settings.bands[0].q - q0 * 1.1).abs() < 1e-9);
+    key(&mut app, &mut c, KeyCode::Char(']'));
+    assert_eq!(app.band_field, EditKind::Q, "field focus stops at the last field");
+}
+
+#[test]
+fn graphic_view_always_adjusts_gain_and_mouse_cancels_pending_keys() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    let f0 = app.settings.bands[0].freq;
+    keys(&mut app, &mut c, "[vk");
+    assert_eq!(app.settings.bands[0].gain_db, 0.5);
+    assert_eq!(app.settings.bands[0].freq, f0);
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(app.modal, Some(Modal::Edit(ref e)) if e.kind == EditKind::Gain));
+    key(&mut app, &mut c, KeyCode::Esc);
+
+    let n = app.settings.bands.len();
+    key(&mut app, &mut c, KeyCode::Char('d'));
+    handle_mouse(&mut app, &mut c, MouseEvent { kind: MouseEventKind::ScrollDown, column: 0, row: 0, modifiers: KeyModifiers::NONE });
+    key(&mut app, &mut c, KeyCode::Char('d'));
+    assert_eq!(app.settings.bands.len(), n);
+    key(&mut app, &mut c, KeyCode::Esc);
+    assert!(app.pending.is_empty());
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(app.modal.is_none(), "Enter on an empty palette just closes it");
 }
 
 #[test]
@@ -193,16 +307,129 @@ fn undo_coalescing_and_ab_compare_preserve_settings() {
     assert_eq!(app.undo.len(), 1, "rapid steps coalesce into 1 undo entry");
     key(&mut app, &mut c, KeyCode::Char('u'));
     assert_eq!(app.settings.bands[0].gain_db, 0.0);
-    handle_key(&mut app, &mut c, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    ctrl(&mut app, &mut c, 'r');
     assert_eq!(app.settings.bands[0].gain_db, 2.5);
+}
 
+fn frame(rev: u64, settings: EqSettings) -> StateEvent {
+    StateEvent { event: "state".into(), rev, settings, match_loudness: true, ..Default::default() }
+}
+
+#[test]
+fn state_frames_replace_polling_and_stale_frames_are_ignored() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    app.apps = vec![AppInfo { key: "com.spotify.client".into(), display_name: "Spotify".into(), pid: 1, running: true, controlled: false, gain: 1.0 }];
+    let mut s = presets::graphic_10_flat();
+    s.bands[0].gain_db = 3.0;
+    let mut ev = frame(5, s);
+    ev.presets = Some(vec!["Mine".into()]);
+    ev.library = Some(BTreeMap::from([("HD 650".into(), corr("HD 650", 4))]));
+    ev.corrections = Some(BTreeMap::new());
+    ev.device_profiles = Some(BTreeMap::from([("hp".into(), "Mine".into())]));
+    ev.app_volumes = Some(BTreeMap::from([("com.spotify.client".into(), 0.5)]));
+    ev.hold = true;
+    ev.compare = Some(Slot::B);
+    apply_state(&mut app, ev);
+    assert!(app.events_live);
+    assert_eq!(app.rev, 5);
+    assert_eq!(app.settings.bands[0].gain_db, 3.0);
+    assert_eq!(app.preset_names, ["Mine"]);
+    assert!(app.library.contains_key("HD 650"));
+    assert_eq!(app.device_profiles.get("hp").map(String::as_str), Some("Mine"));
+    assert!(app.apps[0].controlled && app.apps[0].gain == 0.5);
+
+    let mut old = presets::graphic_10_flat();
+    old.bands[0].gain_db = -9.0;
+    apply_state(&mut app, frame(4, old));
+    assert_eq!(app.settings.bands[0].gain_db, 3.0, "an older frame never rolls settings back");
+
+    app.last_edit = std::time::Instant::now() - std::time::Duration::from_secs(10);
+    refresh(&mut c, &mut app);
+    app.tab = Tab::Presets;
+    refresh_tab_data(&mut app, &mut c);
+    app.tab = Tab::Outputs;
+    refresh_tab_data(&mut app, &mut c);
+    assert!(c.sent.iter().all(|r| !matches!(r, Request::Get | Request::ListPresets | Request::ListCorrections | Request::ListDeviceProfiles)), "{:?}", c.sent);
+    assert!(c.sent.iter().any(|r| matches!(r, Request::ListOutputs)), "outputs are not in frames, keep polling them");
+
+    app.status = Some(Status { output_uid: "spk".into(), output_name: "Speakers".into(), sample_rate: 48000.0, ..Default::default() });
+    let ev = StateEvent { hold: true, compare: Some(Slot::B), ..frame(6, app.settings.clone()) };
+    apply_state(&mut app, ev);
+    let out = render(&app);
+    assert!(out.contains("HOLD: original"), "{out}");
+    assert!(out.contains("A/B: B matched"));
+
+    disconnected(&mut app);
+    assert!(!app.events_live && app.rev == 0, "a restarted daemon starts counting again");
+}
+
+#[test]
+fn sets_carry_base_rev_and_a_stale_set_adopts_daemon_state() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    c.rev = 7;
+    apply_state(&mut app, frame(7, presets::graphic_10_flat()));
+    key(&mut app, &mut c, KeyCode::Right);
+    assert!(matches!(c.sent.last(), Some(Request::Set { base_rev: Some(7), .. })));
+    assert_eq!(app.rev, 8);
+
+    let mut theirs = presets::graphic_10_flat();
+    theirs.bands[0].gain_db = -5.0;
+    c.remote = Some(theirs);
+    c.stale = true;
+    key(&mut app, &mut c, KeyCode::Right);
+    assert_eq!(app.settings.bands[0].gain_db, -5.0);
+    assert!(app.message.contains("changed elsewhere"), "{}", app.message);
+    key(&mut app, &mut c, KeyCode::Right);
+    assert_eq!(app.settings.bands[0].gain_db, -4.5);
+}
+
+#[test]
+fn compare_hold_and_reset_go_through_the_daemon() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    key(&mut app, &mut c, KeyCode::Char('C'));
+    assert!(matches!(c.sent.last(), Some(Request::CompareStore { slot: Slot::B })));
     key(&mut app, &mut c, KeyCode::Char('A'));
-    assert!(app.ab_is_b);
-    assert_eq!(app.settings.bands[0].gain_db, 2.5);
-    key(&mut app, &mut c, KeyCode::Left);
-    assert_eq!(app.settings.bands[0].gain_db, 2.0);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: Some(Slot::B), match_loudness: None })));
+    assert_eq!(app.compare, Some(Slot::B));
     key(&mut app, &mut c, KeyCode::Char('A'));
-    assert_eq!(app.settings.bands[0].gain_db, 2.5);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: Some(Slot::A), .. })));
+    key(&mut app, &mut c, KeyCode::Char('C'));
+    assert!(matches!(c.sent.last(), Some(Request::CompareStore { slot: Slot::B })));
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "match");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: Some(Slot::A), match_loudness: Some(false) })));
+    assert!(!app.match_loudness);
+
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "compare off");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Compare { slot: None, .. })));
+    assert_eq!(app.compare, None);
+
+    key(&mut app, &mut c, KeyCode::Char('O'));
+    assert!(matches!(c.sent.last(), Some(Request::Hold { on: true })));
+    assert!(app.hold);
+    key(&mut app, &mut c, KeyCode::Char('O'));
+    assert!(matches!(c.sent.last(), Some(Request::Hold { on: false })));
+    assert!(!app.hold);
+
+    app.settings.bands[0].gain_db = 4.0;
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "flat eq");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Reset { scope: ResetScope::Eq })));
+    assert_eq!(app.settings.bands[0].gain_db, 0.0);
+    key(&mut app, &mut c, KeyCode::Char('u'));
+    assert_eq!(app.settings.bands[0].gain_db, 4.0, "reset is undoable");
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "flat");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::Reset { scope: ResetScope::All })));
 }
 
 #[test]
@@ -214,9 +441,7 @@ fn effects_add_modal_edit_reorder_delete_and_global_keys_work() {
 
     key(&mut app, &mut c, KeyCode::Char('a'));
     assert!(matches!(app.modal, Some(Modal::AddEffect { .. })));
-    for ch in "Exciter".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "Exciter");
     key(&mut app, &mut c, KeyCode::Enter);
     assert_eq!(app.settings.effects.len(), 1);
     assert_eq!(app.settings.effects[0].name(), "Exciter");
@@ -224,33 +449,40 @@ fn effects_add_modal_edit_reorder_delete_and_global_keys_work() {
     key(&mut app, &mut c, KeyCode::Char('u'));
     assert!(app.settings.effects.is_empty());
 
-    key(&mut app, &mut c, KeyCode::Char('a'));
-    for ch in "Tube".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    key(&mut app, &mut c, KeyCode::Char('/'));
+    keys(&mut app, &mut c, "Tube");
     key(&mut app, &mut c, KeyCode::Enter);
     assert_eq!(app.settings.effects[0].name(), "Tube");
 
-    assert!(!handle_effects_key(&mut app, KeyCode::Char('d')));
-    assert!(handle_effects_key(&mut app, KeyCode::Char('d')));
+    let before = app.settings.effects[0].params()[0].value;
+    key(&mut app, &mut c, KeyCode::Char('l'));
+    assert!(app.settings.effects[0].params()[0].value > before);
+
+    key(&mut app, &mut c, KeyCode::Char('d'));
+    assert_eq!(app.settings.effects.len(), 1, "a single d waits for the second key");
+    key(&mut app, &mut c, KeyCode::Char('d'));
     assert!(app.settings.effects.is_empty());
 }
 
 #[test]
-fn apps_tab_keys_and_confirm_clear() {
+fn apps_tab_keys_and_dd_forgets_the_override() {
     let mut app = App::new(EqSettings::default());
+    let mut c = Fake::new();
     app.tab = Tab::Apps;
-    app.apps = vec![
-        AppInfo { key: "com.spotify.client".into(), display_name: "Spotify".into(), pid: 1, running: true, controlled: false, gain: 1.0 },
-    ];
-    let r = handle_apps_key(&mut app, KeyCode::Left).unwrap();
-    assert!(matches!(r, Request::SetAppVolume { key, gain } if key == "com.spotify.client" && gain == 0.95));
-    assert!(handle_apps_key(&mut app, KeyCode::Char('d')).is_none());
-    assert!(matches!(handle_apps_key(&mut app, KeyCode::Char('d')), Some(Request::ClearApp { .. })));
+    app.apps = vec![AppInfo { key: "com.spotify.client".into(), display_name: "Spotify".into(), pid: 1, running: true, controlled: false, gain: 1.0 }];
+    key(&mut app, &mut c, KeyCode::Left);
+    assert!(matches!(c.sent.last(), Some(Request::SetAppVolume { key, gain }) if key == "com.spotify.client" && *gain == 0.95));
+    key(&mut app, &mut c, KeyCode::Char('H'));
+    assert!(matches!(c.sent.last(), Some(Request::SetAppVolume { gain, .. }) if *gain == 0.75));
+    let n = c.sent.len();
+    key(&mut app, &mut c, KeyCode::Char('d'));
+    assert_eq!(c.sent.len(), n);
+    key(&mut app, &mut c, KeyCode::Char('d'));
+    assert!(matches!(c.sent.last(), Some(Request::ClearApp { .. })));
 }
 
 #[test]
-fn modals_help_presets_outputs_bind_and_autoeq() {
+fn modals_help_presets_outputs_and_bind() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
 
@@ -267,32 +499,108 @@ fn modals_help_presets_outputs_bind_and_autoeq() {
 
     key(&mut app, &mut c, KeyCode::Char('5'));
     assert_eq!(app.tab, Tab::Outputs);
-    key(&mut app, &mut c, KeyCode::Char('a'));
+    key(&mut app, &mut c, KeyCode::Char('B'));
     assert!(matches!(app.modal, Some(Modal::BindDevice { .. })));
     key(&mut app, &mut c, KeyCode::Down);
     key(&mut app, &mut c, KeyCode::Enter);
     assert!(matches!(c.sent.last(), Some(Request::SetDeviceProfile { preset: Some(_), .. })));
 
+    key(&mut app, &mut c, KeyCode::Char('o'));
+    assert!(matches!(app.modal, Some(Modal::QuickOutput { .. })));
+    keys(&mut app, &mut c, "head");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.iter().rev().find(|r| matches!(r, Request::SetOutput { .. })), Some(Request::SetOutput { uid }) if uid == "hp"));
+
     key(&mut app, &mut c, KeyCode::Char('4'));
     key(&mut app, &mut c, KeyCode::Char('/'));
     assert!(matches!(app.modal, Some(Modal::QuickPreset { .. })));
     key(&mut app, &mut c, KeyCode::Esc);
+    key(&mut app, &mut c, KeyCode::Char('F'));
+    assert!(app.lock_fx);
+    key(&mut app, &mut c, KeyCode::Char('e'));
+    assert!(matches!(c.sent.last(), Some(Request::LoadPreset { scope: LoadScope::EqOnly, .. })));
+}
 
-    key(&mut app, &mut c, KeyCode::Char('l'));
+#[test]
+fn devices_tab_searches_applies_toggles_picks_clears_and_imports_corrections() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    key(&mut app, &mut c, KeyCode::Char('5'));
+    assert!(c.sent.iter().any(|r| matches!(r, Request::ListCorrections)));
+
+    key(&mut app, &mut c, KeyCode::Char(' '));
+    assert!(app.message.contains("no correction"), "{}", app.message);
+
     key(&mut app, &mut c, KeyCode::Char('/'));
-    for ch in "hd 650".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    assert!(matches!(app.modal, Some(Modal::AutoEq { .. })));
+    keys(&mut app, &mut c, "hd 650");
     key(&mut app, &mut c, KeyCode::Enter);
+    assert_eq!(app.autoeq_hits.len(), 1);
+    assert!(app.modal.is_some(), "first Enter searches");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(app.modal.is_none());
+    assert_eq!(app.settings.correction.as_ref().map(|c| c.name.as_str()), Some("Sennheiser HD 650"));
+    assert!(app.library.contains_key("Sennheiser HD 650"));
+    assert_eq!(app.undo.len(), 0, "corrections are not part of sound undo");
+
+    key(&mut app, &mut c, KeyCode::Char(' '));
+    assert_eq!(app.settings.correction.as_ref().map(|c| c.enabled), Some(false));
+    key(&mut app, &mut c, KeyCode::Char(' '));
+    assert_eq!(app.settings.correction.as_ref().map(|c| c.enabled), Some(true));
+
+    let out = render(&app);
+    assert!(out.contains("Correction: MacBook Pro Speakers"), "{out}");
+    assert!(out.contains("[x] Sennheiser HD 650"));
+    assert!(out.contains("Library: Sennheiser HD 650"));
+
+    keys(&mut app, &mut c, "dd");
+    assert!(matches!(c.sent.last(), Some(Request::SetCorrection { correction: None })));
+    assert!(app.settings.correction.is_none());
+
+    key(&mut app, &mut c, KeyCode::Char('c'));
+    assert!(matches!(app.modal, Some(Modal::Library { sel: 0, .. })));
+    key(&mut app, &mut c, KeyCode::Down);
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::SetCorrection { correction: Some(c) }) if c.name == "Sennheiser HD 650" && c.enabled));
+
+    let dir = std::env::temp_dir().join(format!("eqx-tui-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Tin HiFi P2 ParametricEQ.txt");
+    std::fs::write(&file, "Preamp: -6 dB\nFilter 1: ON PK Fc 100 Hz Gain 3 dB Q 1\nFilter 2: ON PK Fc 2000 Hz Gain -2 dB Q 2\n").unwrap();
+    key(&mut app, &mut c, KeyCode::Char('i'));
+    assert!(matches!(app.modal, Some(Modal::Import(_))));
+    keys(&mut app, &mut c, file.to_str().unwrap());
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::ImportCorrection { name, .. }) if name == "Tin HiFi P2"));
+    assert_eq!(app.settings.correction.as_ref().map(|c| c.bands.len()), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    key(&mut app, &mut c, KeyCode::Char('i'));
+    keys(&mut app, &mut c, "/nonexistent/x.txt");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(app.message.contains("/nonexistent/x.txt"));
+}
+
+#[test]
+fn palette_autoeq_lands_on_devices_tab() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "autoeq hd 650");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert_eq!(app.tab, Tab::Outputs);
+    assert!(matches!(app.modal, Some(Modal::AutoEq { .. })));
     assert_eq!(app.autoeq_hits.len(), 1);
 }
 
 #[test]
-fn theme_spectrum_zoom_and_parametric_enter_opens_gain_first() {
+fn spectrum_zoom_theme_and_parametric_enter_edits_the_focused_field() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
     assert_eq!(app.theme.kind, ThemeKind::StudioDark);
-    key(&mut app, &mut c, KeyCode::Char('T'));
+    key(&mut app, &mut c, KeyCode::Char(':'));
+    keys(&mut app, &mut c, "theme");
+    key(&mut app, &mut c, KeyCode::Enter);
     assert_eq!(app.theme.kind, ThemeKind::Catppuccin);
     assert_eq!(app.spectrum_mode, SpectrumMode::PinkTilt);
     key(&mut app, &mut c, KeyCode::Char('w'));
@@ -304,20 +612,16 @@ fn theme_spectrum_zoom_and_parametric_enter_opens_gain_first() {
     key(&mut app, &mut c, KeyCode::Down);
     key(&mut app, &mut c, KeyCode::Enter);
     assert!(matches!(app.modal, Some(Modal::Edit(ref e)) if e.kind == EditKind::Gain));
-    for ch in "-4.5".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "-4.5");
     key(&mut app, &mut c, KeyCode::Tab);
-    for ch in "3.2k".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    assert!(matches!(app.modal, Some(Modal::Edit(ref e)) if e.kind == EditKind::Q));
+    keys(&mut app, &mut c, "2");
     key(&mut app, &mut c, KeyCode::Tab);
-    for ch in "2".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "3.2k");
     key(&mut app, &mut c, KeyCode::Enter);
     let b = &app.settings.bands[1];
     assert_eq!((b.freq, b.gain_db, b.q), (3200.0, -4.5, 2.0));
+    assert_eq!(app.band_field, EditKind::Freq);
 }
 
 #[test]
@@ -343,34 +647,32 @@ fn failed_push_rolls_back_and_double_click_canvas_adds_band() {
 }
 
 #[test]
-fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
+fn vim_motions_sequences_yank_paste_and_command_mode() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
 
-    key(&mut app, &mut c, KeyCode::Char('g'));
-    key(&mut app, &mut c, KeyCode::Char('t'));
+    keys(&mut app, &mut c, "gt");
     assert_eq!(app.tab, Tab::Effects);
-    key(&mut app, &mut c, KeyCode::Char('g'));
-    key(&mut app, &mut c, KeyCode::Char('T'));
+    keys(&mut app, &mut c, "gT");
     assert_eq!(app.tab, Tab::Eq);
 
     key(&mut app, &mut c, KeyCode::Char('G'));
     assert_eq!(app.selected, 9);
     key(&mut app, &mut c, KeyCode::Char('g'));
+    assert!(app.message.contains("gg top") && app.message.contains("gt next tab"), "{}", app.message);
     key(&mut app, &mut c, KeyCode::Char('g'));
     assert_eq!(app.selected, 0);
+    keys(&mut app, &mut c, "gx");
+    assert_eq!(app.tab, Tab::Eq);
 
     key(&mut app, &mut c, KeyCode::Char('L'));
-    assert_eq!(app.settings.bands[0].gain_db, 2.0);
-    handle_key(&mut app, &mut c, KeyCode::Char('u'), KeyModifiers::CONTROL);
-    assert_eq!(app.settings.bands[0].gain_db, 5.0);
-    handle_key(&mut app, &mut c, KeyCode::Char('d'), KeyModifiers::CONTROL);
     assert_eq!(app.settings.bands[0].gain_db, 2.0);
     key(&mut app, &mut c, KeyCode::Char('0'));
     assert_eq!(app.settings.bands[0].gain_db, 0.0);
 
     key(&mut app, &mut c, KeyCode::Char('L'));
     key(&mut app, &mut c, KeyCode::Char('y'));
+    assert!(!app.message.contains("again"), "{}", app.message);
     key(&mut app, &mut c, KeyCode::Char('y'));
     assert!(app.yanked_band.is_some());
     let count_before = app.settings.bands.len();
@@ -380,33 +682,56 @@ fn vim_motions_yank_paste_coarse_steps_and_command_mode() {
 
     key(&mut app, &mut c, KeyCode::Char('p'));
     assert!(matches!(app.modal, Some(Modal::QuickPreset { sel: 0, .. })));
-    handle_key(&mut app, &mut c, KeyCode::Char('n'), KeyModifiers::CONTROL);
+    ctrl(&mut app, &mut c, 'n');
     assert!(matches!(app.modal, Some(Modal::QuickPreset { sel: 1, .. })));
-    handle_key(&mut app, &mut c, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    ctrl(&mut app, &mut c, 'p');
     assert!(matches!(app.modal, Some(Modal::QuickPreset { sel: 0, .. })));
     key(&mut app, &mut c, KeyCode::Esc);
 
     key(&mut app, &mut c, KeyCode::Char(':'));
     assert!(matches!(app.modal, Some(Modal::Command(_))));
-    for ch in "bypass".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "bypass");
     assert!(!key(&mut app, &mut c, KeyCode::Enter));
     assert!(app.settings.bypass);
 
     key(&mut app, &mut c, KeyCode::Char(':'));
-    for ch in "preamp -3".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "preamp -3");
     key(&mut app, &mut c, KeyCode::Enter);
     assert!(!app.settings.auto_preamp);
     assert_eq!(app.settings.preamp_db, -3.0);
 
     key(&mut app, &mut c, KeyCode::Char(':'));
-    for ch in "q".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "q");
     assert!(key(&mut app, &mut c, KeyCode::Enter));
+}
+
+#[test]
+fn ctrl_d_and_ctrl_u_only_scroll() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    let before = app.settings.clone();
+    ctrl(&mut app, &mut c, 'd');
+    assert!(app.selected > 0);
+    ctrl(&mut app, &mut c, 'u');
+    assert_eq!(app.selected, 0);
+    key(&mut app, &mut c, KeyCode::PageDown);
+    assert!(app.selected > 0);
+    assert_eq!(serde_json::to_string(&app.settings).unwrap(), serde_json::to_string(&before).unwrap());
+    key(&mut app, &mut c, KeyCode::Char('v'));
+    ctrl(&mut app, &mut c, 'u');
+    assert_eq!(serde_json::to_string(&app.settings).unwrap(), serde_json::to_string(&before).unwrap());
+}
+
+#[test]
+fn shifted_letters_from_real_terminals_match_the_table() {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut c = Fake::new();
+    handle_key(&mut app, &mut c, KeyCode::Char('L'), KeyModifiers::SHIFT);
+    assert_eq!(app.settings.bands[0].gain_db, 2.0);
+    handle_key(&mut app, &mut c, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(app.tab, Tab::Outputs);
+    handle_key(&mut app, &mut c, KeyCode::Char('?'), KeyModifiers::SHIFT);
+    assert!(matches!(app.modal, Some(Modal::Help)));
 }
 
 #[test]
@@ -429,9 +754,8 @@ fn ui_prefs_toml_keeps_unknown_keys() {
 
 #[test]
 fn command_palette_filters_and_completes() {
-    use crate::tui::input::palette_matches;
-    let names = |b: &str| palette_matches(b).iter().map(|c| c.name).collect::<Vec<_>>();
-    assert_eq!(names("").len(), crate::tui::input::COMMANDS.len());
+    let names = |b: &str| palette_matches(b).iter().map(|(_, c)| c.name).collect::<Vec<_>>();
+    assert_eq!(names("").len(), keymap::palette().count());
     assert_eq!(names("pre")[..2], ["preset", "preamp"]);
     assert!(names("acc").contains(&"accent"));
     assert!(names("lmt").contains(&"limiter"));
@@ -440,20 +764,109 @@ fn command_palette_filters_and_completes() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
     key(&mut app, &mut c, KeyCode::Char(':'));
-    for ch in "acc".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "acc");
     key(&mut app, &mut c, KeyCode::Tab);
     assert!(matches!(&app.modal, Some(Modal::Command(b)) if b == "accent "));
 
     key(&mut app, &mut c, KeyCode::Esc);
     key(&mut app, &mut c, KeyCode::Char(':'));
-    for ch in "bypa".chars() {
-        key(&mut app, &mut c, KeyCode::Char(ch));
-    }
+    keys(&mut app, &mut c, "bypa");
     key(&mut app, &mut c, KeyCode::Down);
     let before = app.settings.bypass;
     key(&mut app, &mut c, KeyCode::Enter);
     assert_eq!(app.settings.bypass, !before);
     assert!(app.modal.is_none());
+}
+
+fn all_chains() -> Vec<Vec<Ctx>> {
+    let mut app = App::new(presets::graphic_10_flat());
+    let mut out = vec![vec![Ctx::Prompt], vec![Ctx::Help]];
+    for t in Tab::ALL {
+        app.tab = t;
+        app.eq_view = EqViewMode::Parametric;
+        out.push(tab_chain(&app));
+        app.eq_view = EqViewMode::Graphic;
+        out.push(tab_chain(&app));
+    }
+    out
+}
+
+#[test]
+fn every_binding_has_a_label_help_and_parsable_keys() {
+    for b in BINDINGS {
+        assert!(!b.label.trim().is_empty(), "{:?} has no label", b.action);
+        assert!(!b.help.trim().is_empty(), "{:?} has no help", b.action);
+        assert!(!b.keys.is_empty() || b.cmd.is_some(), "{:?} is unreachable", b.action);
+        for k in b.keys {
+            assert!(parse_seq(k).is_some(), "bad key {k:?} for {:?}", b.action);
+        }
+    }
+    for (_, c) in keymap::palette() {
+        assert_eq!(keymap::palette().filter(|(_, o)| o.name == c.name || o.aliases.contains(&c.name)).count(), 1, "palette name {} is ambiguous", c.name);
+    }
+}
+
+#[test]
+fn no_duplicate_bindings_in_a_context_and_no_prefix_shadowing_in_a_chain() {
+    for ctx in Ctx::ALL {
+        let mut seen = Vec::new();
+        for b in keymap::in_ctx(ctx) {
+            for k in b.keys {
+                let seq = parse_seq(k).unwrap();
+                assert!(!seen.contains(&seq), "{k:?} is bound twice in {ctx:?}");
+                seen.push(seq);
+            }
+        }
+    }
+    for chain in all_chains() {
+        let seqs: Vec<(String, Vec<keymap::Key>)> = chain.iter().flat_map(|c| keymap::in_ctx(*c)).flat_map(|b| b.keys.iter().map(|k| (k.to_string(), parse_seq(k).unwrap()))).collect();
+        for (a, sa) in &seqs {
+            for (b, sb) in &seqs {
+                assert!(!(sb.len() > sa.len() && sb.starts_with(sa)), "{a:?} hides {b:?} in {chain:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn help_footer_and_palette_are_derived_from_the_table() {
+    let mut app = App::new(presets::graphic_10_flat());
+    for chain in all_chains().into_iter().filter(|c| !c.contains(&Ctx::Prompt) && !c.contains(&Ctx::Help)) {
+        let foot = keymap::footer_hint(&chain);
+        for b in keymap::footer_binds(&chain) {
+            assert!(foot.contains(b.label), "footer for {chain:?} misses {}", b.label);
+            assert!(foot.contains(&keymap::show_seq(b.keys[0])), "footer for {chain:?} misses key of {}", b.label);
+        }
+        let rows: Vec<String> = keymap::help_lines(&chain)
+            .into_iter()
+            .filter_map(|l| match l {
+                HelpLine::Row(_, h) => Some(h.to_string()),
+                HelpLine::Header(_) => None,
+            })
+            .collect();
+        let expected: Vec<String> = chain.iter().flat_map(|c| keymap::in_ctx(*c)).map(|b| b.help.to_string()).collect();
+        assert_eq!(rows, expected);
+    }
+    assert!(keymap::footer_hint(&[Ctx::Eq, Ctx::Global]).starts_with("j/k band · h/l adjust"));
+    assert!(keymap::footer_hint(&[Ctx::Graphic, Ctx::Eq, Ctx::Global]).starts_with("h/l band · j/k adjust"));
+
+    for t in Tab::ALL {
+        app.tab = t;
+        let screen = render(&app);
+        let foot = keymap::footer_hint(&tab_chain(&app));
+        let shown: String = foot.chars().take(40).collect();
+        assert!(screen.contains(&shown), "footer for {t:?} not rendered: {shown}");
+    }
+
+    app.tab = Tab::Outputs;
+    app.modal = Some(Modal::Help);
+    let screen = render_sized(&app, 140, 60);
+    for b in keymap::in_ctx(Ctx::Outputs) {
+        assert!(screen.contains(b.help), "help overlay misses {:?}", b.help);
+    }
+    assert!(keymap::help_lines(&help_chain(&app)).len() > 30);
+
+    let palette: Vec<&str> = palette_matches("").iter().map(|(b, _)| b.help).collect();
+    let table: Vec<&str> = BINDINGS.iter().filter(|b| b.cmd.is_some()).map(|b| b.help).collect();
+    assert_eq!(palette, table);
 }

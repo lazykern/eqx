@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 use eqx_dsp::{ChannelMode, EqSettings, FilterType};
 use ratatui::layout::Rect;
 
-use crate::proto::{AppInfo, AutoEqHit, Client, LoadScope, OutputItem, Request, Response, Status};
+use eqx_dsp::Correction;
+
+use crate::proto::{AppInfo, AutoEqHit, Client, LoadScope, OutputItem, Request, Response, Slot, Status};
+use crate::tui::keymap::Key;
 use crate::tui::theme::{Theme, ThemeKind};
 
 pub trait Api {
@@ -29,7 +32,7 @@ pub enum AsyncReq {
 
 pub enum AsyncRes {
     AutoEqSearch(Result<Vec<AutoEqHit>, String>),
-    AutoEqApply { name: String, res: Result<EqSettings, String> },
+    AutoEqApply { name: String, res: Result<Box<Response>, String> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -50,7 +53,7 @@ impl Tab {
             Tab::Effects => "FX",
             Tab::Apps => "APPS",
             Tab::Presets => "PRESETS",
-            Tab::Outputs => "OUTPUTS",
+            Tab::Outputs => "HEADPHONES",
         }
     }
 
@@ -97,12 +100,6 @@ impl SpectrumMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PresetFocus {
-    Presets,
-    AutoEq,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditKind {
     Freq,
     Gain,
@@ -127,8 +124,11 @@ pub enum Modal {
     Edit(Edit),
     AddEffect { sel: usize, filter: String },
     QuickPreset { filter: String, sel: usize, scope: LoadScope },
-    QuickOutput { items: Vec<OutputItem>, sel: usize },
-    BindDevice { uid: String, name: String, sel: usize },
+    QuickOutput { items: Vec<OutputItem>, sel: usize, filter: String },
+    BindDevice { uid: String, name: String, sel: usize, filter: String },
+    Library { sel: usize, filter: String },
+    AutoEq { query: String, sel: usize },
+    Import(String),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -152,10 +152,10 @@ pub struct Hit {
     pub apps_off: usize,
     pub presets_rect: Rect,
     pub presets_off: usize,
-    pub autoeq_rect: Rect,
-    pub autoeq_off: usize,
     pub outputs_rect: Rect,
     pub outputs_off: usize,
+    pub correction_rect: Rect,
+    pub help_rows: usize,
     pub master_preamp: Rect,
     pub master_limiter: Rect,
 }
@@ -208,6 +208,7 @@ impl UndoStack {
         Some(next)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.undo.len()
     }
@@ -267,8 +268,12 @@ pub struct App {
     pub settings: EqSettings,
     pub confirmed: EqSettings,
     pub undo: UndoStack,
-    pub ab_other: Option<EqSettings>,
-    pub ab_is_b: bool,
+    pub rev: u64,
+    pub events_live: bool,
+    pub hold: bool,
+    pub compare: Option<Slot>,
+    pub match_loudness: bool,
+    pub stored_slots: Vec<Slot>,
     pub cmd_sel: Option<usize>,
     pub selected: usize,
     pub eff_sel: usize,
@@ -281,31 +286,31 @@ pub struct App {
     pub preset_names: Vec<String>,
     pub preset_sel: usize,
     pub lock_fx: bool,
-    pub preset_focus: PresetFocus,
+    pub corrections: BTreeMap<String, Correction>,
+    pub library: BTreeMap<String, Correction>,
     pub autoeq_query: String,
-    pub autoeq_typing: bool,
     pub autoeq_hits: Vec<AutoEqHit>,
-    pub autoeq_sel: usize,
     pub status: Option<Status>,
     pub peaks: PeakHold,
     pub modal: Option<Modal>,
     pub message: String,
     pub sample_rate: f64,
-    pub confirm: Option<char>,
     pub prev_gain: HashMap<String, f64>,
     pub last_edit: Instant,
     pub last_canvas_click: Option<(Instant, u16, u16)>,
     pub drag: Option<Drag>,
     pub hit: std::cell::Cell<Hit>,
     pub async_tx: Option<Sender<AsyncReq>>,
-    pub pending_g: bool,
+    pub pending: Vec<Key>,
+    pub band_field: EditKind,
+    pub help_scroll: usize,
     pub yanked_band: Option<eqx_dsp::BandParams>,
     pub yanked_effect: Option<eqx_dsp::EffectSpec>,
 }
 
 impl App {
     pub fn comparing(&self) -> bool {
-        self.ab_other.is_some()
+        self.compare.is_some()
     }
 
     pub fn new(settings: EqSettings) -> Self {
@@ -319,8 +324,12 @@ impl App {
             settings,
             confirmed,
             undo: UndoStack::default(),
-            ab_other: None,
-            ab_is_b: false,
+            rev: 0,
+            events_live: false,
+            hold: false,
+            compare: None,
+            match_loudness: true,
+            stored_slots: Vec::new(),
             cmd_sel: None,
             selected: 0,
             eff_sel: 0,
@@ -333,24 +342,24 @@ impl App {
             preset_names: Vec::new(),
             preset_sel: 0,
             lock_fx: false,
-            preset_focus: PresetFocus::Presets,
+            corrections: BTreeMap::new(),
+            library: BTreeMap::new(),
             autoeq_query: String::new(),
-            autoeq_typing: false,
             autoeq_hits: Vec::new(),
-            autoeq_sel: 0,
             status: None,
             peaks: PeakHold::default(),
             modal: None,
             message: String::new(),
             sample_rate: 48_000.0,
-            confirm: None,
             prev_gain: HashMap::new(),
             last_edit: Instant::now() - Duration::from_secs(10),
             last_canvas_click: None,
             drag: None,
             hit: std::cell::Cell::new(Hit::default()),
             async_tx: None,
-            pending_g: false,
+            pending: Vec::new(),
+            band_field: EditKind::Gain,
+            help_scroll: 0,
             yanked_band: None,
             yanked_effect: None,
         }

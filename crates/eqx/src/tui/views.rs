@@ -1,14 +1,12 @@
-use eqx_dsp::EffectSpec;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use crate::presets;
-use crate::proto::LoadScope;
-use crate::tui::input::palette_matches;
-use crate::tui::state::{App, EditKind, EqViewMode, Modal, PresetFocus, Tab, channel_short, type_name};
+use crate::tui::input::{current_output_name, help_chain, palette_matches, picker, tab_chain};
+use crate::tui::keymap::{self, Action, Ctx, HelpLine};
+use crate::tui::state::{App, EditKind, EqViewMode, Modal, Tab, channel_short, type_name};
 use crate::tui::widgets::{draw_chain_bar, draw_graphic_eq, draw_hero_canvas, draw_stereo_meters};
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -86,7 +84,8 @@ fn draw_compact(f: &mut Frame, area: Rect, app: &App) {
     ]);
     f.render_widget(Paragraph::new(info), rows[1]);
     draw_stereo_meters(f, rows[2], app, true);
-    f.render_widget(Paragraph::new(" b bypass · p preset · o out · ? help · ^q quit").style(Style::default().fg(th.muted)), rows[3]);
+    let hint = keymap::hint_for(Ctx::Global, &[Action::Bypass, Action::Preset, Action::Output, Action::Help, Action::Quit]);
+    f.render_widget(Paragraph::new(format!(" {hint}")).style(Style::default().fg(th.muted)), rows[3]);
 }
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
@@ -113,13 +112,6 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     h.tabs = tab_rects;
     app.hit.set(h);
 
-    let ab = if !app.comparing() {
-        ""
-    } else if app.ab_is_b {
-        " · B"
-    } else {
-        " · A"
-    };
     match &app.status {
         Some(s) if !s.output_uid.is_empty() => {
             let dev = if s.output_name.is_empty() { &s.output_uid } else { &s.output_name };
@@ -130,12 +122,19 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             } else {
                 dev.to_string()
             };
-            spans.push(Span::styled(format!(" ● {short_dev} · {:.0}k{ab}", s.sample_rate / 1000.0), Style::default().fg(th.fg)));
+            spans.push(Span::styled(format!(" ● {short_dev} · {:.0}k", s.sample_rate / 1000.0), Style::default().fg(th.fg)));
             if let Some(c) = app.settings.active_correction() {
                 spans.push(Span::styled(format!(" + {}", c.name), Style::default().fg(th.muted)));
             }
             if app.settings.bypass {
                 spans.push(Span::styled(" · OFF", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
+            }
+            if let Some(slot) = app.compare {
+                let m = if app.match_loudness { " matched" } else { "" };
+                spans.push(Span::styled(format!(" · A/B: {slot:?}{m}"), Style::default().fg(th.accent).add_modifier(Modifier::BOLD)));
+            }
+            if app.hold {
+                spans.push(Span::styled(" · HOLD: original", Style::default().fg(th.warn).add_modifier(Modifier::BOLD | Modifier::REVERSED)));
             }
         }
         Some(_) => {
@@ -185,7 +184,18 @@ fn gain_bar(gain_db: f64, range: f64) -> String {
 
 fn draw_bands_table(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
-    let header = Row::new(["#", "On", "Ch", "Type", "Freq", "Gain", "Bar", "Q"]).style(Style::default().fg(th.muted).add_modifier(Modifier::BOLD));
+    let focus = |k: EditKind| if app.band_field == k { Style::default().fg(th.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED) } else { Style::default() };
+    let header = Row::new([
+        Cell::from("#"),
+        Cell::from("On"),
+        Cell::from("Ch"),
+        Cell::from("Type"),
+        Cell::from("Freq").style(focus(EditKind::Freq)),
+        Cell::from("Gain").style(focus(EditKind::Gain)),
+        Cell::from("Bar"),
+        Cell::from("Q").style(focus(EditKind::Q)),
+    ])
+    .style(Style::default().fg(th.muted).add_modifier(Modifier::BOLD));
     let rows: Vec<Row> = app
         .settings
         .bands
@@ -206,10 +216,10 @@ fn draw_bands_table(f: &mut Frame, area: Rect, app: &App) {
                 Cell::from(if b.enabled { "●" } else { "○" }),
                 Cell::from(channel_short(b.channel)),
                 Cell::from(Span::styled(type_name(b.kind), Style::default().fg(if is_sel { th.sel_fg } else { th.filter_color(b.kind) }))),
-                Cell::from(freq_s),
-                Cell::from(format!("{:+.1}", b.gain_db)),
+                Cell::from(freq_s).style(if is_sel { focus(EditKind::Freq) } else { Style::default() }),
+                Cell::from(format!("{:+.1}", b.gain_db)).style(if is_sel { focus(EditKind::Gain) } else { Style::default() }),
                 Cell::from(gain_bar(b.gain_db, app.db_range)),
-                Cell::from(format!("{:.2}", b.q)),
+                Cell::from(format!("{:.2}", b.q)).style(if is_sel { focus(EditKind::Q) } else { Style::default() }),
             ])
             .style(row_style)
         })
@@ -375,20 +385,14 @@ fn draw_apps_tab(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
-        .split(area);
-
-    let p_active = app.preset_focus == PresetFocus::Presets;
-    let p_rows: Vec<Row> = app
+    let rows: Vec<Row> = app
         .preset_names
         .iter()
         .enumerate()
         .map(|(i, name)| {
             let sel = i == app.preset_sel;
             let is_cur = app.status.as_ref().is_some_and(|s| s.active_preset == *name);
-            let style = if sel && p_active {
+            let style = if sel {
                 Style::default().bg(th.sel_bg).fg(th.sel_fg)
             } else if is_cur {
                 Style::default().fg(th.accent).add_modifier(Modifier::BOLD)
@@ -398,55 +402,15 @@ fn draw_presets_tab(f: &mut Frame, area: Rect, app: &App) {
             Row::new([Cell::from(if is_cur { "▶" } else { " " }), Cell::from(name.clone())]).style(style)
         })
         .collect();
-    let lock_tag = if app.lock_fx { " [FX LOCKED]" } else { "" };
-    let p_table = Table::new(p_rows, [Constraint::Length(2), Constraint::Min(15)]).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(th.border_type)
-            .border_style(Style::default().fg(if p_active { th.border_active } else { th.border_idle }))
-            .title(format!(" Presets{lock_tag} ")),
+    let title = if app.lock_fx { " Presets · FX locked " } else { " Presets " };
+    let table = Table::new(rows, [Constraint::Length(2), Constraint::Min(15)]).block(
+        Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(title),
     );
-    let mut p_state = TableState::default().with_selected(Some(app.preset_sel.min(app.preset_names.len().saturating_sub(1))));
-    f.render_stateful_widget(p_table, cols[0], &mut p_state);
-
-    let a_active = app.preset_focus == PresetFocus::AutoEq;
-    let a_block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(th.border_type)
-        .border_style(Style::default().fg(if a_active { th.border_active } else { th.border_idle }))
-        .title(" Headphone Correction ");
-    let a_inner = a_block.inner(cols[1]);
-    f.render_widget(a_block, cols[1]);
-
-    let a_chunks = Layout::default().direction(Direction::Vertical).constraints([Constraint::Length(1), Constraint::Min(2)]).split(a_inner);
-    let q_line = if app.autoeq_typing {
-        format!(" Search: {}_  (Enter search, Esc stop)", app.autoeq_query)
-    } else if app.autoeq_query.is_empty() {
-        " Press / to search 5,000+ headphones (e.g. hd 650)".into()
-    } else {
-        format!(" Query: {}  (/ edit)", app.autoeq_query)
-    };
-    f.render_widget(Paragraph::new(q_line).style(Style::default().fg(if app.autoeq_typing { th.band_highlight } else { th.muted })), a_chunks[0]);
-
-    let hit_rows: Vec<Row> = app
-        .autoeq_hits
-        .iter()
-        .enumerate()
-        .map(|(i, hit)| {
-            let sel = i == app.autoeq_sel && a_active && !app.autoeq_typing;
-            let style = if sel { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
-            Row::new([Cell::from(hit.name.clone()), Cell::from(hit.source.clone())]).style(style)
-        })
-        .collect();
-    let hit_table = Table::new(hit_rows, [Constraint::Min(18), Constraint::Length(14)]);
-    let mut h_state = TableState::default().with_selected(Some(app.autoeq_sel.min(app.autoeq_hits.len().saturating_sub(1))));
-    f.render_stateful_widget(hit_table, a_chunks[1], &mut h_state);
-
+    let mut state = TableState::default().with_selected(Some(app.preset_sel.min(app.preset_names.len().saturating_sub(1))));
+    f.render_stateful_widget(table, area, &mut state);
     let mut h = app.hit.get();
-    h.presets_rect = cols[0];
-    h.presets_off = p_state.offset();
-    h.autoeq_rect = a_chunks[1];
-    h.autoeq_off = h_state.offset();
+    h.presets_rect = area;
+    h.presets_off = state.offset();
     app.hit.set(h);
 }
 
@@ -454,7 +418,7 @@ fn draw_outputs_tab(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(62), Constraint::Percentage(38)])
+        .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
         .split(area);
 
     let rows: Vec<Row> = app
@@ -463,53 +427,60 @@ fn draw_outputs_tab(f: &mut Frame, area: Rect, app: &App) {
         .enumerate()
         .map(|(i, o)| {
             let sel = i == app.out_sel;
-            let bound = app.device_profiles.get(&o.uid).cloned().unwrap_or_default();
+            let corr = match app.corrections.get(&o.uid) {
+                Some(c) if c.enabled => c.name.clone(),
+                Some(c) => format!("{} (off)", c.name),
+                None => "–".into(),
+            };
+            let bound = app.device_profiles.get(&o.uid).map(|p| format!("⇄ {p}")).unwrap_or_default();
             let style = if sel { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
-            Row::new([
-                Cell::from(if o.is_default { "●" } else { " " }),
-                Cell::from(o.name.clone()),
-                Cell::from(if bound.is_empty() { "–".into() } else { format!("⇄ {bound}") }),
-            ])
-            .style(style)
+            Row::new([Cell::from(if o.is_default { "●" } else { " " }), Cell::from(o.name.clone()), Cell::from(corr), Cell::from(bound)]).style(style)
         })
         .collect();
-    let table = Table::new(rows, [Constraint::Length(2), Constraint::Min(18), Constraint::Length(20)]).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_type(th.border_type)
-            .border_style(Style::default().fg(th.border_active))
-            .title(" Outputs "),
+    let widths = if app.device_profiles.is_empty() {
+        vec![Constraint::Length(2), Constraint::Fill(3), Constraint::Fill(2)]
+    } else {
+        vec![Constraint::Length(2), Constraint::Fill(3), Constraint::Fill(2), Constraint::Fill(2)]
+    };
+    let table = Table::new(rows, widths).block(
+        Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Outputs "),
     );
     let mut state = TableState::default().with_selected(Some(app.out_sel.min(app.outputs.len().saturating_sub(1))));
     f.render_stateful_widget(table, cols[0], &mut state);
 
-    let mut h = app.hit.get();
-    h.outputs_rect = cols[0];
-    h.outputs_off = state.offset();
-    app.hit.set(h);
-
-    let diag_block = Block::default()
+    let block = Block::default()
         .borders(Borders::ALL)
         .border_type(th.border_type)
         .border_style(Style::default().fg(th.border_idle))
-        .title(" Engine & UI ");
-    let inner = diag_block.inner(cols[1]);
-    f.render_widget(diag_block, cols[1]);
-    let (uid, sr, cb, unsup) = app
-        .status
-        .as_ref()
-        .map(|s| (s.output_uid.as_str(), s.sample_rate, s.callbacks, s.unsupported))
-        .unwrap_or(("–", 0.0, 0, 0));
-    let lines = vec![
-        Line::from(format!("UID: {uid}")),
-        Line::from(format!("Sample rate: {:.0} Hz", sr)),
-        Line::from(format!("Callbacks: {cb} (skip {unsup})")),
-        Line::from(format!("Theme: {} (T cycle)", app.theme.kind.name())),
-        Line::from(format!("Auto-Preamp: {}", if app.settings.auto_preamp { "ON" } else { "OFF" })),
-        Line::from(format!("Device bindings: {}", app.device_profiles.len())),
-        Line::from(format!("Undo stack: {}", app.undo.len())),
-    ];
-    f.render_widget(Paragraph::new(lines).style(Style::default().fg(th.fg)), inner);
+        .title(format!(" Correction: {} ", current_output_name(app)));
+    let inner = block.inner(cols[1]);
+    f.render_widget(block, cols[1]);
+
+    let cur = app.settings.correction.as_ref();
+    let first = match cur {
+        Some(c) => Line::from(vec![
+            Span::styled(if c.enabled { "[x] " } else { "[ ] " }, Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(c.name.clone(), Style::default().fg(if c.enabled { th.fg } else { th.muted }).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("  {} filters", c.bands.len()), Style::default().fg(th.muted)),
+        ]),
+        None => Line::styled("No correction", Style::default().fg(th.muted)),
+    };
+    let mut lib: Vec<Span> = vec![Span::styled("Library: ", Style::default().fg(th.muted))];
+    for name in app.library.keys() {
+        let on = cur.is_some_and(|c| c.name == *name);
+        lib.push(Span::styled(name.clone(), if on { Style::default().fg(th.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(th.fg) }));
+        lib.push(Span::styled(" · ", Style::default().fg(th.muted)));
+    }
+    lib.push(Span::styled("(none)", if cur.is_none() { Style::default().fg(th.accent).add_modifier(Modifier::BOLD) } else { Style::default().fg(th.fg) }));
+    let hint = keymap::hint_for(Ctx::Outputs, &[Action::Toggle, Action::Pick, Action::AutoEq, Action::Import, Action::Delete]);
+    let lines = vec![first, Line::from(lib), Line::raw(""), Line::styled(hint, Style::default().fg(th.muted))];
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+
+    let mut h = app.hit.get();
+    h.outputs_rect = cols[0];
+    h.outputs_off = state.offset();
+    h.correction_rect = inner;
+    app.hit.set(h);
 }
 
 fn draw_master_inspector(f: &mut Frame, area: Rect, app: &App) {
@@ -553,7 +524,10 @@ fn draw_master_inspector(f: &mut Frame, area: Rect, app: &App) {
     if app.comparing() {
         lines.push(Line::from(vec![
             Span::styled("Compare ", Style::default().fg(th.muted)),
-            Span::styled(if app.ab_is_b { "B" } else { "A" }, Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{:?}{}", app.compare.unwrap_or(crate::proto::Slot::A), if app.match_loudness { " (level-matched)" } else { "" }),
+                Style::default().fg(th.accent).add_modifier(Modifier::BOLD),
+            ),
         ]));
     }
     let mut h = app.hit.get();
@@ -580,14 +554,8 @@ fn draw_compact_master(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
-    let left_hint = match app.tab {
-        Tab::Eq => " ↑↓ band · Enter edit · Space on/off · a add · v view",
-        Tab::Effects => " ↑↓ effect · ←→ adjust · Space on/off · a add",
-        Tab::Apps => " ↑↓ app · ←→ volume · m mute · 0 reset",
-        Tab::Presets => " ↑↓ preset · Enter load · s save · / headphones",
-        Tab::Outputs => " ↑↓ output · Enter use · a auto-preset",
-    };
-    let right_hint = " : commands · ? help ";
+    let left_hint = format!(" {}", keymap::footer_hint(&tab_chain(app)));
+    let right_hint = format!(" {} ", keymap::hint_for(Ctx::Global, &[Action::Palette, Action::Help]));
     let max_left = (area.width as usize).saturating_sub(right_hint.chars().count());
     let truncated_left: String = if left_hint.chars().count() > max_left {
         format!("{}…", left_hint.chars().take(max_left.saturating_sub(1)).collect::<String>())
@@ -627,36 +595,41 @@ pub fn edit_label(app: &App, kind: EditKind) -> String {
     }
 }
 
+fn prompt_box(f: &mut Frame, area: Rect, app: &App, title: &str, text: String, hint: &str) {
+    let th = app.theme;
+    let r = centered(area, 64, 5);
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(vec![Line::from(text), Line::styled(format!(" {hint}"), Style::default().fg(th.muted))])
+            .block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(title.to_string())),
+        r,
+    );
+}
+
 fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
     let Some(modal) = &app.modal else { return };
+    let ok_cancel = keymap::hint_for(Ctx::Prompt, &[Action::Apply, Action::Cancel]);
     match modal {
         Modal::Help => {
-            let r = centered(area, 78, 25);
+            let r = centered(area, 86, area.height.saturating_sub(2));
             f.render_widget(Clear, r);
-            let lines = vec![
-                Line::styled(" Global & Vim Motions (All Tabs)", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
-                Line::from("  1-5 / gt gT Tab Switch tab · Ctrl+q / Ctrl+c / :q quit (Esc cancels)"),
-                Line::from("  gg / G / ^d ^u  Jump top/bottom · Half-page jump or ±3 dB EQ gain"),
-                Line::from("  :               Commands: type to filter, ↑↓ pick, Tab complete, Enter run"),
-                Line::from("  b / A / C       Bypass / Toggle A-B / Copy current to other A-B slot"),
-                Line::from("  u / Ctrl+r      Undo / Redo (500ms coalesced, 50 steps)"),
-                Line::from("  p / s / o / T   Quick Preset / Save / Quick Output / Cycle Theme"),
-                Line::from("  +/- P x <> () M Master: Preamp / AutoPre / Balance / Limiter"),
-                Line::from("  z / w / Ctrl+l  Zoom dB range / Cycle FFT / Clear CLIP"),
-                Line::styled(" Tab 1 — EQ", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
-                Line::from("  hjkl H/L / 0    Select & ±0.5/±2.0 dB · 0 zeros band gain"),
-                Line::from("  f/F q/Q t c S   Freq / Q / Type / Channel / Real DSP Solo"),
-                Line::from("  Enter / E / Spc Edit Gain→Freq→Q (E = Freq) / Toggle band"),
-                Line::from("  a yy Y dd v n/N Add / Yank / Paste / Delete / Graphic / Preset / R Reset"),
-                Line::styled(" Tab 2 — FX · Tab 3 — Apps · Tab 4 — Presets · Tab 5 — Outputs", Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
-                Line::from("  FX: a / add FX · H/L 5× · yy/Y yank/paste · [/] J/K param · {/} move"),
-                Line::from("  Presets: / filter/AutoEq · Enter load · e EQ · f FX · L lock FX"),
-                Line::from("  Modals: Ctrl+n/p or Ctrl+j/k navigate filtered lists"),
-                Line::styled(" Press Esc or ? to close", Style::default().fg(th.muted)),
-            ];
+            let all: Vec<Line> = keymap::help_lines(&help_chain(app))
+                .into_iter()
+                .map(|l| match l {
+                    HelpLine::Header(t) => Line::styled(format!(" {t}"), Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+                    HelpLine::Row(k, h) => Line::from(vec![Span::styled(format!("  {k:<20}"), Style::default().fg(th.fg).add_modifier(Modifier::BOLD)), Span::styled(h, Style::default().fg(th.fg))]),
+                })
+                .collect();
+            let vis = r.height.saturating_sub(2) as usize;
+            let start = app.help_scroll.min(all.len().saturating_sub(vis));
+            let mut hit = app.hit.get();
+            hit.help_rows = vis;
+            app.hit.set(hit);
+            let lines: Vec<Line> = all.into_iter().skip(start).take(vis).collect();
+            let title = format!(" Keys · {} ", keymap::hint_for(Ctx::Help, &[Action::Next, Action::Prev, Action::Cancel]));
             f.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" eqx Keybindings ")),
+                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(title)),
                 r,
             );
         }
@@ -664,7 +637,7 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
             let matches = palette_matches(buf);
             let shown = matches.len().min(8);
             let h = (shown as u16 + 3).min(area.height);
-            let w = area.width.min(76);
+            let w = area.width.min(80);
             let r = Rect { x: area.x, y: area.y + area.height.saturating_sub(h), width: w, height: h };
             let sel = app.cmd_sel.map(|i| i.min(matches.len().saturating_sub(1)));
             let mut lines = vec![Line::from(vec![
@@ -672,131 +645,50 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 Span::styled(format!("{buf}_"), Style::default().fg(th.fg)),
             ])];
             let start = sel.map_or(0, |i| i.saturating_sub(shown.saturating_sub(1)));
-            for (i, c) in matches.iter().enumerate().skip(start).take(shown) {
+            for (i, (bind, c)) in matches.iter().enumerate().skip(start).take(shown) {
                 let on = Some(i) == sel;
                 let base = if on { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
+                let keys = keymap::show_keys(bind);
                 lines.push(Line::from(vec![
                     Span::styled(format!(" {:<8}", c.name), base.fg(if on { th.accent } else { th.fg }).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!(" {:<26}", c.args), base.fg(th.muted)),
-                    Span::styled(format!(" {}", c.about), base),
+                    Span::styled(format!(" {:<15}", c.args), base.fg(th.muted)),
+                    Span::styled(format!(" {:<6}", keys), base.fg(th.muted)),
+                    Span::styled(format!(" {}", bind.help), base),
                 ]));
             }
+            let title = format!(" Commands · {} ", keymap::hint_for(Ctx::Prompt, &[Action::Next, Action::Prev, Action::Complete, Action::Apply]));
             f.render_widget(Clear, r);
             f.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Commands · ↑↓ pick · Tab complete · Enter run ")),
+                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(title)),
                 r,
             );
         }
-        Modal::SavePreset(buf) => {
-            let r = centered(area, 48, 5);
-            f.render_widget(Clear, r);
-            f.render_widget(
-                Paragraph::new(vec![
-                    Line::from(format!(" Name: {buf}_")),
-                    Line::styled(" Enter save · Esc cancel", Style::default().fg(th.muted)),
-                ])
-                .block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Save Preset ")),
-                r,
-            );
-        }
+        Modal::SavePreset(buf) => prompt_box(f, area, app, " Save preset ", format!(" Name: {buf}_"), &ok_cancel),
+        Modal::Import(buf) => prompt_box(f, area, app, format!(" Import ParametricEQ.txt → {} ", current_output_name(app)).as_str(), format!(" Path: {buf}_"), &ok_cancel),
         Modal::Edit(e) => {
-            let r = centered(area, 54, 5);
-            f.render_widget(Clear, r);
-            let tab_hint = if app.tab == Tab::Eq { " · Tab next field" } else { "" };
-            f.render_widget(
-                Paragraph::new(vec![
-                    Line::from(format!(" {}: {}_", edit_label(app, e.kind), e.buf)),
-                    Line::styled(format!(" Enter apply · Esc cancel{tab_hint}"), Style::default().fg(th.muted)),
-                ])
-                .block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Edit Value ")),
-                r,
-            );
-        }
-        Modal::AddEffect { sel, filter } => {
-            let filtered: Vec<&str> = EffectSpec::KINDS.into_iter().filter(|n| filter.is_empty() || n.to_ascii_lowercase().contains(&filter.to_ascii_lowercase())).collect();
-            let r = centered(area, 64, 19);
-            f.render_widget(Clear, r);
-            let vis = r.height.saturating_sub(3) as usize;
-            let s = (*sel).min(filtered.len().saturating_sub(1));
-            let start = s.saturating_sub(vis.saturating_sub(1)).min(filtered.len().saturating_sub(vis));
-            let mut lines = vec![Line::styled(format!(" Filter: {filter}_"), Style::default().fg(th.accent))];
-            for (i, n) in filtered.iter().enumerate().skip(start).take(vis) {
-                let st = if i == s { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
-                lines.push(Line::styled(format!(" {n} "), st));
-            }
-            f.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Add Effect (type filter · Enter add) ")),
-                r,
-            );
-        }
-        Modal::QuickPreset { filter, sel, scope } => {
-            let all = if app.preset_names.is_empty() { presets::list() } else { app.preset_names.clone() };
-            let filtered: Vec<String> = all
-                .into_iter()
-                .filter(|n| filter.is_empty() || n.to_ascii_lowercase().contains(&filter.to_ascii_lowercase()))
-                .collect();
-            let r = centered(area, 56, 18);
-            f.render_widget(Clear, r);
-            let vis = r.height.saturating_sub(3) as usize;
-            let s = (*sel).min(filtered.len().saturating_sub(1));
-            let start = s.saturating_sub(vis.saturating_sub(1)).min(filtered.len().saturating_sub(vis));
-            let mut lines = vec![Line::styled(format!(" Filter: {filter}_"), Style::default().fg(th.accent))];
-            for (i, n) in filtered.iter().enumerate().skip(start).take(vis) {
-                let st = if i == s { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
-                lines.push(Line::styled(format!(" {n} "), st));
-            }
-            let scope_lbl = match scope {
-                LoadScope::All => "All",
-                LoadScope::EqOnly => "EQ Only",
-                LoadScope::FxOnly => "FX Only",
+            let hint = if app.tab == Tab::Eq && matches!(e.kind, EditKind::Freq | EditKind::Gain | EditKind::Q) {
+                keymap::hint_for(Ctx::Prompt, &[Action::Apply, Action::Cancel, Action::Complete])
+            } else {
+                ok_cancel.clone()
             };
-            f.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(format!(" Quick Preset [{scope_lbl}] (Tab scope · Enter load) "))),
-                r,
-            );
+            prompt_box(f, area, app, " Edit value ", format!(" {}: {}_", edit_label(app, e.kind), e.buf), &hint);
         }
-        Modal::QuickOutput { items, sel } => {
-            let r = centered(area, 58, 14);
+        _ => {
+            let Some(p) = picker(app) else { return };
+            let r = centered(area, 64, 18);
             f.render_widget(Clear, r);
-            let vis = r.height.saturating_sub(2) as usize;
-            let s = (*sel).min(items.len().saturating_sub(1));
-            let start = s.saturating_sub(vis.saturating_sub(1)).min(items.len().saturating_sub(vis));
-            let lines: Vec<Line> = items
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(vis)
-                .map(|(i, o)| {
-                    let st = if i == s { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
-                    Line::styled(format!(" {} {}", if o.is_default { "●" } else { " " }, o.name), st)
-                })
-                .collect();
+            let vis = r.height.saturating_sub(3) as usize;
+            let start = p.sel.saturating_sub(vis.saturating_sub(1)).min(p.items.len().saturating_sub(vis));
+            let mut lines = vec![Line::styled(format!(" {}: {}_", p.prompt, p.filter), Style::default().fg(th.accent))];
+            for (i, (label, _)) in p.items.iter().enumerate().skip(start).take(vis) {
+                let st = if i == p.sel { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
+                lines.push(Line::styled(format!(" {label} "), st));
+            }
+            if p.items.is_empty() {
+                lines.push(Line::styled(" nothing here yet", Style::default().fg(th.muted)));
+            }
             f.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(" Switch Output Device (↑↓/kj · Enter · Esc) ")),
-                r,
-            );
-        }
-        Modal::BindDevice { name, sel, .. } => {
-            let mut choices = vec!["None (unbind)".to_string()];
-            let all = if app.preset_names.is_empty() { presets::list() } else { app.preset_names.clone() };
-            choices.extend(all);
-            let r = centered(area, 56, 16);
-            f.render_widget(Clear, r);
-            let vis = r.height.saturating_sub(2) as usize;
-            let s = (*sel).min(choices.len().saturating_sub(1));
-            let start = s.saturating_sub(vis.saturating_sub(1)).min(choices.len().saturating_sub(vis));
-            let lines: Vec<Line> = choices
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(vis)
-                .map(|(i, c)| {
-                    let st = if i == s { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
-                    Line::styled(format!(" {c} "), st)
-                })
-                .collect();
-            f.render_widget(
-                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(format!(" Bind Preset to {name} (↑↓/kj · Enter) "))),
+                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(p.title)),
                 r,
             );
         }

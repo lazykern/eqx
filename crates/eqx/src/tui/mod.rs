@@ -1,4 +1,5 @@
 pub mod input;
+pub mod keymap;
 pub mod state;
 pub mod theme;
 pub mod views;
@@ -14,14 +15,15 @@ use std::time::{Duration, Instant};
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use eqx_dsp::EqSettings;
 
-use crate::proto::{Client, Request, Status, socket_path};
-use crate::tui::input::{adopt, handle_key, handle_mouse, refresh, refresh_tab_data};
+use crate::proto::{Client, Request, StateEvent, Status, socket_path};
+use crate::tui::input::{adopt_correction, apply_state, apply_status, autoeq_results, disconnected, handle_key, handle_mouse, refresh, refresh_tab_data};
 use crate::tui::state::{App, AsyncReq, AsyncRes};
 use crate::tui::theme::load_theme;
 use crate::tui::views::draw;
 
 enum SubEvent {
     Status(Box<Status>),
+    State(Box<StateEvent>),
     Disconnected,
 }
 
@@ -30,7 +32,7 @@ fn spawn_subscriber() -> mpsc::Receiver<SubEvent> {
     std::thread::spawn(move || {
         let path = socket_path();
         loop {
-            match Client::subscribe_stream(&path) {
+            match Client::subscribe_events(&path) {
                 Ok(mut reader) => {
                     let mut line = String::new();
                     loop {
@@ -41,8 +43,13 @@ fn spawn_subscriber() -> mpsc::Receiver<SubEvent> {
                                 break;
                             }
                             Ok(_) => {
-                                if let Ok(st) = serde_json::from_str::<Status>(&line)
-                                    && tx.send(SubEvent::Status(Box::new(st))).is_err()
+                                let ev = if let Ok(ev) = serde_json::from_str::<StateEvent>(&line) {
+                                    Some(SubEvent::State(Box::new(ev)))
+                                } else {
+                                    serde_json::from_str::<Status>(&line).ok().map(|st| SubEvent::Status(Box::new(st)))
+                                };
+                                if let Some(ev) = ev
+                                    && tx.send(ev).is_err()
                                 {
                                     return;
                                 }
@@ -94,7 +101,7 @@ fn spawn_async_worker() -> (mpsc::Sender<AsyncReq>, mpsc::Receiver<AsyncRes>) {
                     Err(e) => AsyncRes::AutoEqSearch(Err(e)),
                 },
                 AsyncReq::AutoEqApply { path, name, source } => match c.call_with_timeout(&Request::AutoEqApply { path, name: name.clone(), source }, Duration::from_secs(10)) {
-                    Ok(r) if r.ok => AsyncRes::AutoEqApply { name, res: r.settings.ok_or_else(|| "no settings".into()) },
+                    Ok(r) if r.ok => AsyncRes::AutoEqApply { name, res: Ok(Box::new(r)) },
                     Ok(r) => AsyncRes::AutoEqApply { name, res: Err(r.error.unwrap_or_else(|| "apply failed".into())) },
                     Err(e) => AsyncRes::AutoEqApply { name, res: Err(e) },
                 },
@@ -146,12 +153,9 @@ pub fn run() -> i32 {
     let exit = loop {
         while let Ok(ev) = sub_rx.try_recv() {
             match ev {
+                SubEvent::State(ev) => apply_state(&mut app, *ev),
                 SubEvent::Status(st) => {
-                    if st.sample_rate > 0.0 {
-                        app.sample_rate = st.sample_rate;
-                    }
-                    app.peaks.update(&st);
-                    app.status = Some(*st);
+                    apply_status(&mut app, *st);
                     if !was_up {
                         app.last_edit = Instant::now() - Duration::from_secs(10);
                         last_refresh = Instant::now() - Duration::from_secs(10);
@@ -160,7 +164,7 @@ pub fn run() -> i32 {
                     was_up = true;
                 }
                 SubEvent::Disconnected => {
-                    app.status = None;
+                    disconnected(&mut app);
                     was_up = false;
                 }
             }
@@ -168,16 +172,11 @@ pub fn run() -> i32 {
 
         while let Ok(res) = async_rx.try_recv() {
             match res {
-                AsyncRes::AutoEqSearch(Ok(hits)) => {
-                    app.autoeq_hits = hits;
-                    app.autoeq_sel = 0;
-                    app.message = if app.autoeq_hits.is_empty() { "no matching AutoEq profiles".into() } else { String::new() };
-                }
+                AsyncRes::AutoEqSearch(Ok(hits)) => autoeq_results(&mut app, hits),
                 AsyncRes::AutoEqSearch(Err(e)) => app.message = e,
-                AsyncRes::AutoEqApply { name, res: Ok(s) } => {
-                    app.undo.push(app.settings.clone());
-                    adopt(&mut app, s);
-                    app.message = format!("applied AutoEq: {name}");
+                AsyncRes::AutoEqApply { name, res: Ok(r) } => {
+                    adopt_correction(&mut app, *r);
+                    app.message = format!("correction: {name}");
                 }
                 AsyncRes::AutoEqApply { res: Err(e), .. } => app.message = e,
             }
@@ -204,6 +203,9 @@ pub fn run() -> i32 {
         }
     };
 
+    if app.hold {
+        let _ = client.call(&Request::Hold { on: false });
+    }
     let _ = crossterm::execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     exit
