@@ -1120,14 +1120,6 @@ pub fn handle_effects_key(app: &mut App, code: KeyCode) -> bool {
             e.set_enabled(!e.enabled());
             return true;
         }
-        KeyCode::Char('e') if n > 0 => {
-            if let EffectSpec::Room(r) = &mut app.settings.effects[sel] {
-                let cur = eqx_dsp::ROOM_PRESETS.iter().position(|(_, p)| p.size == r.size && p.rt60_s == r.rt60_s).map(|i| i + 1).unwrap_or(0);
-                let (_, next) = eqx_dsp::ROOM_PRESETS[cur % eqx_dsp::ROOM_PRESETS.len()];
-                *r = eqx_dsp::RoomParams { enabled: r.enabled, ..next };
-                return true;
-            }
-        }
         KeyCode::Char('d') if n > 0 => {
             if app.confirm != Some('d') {
                 app.confirm = Some('d');

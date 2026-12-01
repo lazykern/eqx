@@ -26,7 +26,7 @@
 
 - EQ for everything your Mac plays: simple presets, a 10-band graphic EQ, or a parametric EQ with up to 64 bands and 8 filter types
 - Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt`, kept separate from your sound presets
-- Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, room reverb
+- Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener
 - Preamp up to +24 dB with a limiter, balance, per-app volume
 - Live spectrum, level-matched A/B compare, press-and-hold to hear the original
 - A menu bar menu, an editor window, a terminal UI, and a CLI, all talking to one background daemon
@@ -148,8 +148,7 @@ cargo test --workspace
 - eqx doesn't install an audio driver, so it can't appear as its own output device in System Settings, and it can't EQ your microphone for other apps.
 - Rebuilding the audio graph (an app starts playing, the output changes) causes a short dropout.
 - Dolby Atmos and other object audio reach the tap as stereo. Apple's Spatial Audio head tracking is not available.
-- Reverb is algorithmic, not convolution.
-- Bypass, A/B, EQ, preamp, balance and correction changes, adding or removing bands, toggling effects and effect levels fade over about 15 ms. Changing reverb size, decay, damping or predelay still switches instantly and can click.
+- Bypass, A/B, EQ, preamp, balance and correction changes, adding or removing bands, toggling effects and effect levels fade over about 15 ms.
 - Per-app volume handles up to 8 apps.
 - If an app holds the output open while playing silence, the watchdog may rebuild the engine (at most every 30 s, backing off to 10 min).
 

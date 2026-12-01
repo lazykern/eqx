@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use eqx_dsp::{BandParams, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, RoomParams, WidenerParams, ROOM_PRESETS};
+use eqx_dsp::{BandParams, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, WidenerParams};
 
 use crate::proto::config_dir;
 
@@ -254,20 +254,6 @@ pub fn builtin() -> Vec<(&'static str, EqSettings)> {
             "Spatial - widen",
             EqSettings { effects: vec![EffectSpec::Widener(WidenerParams { width: 1.4, ..Default::default() })], ..graphic_10_flat() },
         ),
-        (
-            "Spatial - widen and room",
-            EqSettings {
-                effects: vec![EffectSpec::Widener(WidenerParams { width: 1.3, ..Default::default() }), EffectSpec::Room(RoomParams { mix: 0.18, ..ROOM_PRESETS[1].1 })],
-                ..graphic_10_flat()
-            },
-        ),
-        (
-            "Headphones - room",
-            EqSettings {
-                effects: vec![EffectSpec::Crossfeed(Default::default()), EffectSpec::Room(RoomParams { mix: 0.15, ..ROOM_PRESETS[1].1 })],
-                ..Default::default()
-            },
-        ),
     ]
 }
 
@@ -461,8 +447,7 @@ mod tests {
         assert_eq!(s.balance, 0.1);
         let c = s.correction.as_ref().unwrap();
         assert_eq!((c.name.as_str(), c.preamp_db, c.bands.len()), ("HD 600", -6.2, 1));
-        assert_eq!(s.effects.len(), 2);
-        assert_eq!(s.effects[1], known_compressor());
+        assert_eq!(s.effects, vec![known_compressor()]);
     }
 
     #[test]
@@ -470,8 +455,7 @@ mod tests {
         let s: EqSettings = serde_json::from_str(OLD_PRESET).unwrap();
         assert_eq!(s.bands.len(), 1);
         assert_eq!(s.preamp_db, -3.0);
-        assert_eq!(s.effects.len(), 2);
-        assert_eq!(s.effects[0], EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() }));
+        assert_eq!(s.effects, vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })]);
     }
 
     #[test]

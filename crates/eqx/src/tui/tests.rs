@@ -224,13 +224,11 @@ fn effects_add_modal_edit_reorder_delete_and_global_keys_work() {
     assert!(app.settings.effects.is_empty());
 
     key(&mut app, &mut c, KeyCode::Char('a'));
-    for ch in "Room".chars() {
+    for ch in "Tube".chars() {
         key(&mut app, &mut c, KeyCode::Char(ch));
     }
     key(&mut app, &mut c, KeyCode::Enter);
-    let rt_before = app.settings.effects[0].params()[1].value;
-    key(&mut app, &mut c, KeyCode::Char('e'));
-    assert!(app.settings.effects[0].params()[1].value > rt_before);
+    assert_eq!(app.settings.effects[0].name(), "Tube");
 
     assert!(!handle_effects_key(&mut app, KeyCode::Char('d')));
     assert!(handle_effects_key(&mut app, KeyCode::Char('d')));

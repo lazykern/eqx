@@ -266,7 +266,7 @@ fn draw_effects_tab(f: &mut Frame, area: Rect, app: &App) {
             .borders(Borders::ALL)
             .border_type(th.border_type)
             .border_style(Style::default().fg(th.border_active))
-            .title(" Effects Chain (a add FX · e preset · { } move) "),
+            .title(" Effects Chain (a add FX · { } move) "),
     );
     let mut state = TableState::default().with_selected(Some(app.eff_sel.min(app.settings.effects.len().saturating_sub(1))));
     f.render_stateful_widget(left, cols[0], &mut state);
@@ -320,7 +320,7 @@ fn draw_effects_tab(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(Paragraph::new(lines), inner);
     } else {
         f.render_widget(
-            Paragraph::new("No effects active.\nPress 'a' to add Compressor, Bass, Crossfeed, Widener, Room, Exciter, Tube, Loudness or MagicBoost.")
+            Paragraph::new("No effects active.\nPress 'a' to add Compressor, Bass, Crossfeed, Widener, Exciter, Tube, Loudness or MagicBoost.")
                 .wrap(Wrap { trim: true })
                 .style(Style::default().fg(th.muted)),
             inner,
@@ -579,7 +579,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
     let left_hint = match app.tab {
         Tab::Eq => " hjkl/↑↓ · Enter edit · Space on/off · a add · d del · t type · c ch · S solo · v graph · p preset",
-        Tab::Effects => " ↑↓ fx · [/] or J/K param · ←→ adj · Enter edit · Space on/off · a add · e preset · {/} move · d del",
+        Tab::Effects => " ↑↓ fx · [/] or J/K param · ←→ adj · Enter edit · Space on/off · a add · {/} move · d del",
         Tab::Apps => " ↑↓ app · ←→ vol ±5% · Enter % · m mute · 0 100% · d clear",
         Tab::Presets => " ←→ pane · ↑↓ sel · Enter load · e EQ · f FX · L lock · s save · d del · / AutoEq",
         Tab::Outputs => " ↑↓ output · Enter set default · a bind preset · T theme",

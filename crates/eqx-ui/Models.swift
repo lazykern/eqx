@@ -77,23 +77,6 @@ struct WidenerParams: Codable, Equatable, Sendable {
     var width: Double = 1.3
 }
 
-struct RoomParams: Codable, Equatable, Sendable {
-    var enabled: Bool = true
-    var size: Double = 1.0
-    var rt60_s: Double = 0.8
-    var damping: Double = 0.45
-    var predelay_ms: Double = 8.0
-    var mix: Double = 0.2
-
-    static let presets: [(String, RoomParams)] = [
-        ("Small room", RoomParams(enabled: true, size: 0.6, rt60_s: 0.4, damping: 0.5, predelay_ms: 2.0, mix: 0.2)),
-        ("Medium room", RoomParams(enabled: true, size: 1.0, rt60_s: 0.8, damping: 0.45, predelay_ms: 8.0, mix: 0.2)),
-        ("Large hall", RoomParams(enabled: true, size: 1.8, rt60_s: 1.8, damping: 0.35, predelay_ms: 20.0, mix: 0.25)),
-        ("Concert hall", RoomParams(enabled: true, size: 2.4, rt60_s: 2.6, damping: 0.3, predelay_ms: 30.0, mix: 0.3)),
-        ("Cathedral", RoomParams(enabled: true, size: 3.0, rt60_s: 5.5, damping: 0.25, predelay_ms: 45.0, mix: 0.35)),
-    ]
-}
-
 struct ExciterParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var freq: Double = 4500.0
@@ -122,7 +105,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     case BassEnhancer(BassParams)
     case Crossfeed(CrossfeedParams)
     case Widener(WidenerParams)
-    case Room(RoomParams)
     case Exciter(ExciterParams)
     case Tube(TubeParams)
     case Loudness(LoudnessParams)
@@ -134,7 +116,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         case .BassEnhancer: return "bass"
         case .Crossfeed: return "crossfeed"
         case .Widener: return "widener"
-        case .Room: return "room"
         case .Exciter: return "exciter"
         case .Tube: return "tube"
         case .Loudness: return "loudness"
@@ -149,7 +130,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             case .BassEnhancer(let b): return b.enabled
             case .Crossfeed(let c): return c.enabled
             case .Widener(let w): return w.enabled
-            case .Room(let r): return r.enabled
             case .Exciter(let e): return e.enabled
             case .Tube(let t): return t.enabled
             case .Loudness(let l): return l.enabled
@@ -162,7 +142,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             case .BassEnhancer(var b): b.enabled = newValue; self = .BassEnhancer(b)
             case .Crossfeed(var c): c.enabled = newValue; self = .Crossfeed(c)
             case .Widener(var w): w.enabled = newValue; self = .Widener(w)
-            case .Room(var r): r.enabled = newValue; self = .Room(r)
             case .Exciter(var e): e.enabled = newValue; self = .Exciter(e)
             case .Tube(var t): t.enabled = newValue; self = .Tube(t)
             case .Loudness(var l): l.enabled = newValue; self = .Loudness(l)
@@ -181,7 +160,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         case "BassEnhancer": self = .BassEnhancer(try BassParams(from: decoder))
         case "Crossfeed": self = .Crossfeed(try CrossfeedParams(from: decoder))
         case "Widener": self = .Widener(try WidenerParams(from: decoder))
-        case "Room": self = .Room(try RoomParams(from: decoder))
         case "Exciter": self = .Exciter(try ExciterParams(from: decoder))
         case "Tube": self = .Tube(try TubeParams(from: decoder))
         case "Loudness": self = .Loudness(try LoudnessParams(from: decoder))
@@ -205,9 +183,6 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             try p.encode(to: encoder)
         case .Widener(let p):
             try c.encode("Widener", forKey: .kind)
-            try p.encode(to: encoder)
-        case .Room(let p):
-            try c.encode("Room", forKey: .kind)
             try p.encode(to: encoder)
         case .Exciter(let p):
             try c.encode("Exciter", forKey: .kind)

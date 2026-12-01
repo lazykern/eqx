@@ -694,7 +694,7 @@ enum HeadphoneNames {
 
 enum BuiltinPresets {
     static let sounds = ["Flat", "Bass boost", "Treble boost", "Vocal", "Warm", "V-shape", "Electronic", "Acoustic", "Podcast - speech", "Loudness", "Basic - bass mids treble", "Laptop speakers"]
-    static let withEffects = ["Bass enhancer", "Bass boost with enhancer", "Night - quiet loud parts", "Headphones - crossfeed", "Headphones - room", "Spatial - widen", "Spatial - widen and room"]
+    static let withEffects = ["Bass enhancer", "Bass boost with enhancer", "Night - quiet loud parts", "Headphones - crossfeed", "Spatial - widen"]
     static var all: [String] { sounds + withEffects }
 
     static func describe(_ name: String) -> String? {
@@ -715,9 +715,7 @@ enum BuiltinPresets {
         case "Bass boost with enhancer": return "Maximum low end"
         case "Night - quiet loud parts": return "Even volume for late night"
         case "Headphones - crossfeed": return "Less fatiguing on headphones"
-        case "Headphones - room": return "Like speakers in a room"
         case "Spatial - widen": return "Wider stereo"
-        case "Spatial - widen and room": return "Wide with room ambience"
         default: return nil
         }
     }
