@@ -333,7 +333,6 @@ fn sample_rate(state: &DaemonState) -> f64 {
     state.engine.as_ref().map(|e| e.sample_rate).filter(|r| *r > 0.0).unwrap_or(48_000.0)
 }
 
-/// Rough perceived level of the EQ curve in dB, averaged over 100 Hz to 8 kHz on a log scale.
 fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
     if s.bypass {
         return 0.0;
@@ -349,7 +348,6 @@ fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
     s.effective_preamp_db(sr) + sum / N as f64
 }
 
-/// Lowers `s` to the loudness of `other` when it is the louder of the two.
 fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
     if s.bypass || other.bypass {
         return;
@@ -364,7 +362,6 @@ fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
     }
 }
 
-/// What the engine plays for the given persisted settings under the current hold/compare modes.
 fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
     let mut s = persisted.clone();
     if state.sync.hold {
@@ -474,7 +471,7 @@ fn reset(state: &mut DaemonState, scope: ResetScope) -> Response {
 fn stale_keys(state: &DaemonState, patch: &serde_json::Value, base_rev: u64) -> bool {
     let Some(obj) = patch.as_object() else { return false };
     let newer = |k: &str| state.sync.key_revs.get(k).is_some_and(|r| *r > base_rev);
-    obj.keys().any(|k| newer(k)) || (obj.contains_key("bands") && !obj.contains_key("solo_band") && newer("solo_band"))
+    obj.keys().any(|k| k != "correction" && newer(k)) || (obj.contains_key("bands") && !obj.contains_key("solo_band") && newer("solo_band"))
 }
 
 fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
@@ -651,6 +648,7 @@ fn run_loop() -> i32 {
     }
 
     let mut layout: Layout = desired_layout(&volumes, &list_audio_processes());
+    let rev_seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let mut state = DaemonState {
         settings: settings.clone(),
         persisted: settings.clone(),
@@ -662,10 +660,10 @@ fn run_loop() -> i32 {
         corrections,
         library,
         active_layout: layout.clone(),
-        status: Status::default(),
+        status: Status { rev: rev_seed, ..Default::default() },
         last_ui_activity: Instant::now() - Duration::from_secs(10),
         current_dirty: false,
-        sync: SyncState::default(),
+        sync: SyncState { rev: rev_seed, ..Default::default() },
     };
 
     let mut watchdog = Watchdog::new(Instant::now());
@@ -1380,6 +1378,17 @@ mod tests {
         let now = state.sync.rev;
         assert!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":2},"base_rev":now})).ok);
         assert!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"preamp_db":3}})).ok, "sets without base_rev are never rejected");
+    }
+
+    #[test]
+    fn a_correction_change_never_makes_a_full_object_set_stale() {
+        let mut state = state_with(current());
+        let base = state.sync.rev;
+        let s = EqSettings { correction: Some(corr("HD 800")), ..state.persisted.clone() };
+        assert!(apply_settings(&mut state, s, None).ok);
+        assert!(state.sync.rev > base);
+        let full = serde_json::json!({"cmd":"set","settings":json(&current()),"base_rev":base});
+        assert!(call(&mut state, full).ok, "set never changes the correction, so it cannot conflict with one");
     }
 
     #[test]
