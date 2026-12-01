@@ -1137,8 +1137,11 @@ fn eq_type_follows_the_daemon_and_an_old_daemon_is_classified_locally() {
     let ev = StateEvent { proto: PROTO_VERSION, eq_type: EqType::Parametric, ..frame(3, presets::graphic_10_flat()) };
     apply_state(&mut app, ev);
     assert_eq!(app.eq_type_label(), "Parametric");
-    apply_status(&mut app, Status { proto: PROTO_VERSION, eq_type: EqType::Graphic15, ..Default::default() });
+    apply_status(&mut app, Status { proto: PROTO_VERSION, eq_type: EqType::Graphic15, rev: 2, ..Default::default() });
+    assert_eq!(app.eq_type, EqType::Parametric, "a meter frame older than the state is ignored");
+    apply_status(&mut app, Status { proto: PROTO_VERSION, eq_type: EqType::Graphic15, rev: 3, ..Default::default() });
     assert_eq!(app.eq_type, EqType::Graphic15);
+    app.rev = 0;
     apply_status(&mut app, Status::default());
     assert_eq!(app.proto, 0);
     assert_eq!(app.eq_type_label(), "Graphic 10", "no proto: the bands decide");

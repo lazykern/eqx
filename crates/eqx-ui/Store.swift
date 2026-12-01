@@ -220,7 +220,7 @@ final class EqxStore {
 
     private func applyStatus(_ st: Status) {
         status = st
-        if busy { daemonProto = st.proto ?? 0 } else { adoptEq(type: st.eq_type, slots: st.eq_slots, proto: st.proto) }
+        if !busy && (st.rev ?? 0) >= rev { adoptEq(type: st.eq_type, slots: st.eq_slots, proto: st.proto) } else { daemonProto = st.proto ?? 0 }
         applyHealth(engine: st.engine, callsBypass: st.calls_bypass, calls: st.calls, deviceBypass: st.device_bypass)
         if st.output_uid != lastOutputUid {
             lastOutputUid = st.output_uid

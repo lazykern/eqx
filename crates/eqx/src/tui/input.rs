@@ -154,7 +154,11 @@ pub fn apply_status(app: &mut App, st: Status) {
         app.sample_rate = st.sample_rate;
     }
     app.peaks.update(&st);
-    adopt_eq(app, st.proto, st.eq_type, st.eq_slots.clone());
+    if st.rev >= app.rev {
+        adopt_eq(app, st.proto, st.eq_type, st.eq_slots.clone());
+    } else {
+        app.proto = st.proto;
+    }
     app.hold = st.hold;
     app.compare = st.compare;
     app.engine = st.engine.clone();

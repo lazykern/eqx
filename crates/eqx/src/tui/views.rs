@@ -78,6 +78,7 @@ fn draw_compact(f: &mut Frame, area: Rect, app: &App) {
         .unwrap_or("Custom");
     let info = Line::from(vec![
         Span::styled(format!(" {preset} "), Style::default().fg(th.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{}  ", app.eq_type_label()), Style::default().fg(th.accent)),
         Span::styled(
             format!("preamp {:+.1} dB  {}", app.settings.effective_preamp_db(app.sample_rate), if app.device_bypass { "[OFF FOR THIS OUTPUT]" } else if app.settings.bypass { "[BYPASS]" } else { "[ON]" }),
             Style::default().fg(if app.settings.bypass || app.device_bypass { th.warn } else { th.fg }),
