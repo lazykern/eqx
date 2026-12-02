@@ -68,7 +68,7 @@ cd ..
 
 ## Using it
 
-**Menu bar.** Turn eqx on or off, pick the output, headphone correction and preset, toggle effects, and set app volumes. Shortcuts that work from anywhere: ⌃⌥⌘E turns eqx on or off, hold ⌃⌥⌘H to hear the original, ⌃⌥⌘B starts A/B compare or switches between A and B.
+**Menu bar.** Turn eqx on or off, pick the output, headphone correction and preset, toggle effects, and set app volumes. Shortcuts that work from anywhere: hold ⌃⌥⌘H to hear the original, ⌃⌥⌘B starts A/B compare or switches between A and B.
 
 **Editor window** (Open eqx… in the menu):
 

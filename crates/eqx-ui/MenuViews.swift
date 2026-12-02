@@ -25,7 +25,7 @@ struct MenuHeaderView: View {
                     .toggleStyle(MenuSwitchStyle())
                     .labelsHidden()
                     .disabled(!store.connected)
-                    .help("Turn eqx on or off (⌃⌥⌘E)")
+                    .help("Turn eqx on or off")
             }
             ForEach(store.notices) { NoticeLine(notice: $0) }
         }

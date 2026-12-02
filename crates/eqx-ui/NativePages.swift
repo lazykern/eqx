@@ -573,7 +573,6 @@ struct NativeSettingsPage: View {
     @State private var customColor = Color.orange
 
     private let keys: [(String, String)] = [
-        ("Turn eqx on or off, from any app", "⌃⌥⌘E"),
         ("Go to a page", "⌘1–5"),
         ("Settings", "⌘,"),
         ("Hold to hear the original", "Space"),

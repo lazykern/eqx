@@ -149,6 +149,7 @@ extension EffectSpec {
                 EffectParam(label: "Mix", value: p.mix, range: 0...1, advanced: true, display: pct) { s, v in if case .Compressor(var c) = s { c.mix = v; s = .Compressor(c) } },
                 EffectParam(label: "RMS mode", value: p.rms_mode ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .Compressor(var c) = s { c.rms_mode = v >= 0.5; s = .Compressor(c) } },
                 EffectParam(label: "Sidechain HPF", value: p.sc_hpf_hz, range: 20...500, advanced: true, display: { $0 <= 20.5 ? "Off" : formatHz($0) }) { s, v in if case .Compressor(var c) = s { c.sc_hpf_hz = v; s = .Compressor(c) } },
+                EffectParam(label: "Sidechain LPF", value: p.sc_lpf_hz, range: 1000...20000, advanced: true, display: { $0 >= 19500 ? "Off" : formatHz($0) }) { s, v in if case .Compressor(var c) = s { c.sc_lpf_hz = v; s = .Compressor(c) } },
             ]
         case .BassEnhancer(let p):
             return [
@@ -192,6 +193,8 @@ extension EffectSpec {
                 EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .Loudness(var c) = s { c.amount = v; s = .Loudness(c) } },
                 EffectParam(label: "Bass bias", value: p.bass_bias, range: 0...1, advanced: true, display: pct) { s, v in if case .Loudness(var c) = s { c.bass_bias = v; s = .Loudness(c) } },
                 EffectParam(label: "Treble bias", value: p.treble_bias, range: 0...1, advanced: true, display: pct) { s, v in if case .Loudness(var c) = s { c.treble_bias = v; s = .Loudness(c) } },
+                EffectParam(label: "Bass corner", value: p.bass_freq, range: 40...200, advanced: true, display: { formatHz($0) }) { s, v in if case .Loudness(var c) = s { c.bass_freq = v; s = .Loudness(c) } },
+                EffectParam(label: "Output trim", value: p.output_db, range: -12...6, advanced: true, display: db) { s, v in if case .Loudness(var c) = s { c.output_db = v; s = .Loudness(c) } },
             ]
         case .MagicBoost(let p):
             return [
@@ -215,17 +218,24 @@ extension EffectSpec {
                 EffectParam(label: "Damping", value: p.damping, range: 0...1, advanced: true, display: pct) { s, v in if case .Reverb(var c) = s { c.damping = v; s = .Reverb(c) } },
                 EffectParam(label: "Width", value: p.width, range: 0...1, advanced: true, display: pct) { s, v in if case .Reverb(var c) = s { c.width = v; s = .Reverb(c) } },
                 EffectParam(label: "Pre-delay", value: p.pre_delay_ms, range: 0...80, advanced: true, display: ms) { s, v in if case .Reverb(var c) = s { c.pre_delay_ms = v; s = .Reverb(c) } },
+                EffectParam(label: "Low cut", value: p.low_cut_hz, range: 20...500, advanced: true, display: { $0 <= 20.5 ? "Off" : formatHz($0) }) { s, v in if case .Reverb(var c) = s { c.low_cut_hz = v; s = .Reverb(c) } },
+                EffectParam(label: "High cut", value: p.high_cut_hz, range: 2000...20000, advanced: true, display: { $0 >= 19500 ? "Off" : formatHz($0) }) { s, v in if case .Reverb(var c) = s { c.high_cut_hz = v; s = .Reverb(c) } },
             ]
         case .AutoGain(let p):
             return [
                 EffectParam(label: "Target LUFS", value: p.target_lufs, range: -30...(-6), display: { String(format: "%.1f LUFS", $0) }) { s, v in if case .AutoGain(var c) = s { c.target_lufs = v; s = .AutoGain(c) } },
                 EffectParam(label: "Max boost", value: p.max_boost_db, range: 0...18, display: db) { s, v in if case .AutoGain(var c) = s { c.max_boost_db = v; s = .AutoGain(c) } },
+                EffectParam(label: "Max cut", value: p.max_cut_db, range: 0...24, advanced: true, display: db) { s, v in if case .AutoGain(var c) = s { c.max_cut_db = v; s = .AutoGain(c) } },
+                EffectParam(label: "Silence gate", value: p.silence_db, range: -80...(-20), advanced: true, display: db) { s, v in if case .AutoGain(var c) = s { c.silence_db = v; s = .AutoGain(c) } },
                 EffectParam(label: "Speed", value: p.speed, range: 0...1, advanced: true, display: pct) { s, v in if case .AutoGain(var c) = s { c.speed = v; s = .AutoGain(c) } },
             ]
         case .StereoUtil(let p):
             return [
                 EffectParam(label: "Mono sum", value: p.mono ? 1 : 0, range: 0...1, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.mono = v >= 0.5; s = .StereoUtil(c) } },
                 EffectParam(label: "Swap L/R", value: p.swap_lr ? 1 : 0, range: 0...1, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.swap_lr = v >= 0.5; s = .StereoUtil(c) } },
+                EffectParam(label: "Balance", value: p.balance, range: -1...1, display: { TeFormat.balance($0, compact: true) }) { s, v in if case .StereoUtil(var c) = s { c.balance = v; s = .StereoUtil(c) } },
+                EffectParam(label: "Mid gain", value: p.mid_db, range: -12...12, advanced: true, display: db) { s, v in if case .StereoUtil(var c) = s { c.mid_db = v; s = .StereoUtil(c) } },
+                EffectParam(label: "Side gain", value: p.side_db, range: -12...12, advanced: true, display: db) { s, v in if case .StereoUtil(var c) = s { c.side_db = v; s = .StereoUtil(c) } },
                 EffectParam(label: "Invert L", value: p.invert_l ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.invert_l = v >= 0.5; s = .StereoUtil(c) } },
                 EffectParam(label: "Invert R", value: p.invert_r ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.invert_r = v >= 0.5; s = .StereoUtil(c) } },
                 EffectParam(label: "Delay L", value: p.delay_l_ms, range: 0...20, advanced: true, display: ms) { s, v in if case .StereoUtil(var c) = s { c.delay_l_ms = v; s = .StereoUtil(c) } },

@@ -117,7 +117,7 @@ struct SidebarFooter: View {
                     .labelsHidden()
                     .disabled(!store.connected)
             }
-            .help("Turn eqx on or off (⌃⌥⌘E)")
+            .help("Turn eqx on or off")
             if store.connected {
                 VStack(alignment: .leading, spacing: 3) {
                     OutputMenu(store: store)

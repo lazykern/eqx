@@ -41,7 +41,7 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 10) {
                 point("slider.vertical.3", "Sound", "Pick a style like Bass boost or Vocal, or shape it yourself.")
                 point("headphones", "Headphone correction (optional)", "Even out your headphones' built-in coloration using measurements of thousands of models.")
-                point("menubar.rectangle", "Menu bar", "Everyday controls live in the menu bar. Press ⌃⌥⌘E anywhere to turn eqx on or off.")
+                point("menubar.rectangle", "Menu bar", "Everyday controls live in the menu bar.")
             }
             .padding(.top, 8)
             if !store.connected {

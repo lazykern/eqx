@@ -85,6 +85,7 @@ struct CompressorParams: Codable, Equatable, Sendable {
     var mix: Double = 1.0
     var rms_mode: Bool = false
     var sc_hpf_hz: Double = 20.0
+    var sc_lpf_hz: Double = 20000.0
 
     init(
         enabled: Bool = true,
@@ -96,7 +97,8 @@ struct CompressorParams: Codable, Equatable, Sendable {
         knee_db: Double = 0.0,
         mix: Double = 1.0,
         rms_mode: Bool = false,
-        sc_hpf_hz: Double = 20.0
+        sc_hpf_hz: Double = 20.0,
+        sc_lpf_hz: Double = 20000.0
     ) {
         self.enabled = enabled
         self.threshold_db = threshold_db
@@ -108,6 +110,7 @@ struct CompressorParams: Codable, Equatable, Sendable {
         self.mix = mix
         self.rms_mode = rms_mode
         self.sc_hpf_hz = sc_hpf_hz
+        self.sc_lpf_hz = sc_lpf_hz
     }
 
     init(from decoder: Decoder) throws {
@@ -122,6 +125,7 @@ struct CompressorParams: Codable, Equatable, Sendable {
         mix = try c.decodeIfPresent(Double.self, forKey: .mix) ?? 1.0
         rms_mode = try c.decodeIfPresent(Bool.self, forKey: .rms_mode) ?? false
         sc_hpf_hz = try c.decodeIfPresent(Double.self, forKey: .sc_hpf_hz) ?? 20.0
+        sc_lpf_hz = try c.decodeIfPresent(Double.self, forKey: .sc_lpf_hz) ?? 20000.0
     }
 }
 
@@ -271,12 +275,16 @@ struct LoudnessParams: Codable, Equatable, Sendable {
     var amount: Double = 0.5
     var bass_bias: Double = 0.5
     var treble_bias: Double = 0.5
+    var bass_freq: Double = 90.0
+    var output_db: Double = 0.0
 
-    init(enabled: Bool = true, amount: Double = 0.5, bass_bias: Double = 0.5, treble_bias: Double = 0.5) {
+    init(enabled: Bool = true, amount: Double = 0.5, bass_bias: Double = 0.5, treble_bias: Double = 0.5, bass_freq: Double = 90.0, output_db: Double = 0.0) {
         self.enabled = enabled
         self.amount = amount
         self.bass_bias = bass_bias
         self.treble_bias = treble_bias
+        self.bass_freq = bass_freq
+        self.output_db = output_db
     }
 
     init(from decoder: Decoder) throws {
@@ -285,6 +293,8 @@ struct LoudnessParams: Codable, Equatable, Sendable {
         amount = try c.decodeIfPresent(Double.self, forKey: .amount) ?? 0.5
         bass_bias = try c.decodeIfPresent(Double.self, forKey: .bass_bias) ?? 0.5
         treble_bias = try c.decodeIfPresent(Double.self, forKey: .treble_bias) ?? 0.5
+        bass_freq = try c.decodeIfPresent(Double.self, forKey: .bass_freq) ?? 90.0
+        output_db = try c.decodeIfPresent(Double.self, forKey: .output_db) ?? 0.0
     }
 }
 
@@ -348,14 +358,18 @@ struct ReverbParams: Codable, Equatable, Sendable {
     var width: Double = 0.8
     var mix: Double = 0.2
     var pre_delay_ms: Double = 10.0
+    var low_cut_hz: Double = 20.0
+    var high_cut_hz: Double = 16000.0
 
-    init(enabled: Bool = true, room_size: Double = 0.45, damping: Double = 0.5, width: Double = 0.8, mix: Double = 0.2, pre_delay_ms: Double = 10.0) {
+    init(enabled: Bool = true, room_size: Double = 0.45, damping: Double = 0.5, width: Double = 0.8, mix: Double = 0.2, pre_delay_ms: Double = 10.0, low_cut_hz: Double = 20.0, high_cut_hz: Double = 16000.0) {
         self.enabled = enabled
         self.room_size = room_size
         self.damping = damping
         self.width = width
         self.mix = mix
         self.pre_delay_ms = pre_delay_ms
+        self.low_cut_hz = low_cut_hz
+        self.high_cut_hz = high_cut_hz
     }
 
     init(from decoder: Decoder) throws {
@@ -366,6 +380,8 @@ struct ReverbParams: Codable, Equatable, Sendable {
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0.8
         mix = try c.decodeIfPresent(Double.self, forKey: .mix) ?? 0.2
         pre_delay_ms = try c.decodeIfPresent(Double.self, forKey: .pre_delay_ms) ?? 10.0
+        low_cut_hz = try c.decodeIfPresent(Double.self, forKey: .low_cut_hz) ?? 20.0
+        high_cut_hz = try c.decodeIfPresent(Double.self, forKey: .high_cut_hz) ?? 16000.0
     }
 }
 
@@ -373,12 +389,16 @@ struct AutoGainParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var target_lufs: Double = -18.0
     var max_boost_db: Double = 9.0
+    var max_cut_db: Double = 18.0
+    var silence_db: Double = -55.0
     var speed: Double = 0.5
 
-    init(enabled: Bool = true, target_lufs: Double = -18.0, max_boost_db: Double = 9.0, speed: Double = 0.5) {
+    init(enabled: Bool = true, target_lufs: Double = -18.0, max_boost_db: Double = 9.0, max_cut_db: Double = 18.0, silence_db: Double = -55.0, speed: Double = 0.5) {
         self.enabled = enabled
         self.target_lufs = target_lufs
         self.max_boost_db = max_boost_db
+        self.max_cut_db = max_cut_db
+        self.silence_db = silence_db
         self.speed = speed
     }
 
@@ -387,6 +407,8 @@ struct AutoGainParams: Codable, Equatable, Sendable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         target_lufs = try c.decodeIfPresent(Double.self, forKey: .target_lufs) ?? -18.0
         max_boost_db = try c.decodeIfPresent(Double.self, forKey: .max_boost_db) ?? 9.0
+        max_cut_db = try c.decodeIfPresent(Double.self, forKey: .max_cut_db) ?? 18.0
+        silence_db = try c.decodeIfPresent(Double.self, forKey: .silence_db) ?? -55.0
         speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 0.5
     }
 }
@@ -399,8 +421,11 @@ struct StereoUtilParams: Codable, Equatable, Sendable {
     var invert_r: Bool = false
     var delay_l_ms: Double = 0.0
     var delay_r_ms: Double = 0.0
+    var balance: Double = 0.0
+    var mid_db: Double = 0.0
+    var side_db: Double = 0.0
 
-    init(enabled: Bool = true, mono: Bool = false, swap_lr: Bool = false, invert_l: Bool = false, invert_r: Bool = false, delay_l_ms: Double = 0.0, delay_r_ms: Double = 0.0) {
+    init(enabled: Bool = true, mono: Bool = false, swap_lr: Bool = false, invert_l: Bool = false, invert_r: Bool = false, delay_l_ms: Double = 0.0, delay_r_ms: Double = 0.0, balance: Double = 0.0, mid_db: Double = 0.0, side_db: Double = 0.0) {
         self.enabled = enabled
         self.mono = mono
         self.swap_lr = swap_lr
@@ -408,6 +433,9 @@ struct StereoUtilParams: Codable, Equatable, Sendable {
         self.invert_r = invert_r
         self.delay_l_ms = delay_l_ms
         self.delay_r_ms = delay_r_ms
+        self.balance = balance
+        self.mid_db = mid_db
+        self.side_db = side_db
     }
 
     init(from decoder: Decoder) throws {
@@ -419,6 +447,9 @@ struct StereoUtilParams: Codable, Equatable, Sendable {
         invert_r = try c.decodeIfPresent(Bool.self, forKey: .invert_r) ?? false
         delay_l_ms = try c.decodeIfPresent(Double.self, forKey: .delay_l_ms) ?? 0.0
         delay_r_ms = try c.decodeIfPresent(Double.self, forKey: .delay_r_ms) ?? 0.0
+        balance = try c.decodeIfPresent(Double.self, forKey: .balance) ?? 0.0
+        mid_db = try c.decodeIfPresent(Double.self, forKey: .mid_db) ?? 0.0
+        side_db = try c.decodeIfPresent(Double.self, forKey: .side_db) ?? 0.0
     }
 }
 

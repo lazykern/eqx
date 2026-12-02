@@ -172,21 +172,6 @@ struct TeSettingsPage: View {
                     .font(TeFont.body).foregroundStyle(TeColor.mid)
             }
 
-            TeSectionHeader("Global shortcut")
-                .padding(.top, 6)
-            HStack(spacing: 6) {
-                ForEach(["⌃", "⌥", "⌘", "E"], id: \.self) { k in
-                    Text(k)
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.text)
-                        .frame(width: 30, height: 30)
-                        .overlay(Rectangle().strokeBorder(Color(hex: 0x55555B), lineWidth: 1))
-                }
-                Text("Turns eqx on or off from any app.")
-                    .font(TeFont.body).foregroundStyle(TeColor.mid)
-                    .padding(.leading, 8)
-            }
-
             TeSectionHeader("Audio engine")
                 .padding(.top, 6)
             HStack(spacing: 10) {

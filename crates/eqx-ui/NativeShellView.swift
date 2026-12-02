@@ -392,7 +392,7 @@ struct NativeRootView: View {
             .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
             .disabled(offline)
             .opacity(offline ? 0.4 : 1)
-            .help(!store.settings.bypass ? "Turn eqx Off (⌃⌥⌘E)" : "Turn eqx On (⌃⌥⌘E)")
+            .help(!store.settings.bypass ? "Turn eqx Off" : "Turn eqx On")
 
             if page == .sound {
                 if store.comparing {

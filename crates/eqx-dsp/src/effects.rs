@@ -143,11 +143,13 @@ pub struct LoudnessParams {
     pub amount: f64,
     pub bass_bias: f64,
     pub treble_bias: f64,
+    pub bass_freq: f64,
+    pub output_db: f64,
 }
 
 impl Default for LoudnessParams {
     fn default() -> Self {
-        Self { enabled: true, amount: 0.5, bass_bias: 0.5, treble_bias: 0.5 }
+        Self { enabled: true, amount: 0.5, bass_bias: 0.5, treble_bias: 0.5, bass_freq: 90.0, output_db: 0.0 }
     }
 }
 
@@ -478,6 +480,8 @@ impl EffectSpec {
                 p("amount", c.amount, 0.0, 1.0, 0.05),
                 p("bass bias", c.bass_bias, 0.0, 1.0, 0.05),
                 p("treble bias", c.treble_bias, 0.0, 1.0, 0.05),
+                p("bass freq Hz", c.bass_freq, 40.0, 200.0, 5.0),
+                p("output dB", c.output_db, -12.0, 6.0, 0.5),
             ],
             EffectSpec::MagicBoost(c) => vec![
                 p("amount", c.amount, 0.0, 1.0, 0.05),
@@ -571,6 +575,8 @@ impl EffectSpec {
             (EffectSpec::Loudness(c), 0) => c.amount = v,
             (EffectSpec::Loudness(c), 1) => c.bass_bias = v,
             (EffectSpec::Loudness(c), 2) => c.treble_bias = v,
+            (EffectSpec::Loudness(c), 3) => c.bass_freq = v,
+            (EffectSpec::Loudness(c), 4) => c.output_db = v,
             (EffectSpec::MagicBoost(c), 0) => c.amount = v,
             (EffectSpec::MagicBoost(c), 1) => c.clarity = v,
             (EffectSpec::MagicBoost(c), 2) => c.low_xover = v,
@@ -651,6 +657,9 @@ pub struct CompState {
     sc_hp: [BiquadState; 2],
     c_sc: Coeffs,
     t_sc: Coeffs,
+    sc_lp: [BiquadState; 2],
+    c_sc_lp: Coeffs,
+    t_sc_lp: Coeffs,
 }
 
 pub struct BassState {
@@ -742,6 +751,8 @@ pub struct LoudnessState {
     c_high: Coeffs,
     t_low: Coeffs,
     t_high: Coeffs,
+    gain: f64,
+    t_gain: f64,
     sm: f64,
 }
 
@@ -836,6 +847,12 @@ pub struct ReverbState {
     damping: f64,
     width: f64,
     mix: f64,
+    wet_hp: [BiquadState; 2],
+    wet_lp: [BiquadState; 2],
+    c_hp: Coeffs,
+    t_hp: Coeffs,
+    c_lp: Coeffs,
+    t_lp: Coeffs,
 }
 
 impl ReverbState {
@@ -850,6 +867,8 @@ impl ReverbState {
         let allpass_r = ap_t.iter().map(|&n| Allpass::new((n as f64 * scale).round() as usize + spread)).collect();
         let max_pre = ((0.08 * sr).ceil() as usize).max(4) + 2;
         let pre_len = ((p.pre_delay_ms * 0.001 * sr).round() as usize).min(max_pre - 1);
+        let c_hp = hp(p.low_cut_hz.max(20.0), sr);
+        let c_lp = lp(p.high_cut_hz.min(sr * 0.45), sr);
         Self {
             p,
             sr,
@@ -866,6 +885,12 @@ impl ReverbState {
             damping: p.damping,
             width: p.width,
             mix: p.mix,
+            wet_hp: Default::default(),
+            wet_lp: Default::default(),
+            c_hp,
+            t_hp: c_hp,
+            c_lp,
+            t_lp: c_lp,
         }
     }
 }
@@ -894,6 +919,9 @@ pub struct StereoUtilState {
     swap_mix: f64,
     inv_l_sign: f64,
     inv_r_sign: f64,
+    balance: f64,
+    mid_gain: f64,
+    side_gain: f64,
     sm: f64,
 }
 
@@ -982,6 +1010,9 @@ impl EffectState {
                 sc_hp: Default::default(),
                 c_sc: hp(c.sc_hpf_hz.max(20.0), sr),
                 t_sc: hp(c.sc_hpf_hz.max(20.0), sr),
+                sc_lp: Default::default(),
+                c_sc_lp: lp(c.sc_lpf_hz.min(sr * 0.45), sr),
+                t_sc_lp: lp(c.sc_lpf_hz.min(sr * 0.45), sr),
             }),
             EffectSpec::BassEnhancer(c) => EffectState::Bass(BassState {
                 p: *c,
@@ -1062,14 +1093,17 @@ impl EffectState {
             EffectSpec::Loudness(c) => {
                 let lg = 9.0 * c.amount * (c.bass_bias * 2.0);
                 let hg = 4.5 * c.amount * (c.treble_bias * 2.0);
+                let g = 10f64.powf(c.output_db / 20.0);
                 EffectState::Loudness(LoudnessState {
                     p: *c,
                     low: Default::default(),
                     high: Default::default(),
-                    c_low: ls(90.0, lg, sr),
+                    c_low: ls(c.bass_freq, lg, sr),
                     c_high: hs(10_000.0, hg, sr),
-                    t_low: ls(90.0, lg, sr),
+                    t_low: ls(c.bass_freq, lg, sr),
                     t_high: hs(10_000.0, hg, sr),
+                    gain: g,
+                    t_gain: g,
                     sm,
                 })
             }
@@ -1125,6 +1159,9 @@ impl EffectState {
                 swap_mix: if c.swap_lr { 1.0 } else { 0.0 },
                 inv_l_sign: if c.invert_l { -1.0 } else { 1.0 },
                 inv_r_sign: if c.invert_r { -1.0 } else { 1.0 },
+                balance: c.balance,
+                mid_gain: 10f64.powf(c.mid_db / 20.0),
+                side_gain: 10f64.powf(c.side_db / 20.0),
                 sm,
             })),
             EffectSpec::Convolver(c) => EffectState::Convolver(ConvolverFxState {
@@ -1144,6 +1181,7 @@ impl EffectState {
                 s.att = coef(c.attack_ms, sr);
                 s.rel = coef(c.release_ms, sr);
                 s.t_sc = hp(c.sc_hpf_hz.max(20.0), sr);
+                s.t_sc_lp = lp(c.sc_lpf_hz.min(sr * 0.45), sr);
                 true
             }
             (EffectState::Bass(s), EffectSpec::BassEnhancer(c)) => {
@@ -1179,8 +1217,9 @@ impl EffectState {
             }
             (EffectState::Loudness(s), EffectSpec::Loudness(c)) => {
                 s.p = *c;
-                s.t_low = ls(90.0, 9.0 * c.amount * (c.bass_bias * 2.0), sr);
+                s.t_low = ls(c.bass_freq, 9.0 * c.amount * (c.bass_bias * 2.0), sr);
                 s.t_high = hs(10_000.0, 4.5 * c.amount * (c.treble_bias * 2.0), sr);
+                s.t_gain = 10f64.powf(c.output_db / 20.0);
                 true
             }
             (EffectState::MagicBoost(s), EffectSpec::MagicBoost(c)) => {
@@ -1197,6 +1236,8 @@ impl EffectState {
             (EffectState::Reverb(s), EffectSpec::Reverb(c)) => {
                 s.p = *c;
                 s.pre_len = ((c.pre_delay_ms * 0.001 * s.sr).round() as usize).min(s.pre_l.len().saturating_sub(1));
+                s.t_hp = hp(c.low_cut_hz.max(20.0), s.sr);
+                s.t_lp = lp(c.high_cut_hz.min(s.sr * 0.45), s.sr);
                 true
             }
             (EffectState::AutoGain(s), EffectSpec::AutoGain(c)) => {
@@ -1300,11 +1341,16 @@ impl EffectState {
                 approach(&mut s.knee, s.p.knee_db, s.sm);
                 approach(&mut s.mix, s.p.mix, s.sm);
                 s.c_sc.glide_to(&s.t_sc, s.sm, EPS);
-                let (dl, dr) = if s.p.sc_hpf_hz > 20.5 {
+                s.c_sc_lp.glide_to(&s.t_sc_lp, s.sm, EPS);
+                let (mut dl, mut dr) = if s.p.sc_hpf_hz > 20.5 {
                     (s.sc_hp[0].process(&s.c_sc, l), s.sc_hp[1].process(&s.c_sc, r))
                 } else {
                     (l, r)
                 };
+                if s.p.sc_lpf_hz < 19_500.0 {
+                    dl = s.sc_lp[0].process(&s.c_sc_lp, dl);
+                    dr = s.sc_lp[1].process(&s.c_sc_lp, dr);
+                }
                 let level_db = if s.p.rms_mode {
                     let sq = 0.5 * ((dl as f64).powi(2) + (dr as f64).powi(2));
                     s.env = if sq > s.env { s.env + (sq - s.env) * (1.0 - s.att) } else { s.env * s.rel + sq * (1.0 - s.rel) };
@@ -1448,10 +1494,12 @@ impl EffectState {
             EffectState::Loudness(s) => {
                 s.c_low.glide_to(&s.t_low, s.sm, EPS);
                 s.c_high.glide_to(&s.t_high, s.sm, EPS);
+                approach(&mut s.gain, s.t_gain, s.sm);
+                let g = s.gain as f32;
                 let mut out = [l, r];
                 for ch in 0..2 {
                     let y = s.low[ch].process(&s.c_low, out[ch]);
-                    out[ch] = s.high[ch].process(&s.c_high, y);
+                    out[ch] = s.high[ch].process(&s.c_high, y) * g;
                 }
                 (out[0], out[1])
             }
@@ -1507,6 +1555,8 @@ impl EffectState {
                 approach(&mut s.damping, s.p.damping, s.sm);
                 approach(&mut s.width, s.p.width, s.sm);
                 approach(&mut s.mix, s.p.mix, s.sm);
+                s.c_hp.glide_to(&s.t_hp, s.sm, EPS);
+                s.c_lp.glide_to(&s.t_lp, s.sm, EPS);
                 let cap = s.pre_l.len();
                 let rd = (s.pre_pos + cap - s.pre_len) % cap;
                 let pl = s.pre_l[rd];
@@ -1534,8 +1584,16 @@ impl EffectState {
                 }
                 let wet1 = 0.5 * (1.0 + s.width as f32);
                 let wet2 = 0.5 * (1.0 - s.width as f32);
-                let wl = out_l * wet1 + out_r * wet2;
-                let wr = out_r * wet1 + out_l * wet2;
+                let mut wl = out_l * wet1 + out_r * wet2;
+                let mut wr = out_r * wet1 + out_l * wet2;
+                if s.p.low_cut_hz > 20.5 {
+                    wl = s.wet_hp[0].process(&s.c_hp, wl);
+                    wr = s.wet_hp[1].process(&s.c_hp, wr);
+                }
+                if s.p.high_cut_hz < 19_500.0 {
+                    wl = s.wet_lp[0].process(&s.c_lp, wl);
+                    wr = s.wet_lp[1].process(&s.c_lp, wr);
+                }
                 let mix = s.mix as f32;
                 (l * (1.0 - mix) + wl * mix, r * (1.0 - mix) + wr * mix)
             }
@@ -1543,13 +1601,14 @@ impl EffectState {
                 let kl = s.k_hp[0].process(&s.c_hp, s.k_hs[0].process(&s.c_hs, l));
                 let kr = s.k_hp[1].process(&s.c_hp, s.k_hs[1].process(&s.c_hs, r));
                 let ms = 0.5 * ((kl as f64).powi(2) + (kr as f64).powi(2));
-                if ms > 3.16e-6 {
+                let silence_lin = 10f64.powf(s.p.silence_db / 10.0);
+                if ms > silence_lin {
                     let tau = 2.0 - s.p.speed * 1.6;
                     let alpha = 1.0 - (-1.0 / (tau.max(0.1) * s.sr)).exp();
                     s.power += (ms - s.power) * alpha;
                 }
                 let lufs = 10.0 * s.power.max(1e-9).log10() - 0.691;
-                let desired = (s.p.target_lufs - lufs).clamp(-18.0, s.p.max_boost_db);
+                let desired = (s.p.target_lufs - lufs).clamp(-s.p.max_cut_db, s.p.max_boost_db);
                 approach(&mut s.gain_db, desired, s.sm * 0.05);
                 let g = 10f64.powf(s.gain_db / 20.0) as f32;
                 (l * g, r * g)
@@ -1559,6 +1618,9 @@ impl EffectState {
                 approach(&mut s.swap_mix, if s.p.swap_lr { 1.0 } else { 0.0 }, s.sm);
                 approach(&mut s.inv_l_sign, if s.p.invert_l { -1.0 } else { 1.0 }, s.sm);
                 approach(&mut s.inv_r_sign, if s.p.invert_r { -1.0 } else { 1.0 }, s.sm);
+                approach(&mut s.balance, s.p.balance, s.sm);
+                approach(&mut s.mid_gain, 10f64.powf(s.p.mid_db / 20.0), s.sm);
+                approach(&mut s.side_gain, 10f64.powf(s.p.side_db / 20.0), s.sm);
                 let rdl = (s.pos + 4096 - s.delay_l_samples) & 4095;
                 let rdr = (s.pos + 4096 - s.delay_r_samples) & 4095;
                 s.dl[s.pos] = l;
@@ -1569,11 +1631,18 @@ impl EffectState {
                 let sw = s.swap_mix as f32;
                 let sl = xl * (1.0 - sw) + xr * sw;
                 let sr_v = xr * (1.0 - sw) + xl * sw;
-                let m = (sl + sr_v) * 0.5;
+                let mid = (sl + sr_v) * 0.5 * s.mid_gain as f32;
+                let side = (sl - sr_v) * 0.5 * s.side_gain as f32;
+                let ms_l = mid + side;
+                let ms_r = mid - side;
+                let m = (ms_l + ms_r) * 0.5;
                 let mm = s.mono_mix as f32;
-                let ml = sl * (1.0 - mm) + m * mm;
-                let mr = sr_v * (1.0 - mm) + m * mm;
-                (ml * s.inv_l_sign as f32, mr * s.inv_r_sign as f32)
+                let ml = ms_l * (1.0 - mm) + m * mm;
+                let mr = ms_r * (1.0 - mm) + m * mm;
+                let bal = s.balance as f32;
+                let gl = (1.0 - bal.max(0.0)) * s.inv_l_sign as f32;
+                let gr = (1.0 + bal.min(0.0)) * s.inv_r_sign as f32;
+                (ml * gl, mr * gr)
             }
             EffectState::Convolver(s) => {
                 approach(&mut s.mix, s.p.mix, s.sm);

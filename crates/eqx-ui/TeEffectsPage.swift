@@ -268,6 +268,7 @@ struct TeEffectsPage: View {
                     }
                 }
             }
+            TeEffectVisualView(effect: effect, bypassed: store.settings.effects_bypass)
             if case .Convolver(let conv) = effect {
                 HStack(spacing: 12) {
                     Text("Impulse file")

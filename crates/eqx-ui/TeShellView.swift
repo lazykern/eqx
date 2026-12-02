@@ -320,7 +320,7 @@ struct TeRootView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Turn eqx on or off (⌃⌥⌘E)")
+            .help("Turn eqx on or off")
         }
     }
 

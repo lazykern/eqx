@@ -124,30 +124,25 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         }
         installMainMenu()
         NSApp.applicationIconImage = PixelArt.appIcon(size: 512)
-        if isAgent { store.connect() } else { store.start() }
-        if isAgent {
-            DaemonLauncher.ownsMenuBar = true
-            installStatusItem()
-            let mods = UInt32(cmdKey | optionKey | controlKey)
-            hotKeys = GlobalHotKeys([
-                .init(keyCode: UInt32(kVK_ANSI_E), modifiers: mods, pressed: { [weak self] in self?.store.toggleEnabled() }),
-                .init(keyCode: UInt32(kVK_ANSI_H), modifiers: mods, pressed: { [weak self] in self?.store.setHoldBypass(true) },
-                      released: { [weak self] in self?.store.setHoldBypass(false) }),
-                .init(keyCode: UInt32(kVK_ANSI_B), modifiers: mods, pressed: { [weak self] in self?.store.toggleCompareSlot() }),
-            ])
-            if managed {
-                Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-                    if getppid() == 1 {
-                        DispatchQueue.main.async {
-                            if !DaemonLauncher.keepAliveOnDaemonStop { NSApp.terminate(nil) }
-                        }
+        store.connect()
+        DaemonLauncher.ownsMenuBar = true
+        installStatusItem()
+        let mods = UInt32(cmdKey | optionKey | controlKey)
+        hotKeys = GlobalHotKeys([
+            .init(keyCode: UInt32(kVK_ANSI_H), modifiers: mods, pressed: { [weak self] in self?.store.setHoldBypass(true) },
+                  released: { [weak self] in self?.store.setHoldBypass(false) }),
+            .init(keyCode: UInt32(kVK_ANSI_B), modifiers: mods, pressed: { [weak self] in self?.store.toggleCompareSlot() }),
+        ])
+        if managed {
+            Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+                if getppid() == 1 {
+                    DispatchQueue.main.async {
+                        if !DaemonLauncher.keepAliveOnDaemonStop { NSApp.terminate(nil) }
                     }
                 }
             }
-            if !UserDefaults.standard.bool(forKey: "onboarded") || CommandLine.arguments.contains("--open") {
-                openWindow()
-            }
-        } else {
+        }
+        if !isAgent || !UserDefaults.standard.bool(forKey: "onboarded") || CommandLine.arguments.contains("--open") {
             openWindow()
         }
     }
@@ -158,7 +153,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !isAgent
+        false
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -167,11 +162,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
 
     func windowWillClose(_ notification: Notification) {
-        store.endTransientModes(sync: !isAgent)
-        if isAgent {
-            NSApp.setActivationPolicy(.accessory)
-            store.stop()
-        }
+        store.endTransientModes(sync: false)
+        NSApp.setActivationPolicy(.accessory)
+        store.stop()
     }
 
     func windowDidResize(_ notification: Notification) { layoutTrafficLightsSoon() }
@@ -246,13 +239,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide eqx", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        if isAgent {
-            let quit = NSMenuItem(title: "Quit eqx…", action: #selector(quitAll(_:)), keyEquivalent: "q")
-            quit.target = self
-            appMenu.addItem(quit)
-        } else {
-            appMenu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        }
+        let quit = NSMenuItem(title: "Quit eqx…", action: #selector(quitAll(_:)), keyEquivalent: "q")
+        quit.target = self
+        appMenu.addItem(quit)
         appItem.submenu = appMenu
         main.addItem(appItem)
 
@@ -388,7 +377,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
 
     private func openWindow() {
         store.start()
-        if isAgent { NSApp.setActivationPolicy(.regular) }
+        NSApp.setActivationPolicy(.regular)
         if let w = window {
             syncAppearance()
             if w.isMiniaturized { w.deminiaturize(nil) }
