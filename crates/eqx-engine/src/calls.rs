@@ -50,6 +50,22 @@ impl CallTracker {
         self.active() != before
     }
 
+    /// Marks currently in-call apps as active right away (used at startup or when call bypass is
+    /// enabled), skipping `CALL_START` so an ongoing call is bypassed from the first audio buffer.
+    pub fn seed(&mut self, now: Instant, in_call: &BTreeSet<String>) -> bool {
+        let before = self.active();
+        for k in in_call {
+            self.apps
+                .entry(k.clone())
+                .and_modify(|t| {
+                    t.last = now;
+                    t.active = true;
+                })
+                .or_insert(Track { since: now, last: now, active: true });
+        }
+        self.active() != before
+    }
+
     pub fn clear(&mut self) -> bool {
         let had = !self.active().is_empty();
         self.apps.clear();
@@ -141,6 +157,20 @@ mod tests {
         c.update(t0, &zoom, &zoom);
         c.update(at(t0, 1000), &zoom, &zoom);
         assert!(c.clear());
+        assert!(c.active().is_empty());
+    }
+
+    #[test]
+    fn seed_marks_in_call_apps_active_immediately() {
+        let t0 = Instant::now();
+        let zoom = set(&["zoom"]);
+        let none = set(&[]);
+        let mut c = CallTracker::default();
+        assert!(c.seed(t0, &zoom));
+        assert_eq!(c.active(), zoom);
+        assert!(!c.seed(t0, &zoom), "seeding the same active set again is a no-op");
+        assert!(!c.update(at(t0, 2000), &none, &zoom), "still respects CALL_END after seeding");
+        assert!(c.update(at(t0, 3000), &none, &zoom));
         assert!(c.active().is_empty());
     }
 }

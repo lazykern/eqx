@@ -1512,7 +1512,9 @@ fn run_loop() -> i32 {
     let mut deferred = HalEvents::default();
     let mut start_failed = false;
     let mut gate = WakeGate::default();
-    let mut build: Option<Build> = Some(start_engine(None, state.settings.clone(), layouts(&state, &list_audio_processes())));
+    let startup_procs = list_audio_processes();
+    seed_calls(&mut state, Instant::now(), &startup_procs);
+    let mut build: Option<Build> = Some(start_engine(None, state.settings.clone(), layouts(&state, &startup_procs)));
     let mut perm = capture_permission();
     let mut last_perm_check = Instant::now();
     let mut silent_since: Option<Instant> = None;
@@ -1851,6 +1853,23 @@ fn update_calls(state: &mut DaemonState, now: Instant, procs: &[AudioProcess]) -
     changed
 }
 
+/// Immediately marks any currently in-call apps as active without waiting for `CALL_START`.
+fn seed_calls(state: &mut DaemonState, now: Instant, procs: &[AudioProcess]) -> bool {
+    if !state.prefs.calls_bypass {
+        return false;
+    }
+    let own = std::process::id() as i32;
+    let changed = state.calls.seed(now, &in_call_keys(procs, own));
+    if changed {
+        let active = state.calls.active();
+        state.status.calls = call_apps(&active, procs);
+        let names: Vec<&str> = state.status.calls.iter().map(|c| c.name.as_str()).collect();
+        println!("apps in a call: {}", if names.is_empty() { "none".into() } else { names.join(", ") });
+        bump(state, Section::Engine);
+    }
+    changed
+}
+
 fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
     let mut procs = None;
     let mut stale = false;
@@ -1891,12 +1910,14 @@ fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
 /// After a wake the engine is normally gone (stopped on sleep), so this is a plain start on the
 /// default output. If sleep was missed and the old engine is still there, it is rebuilt make-before-break.
 fn wake_build(state: &mut DaemonState) -> Option<Build> {
+    let procs = list_audio_processes();
+    update_calls(state, Instant::now(), &procs);
     if let Some(b) = react(state, HalEvents::ALL) {
         return Some(b);
     }
     let uid = state.engine.as_ref()?.output_uid.clone();
     println!("rebuilding on {uid} after wake");
-    Some(start_engine(Some(uid), state.settings.clone(), layouts(state, &list_audio_processes())))
+    Some(start_engine(Some(uid), state.settings.clone(), layouts(state, &procs)))
 }
 
 fn merge_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
@@ -2347,7 +2368,9 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
                     return Response::err(e);
                 }
                 state.status.calls_bypass = on;
-                if !on && state.calls.clear() {
+                if on {
+                    seed_calls(state, Instant::now(), &list_audio_processes());
+                } else if state.calls.clear() {
                     state.status.calls.clear();
                 }
                 bump(state, Section::Engine);
