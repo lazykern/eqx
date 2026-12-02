@@ -117,7 +117,7 @@ for arch in $ARCHS; do
     SWIFT_PID=$!
   fi
 
-  cargo rustc -p eqx --bin eqx $CARGO_PROFILE_FLAG --target "$triple" -- \
+  MACOSX_DEPLOYMENT_TARGET=14.2 cargo rustc -p eqx --bin eqx $CARGO_PROFILE_FLAG --target "$triple" -- \
     -C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,crates/eqx/Info.plist
 
   if [ -n "$SWIFT_PID" ]; then
