@@ -380,7 +380,32 @@ struct NormalEqGraphView: View {
                     }
                 }
                 .frame(width: pw, height: ph)
+                .clipped()
                 .coordinateSpace(name: "plot")
+                .onContinuousHover(coordinateSpace: .named("plot")) { phase in
+                    guard interactive else {
+                        hoveredBandIndex = nil
+                        return
+                    }
+                    switch phase {
+                    case .active(let loc):
+                        let bands = store.settings.bands
+                        var bestIdx: Int? = nil
+                        var bestDist: CGFloat = 19 * 19
+                        for (idx, b) in bands.enumerated() {
+                            let nx = xOf(b.freq, pw).clamped(to: 13...max(13, pw - 13))
+                            let ny = yOf(b.kind.hasGain ? b.gain_db : 0.0, ph).clamped(to: 13...max(13, ph - 13))
+                            let d2 = (loc.x - nx) * (loc.x - nx) + (loc.y - ny) * (loc.y - ny)
+                            if d2 <= bestDist {
+                                bestDist = d2
+                                bestIdx = idx
+                            }
+                        }
+                        hoveredBandIndex = bestIdx
+                    case .ended:
+                        hoveredBandIndex = nil
+                    }
+                }
                 .background(NormalColor.canvas)
                 .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
                 .simultaneousGesture(
@@ -497,9 +522,9 @@ struct NormalEqGraphView: View {
         // Crosshairs + Q bracket for selected band
         if let idx = selIdx, !bypass {
             let b = bands[idx]
-            let bx = xOf(b.freq, pw)
-            let by = yOf(b.kind.hasGain ? b.gain_db : 0.0, ph)
-            let bw = min(pw, xOf(b.freq * pow(2.0, 1.0 / (max(b.q, 0.1) * 1.4)), pw) - bx)
+            let bx = xOf(b.freq, pw).clamped(to: 0...pw)
+            let by = yOf(b.kind.hasGain ? b.gain_db : 0.0, ph).clamped(to: 0...ph)
+            let bw = min(pw, max(0, xOf(b.freq * pow(2.0, 1.0 / (max(b.q, 0.1) * 1.4)), pw) - bx))
 
             Path { p in
                 p.move(to: CGPoint(x: bx, y: 0)); p.addLine(to: CGPoint(x: bx, y: ph))
@@ -511,11 +536,25 @@ struct NormalEqGraphView: View {
                 }.stroke(NormalColor.param(.green).opacity(0.8), lineWidth: 1)
             }
 
+            let rawLeft = bx - bw
+            let rawRight = bx + bw
+            let left = max(0, rawLeft)
+            let right = min(pw, rawRight)
+            let flipAbove = by + 27 > ph - 4
+            let tipY = flipAbove ? by - 22 : by + 22
+            let barY = flipAbove ? by - 27 : by + 27
+
             Path { p in
-                p.move(to: CGPoint(x: bx - bw, y: by + 22))
-                p.addLine(to: CGPoint(x: bx - bw, y: by + 27))
-                p.addLine(to: CGPoint(x: bx + bw, y: by + 27))
-                p.addLine(to: CGPoint(x: bx + bw, y: by + 22))
+                if rawLeft >= 0 {
+                    p.move(to: CGPoint(x: left, y: tipY))
+                    p.addLine(to: CGPoint(x: left, y: barY))
+                } else {
+                    p.move(to: CGPoint(x: left, y: barY))
+                }
+                p.addLine(to: CGPoint(x: right, y: barY))
+                if rawRight <= pw {
+                    p.addLine(to: CGPoint(x: right, y: tipY))
+                }
             }.stroke(NormalColor.param(.white), lineWidth: 1)
         }
 
@@ -542,10 +581,6 @@ struct NormalEqGraphView: View {
             .frame(width: 38, height: 38)
             .contentShape(Circle())
             .opacity(dimmed ? 0.35 : 1.0)
-            .position(x: x, y: y)
-            .onHover { inside in
-                hoveredBandIndex = inside ? idx : (hoveredBandIndex == idx ? nil : hoveredBandIndex)
-            }
             .onScrollWheel { dy in
                 store.selectedBandIndex = idx
                 store.beginUndoGroup()
@@ -555,6 +590,7 @@ struct NormalEqGraphView: View {
                     s.bands[idx].q = s.bands[idx].q.clamped(to: 0.1...18.0)
                 }, recordUndo: false)
             }
+            .position(x: x, y: y)
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("plot"))
                     .onChanged { value in

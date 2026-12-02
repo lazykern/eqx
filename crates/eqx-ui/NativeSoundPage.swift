@@ -343,7 +343,7 @@ struct NativeSoundPage: View {
                                         onReset: { store.mutate { s in if idx < s.bands.count { s.bands[idx].gain_db = 0 } } }
                                     )
                                 } else {
-                                    Text("—").font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 72, alignment: .trailing)
+                                    Text("-").font(.system(size: 12)).foregroundStyle(.secondary).frame(width: 72, alignment: .trailing)
                                 }
 
                                 NativeEditableValue(
@@ -762,7 +762,6 @@ struct NativeEqGraphView: View {
                     }
                     .frame(width: 28, height: 28)
                     .contentShape(Circle())
-                    .position(x: nx, y: ny)
                     .onHover { inside in
                         hoveredIdx = inside ? idx : (hoveredIdx == idx ? nil : hoveredIdx)
                         if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -776,6 +775,7 @@ struct NativeEqGraphView: View {
                             s.bands[idx].q = (s.bands[idx].q * factor).clamped(to: 0.1...18)
                         }
                     }
+                    .position(x: nx, y: ny)
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .named("nativePlot"))
                             .onChanged { v in

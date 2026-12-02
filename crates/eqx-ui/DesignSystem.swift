@@ -296,36 +296,68 @@ extension ChannelMode {
     }
 }
 
-struct ScrollWheelModifier: ViewModifier {
-    var onScroll: (Double) -> Void
-    @State private var hovering = false
-    @State private var monitor: Any?
+private final class ScrollWheelHolder: @unchecked Sendable {
+    var onScroll: (Double) -> Void = { _ in }
+    weak var view: NSView?
+    var monitor: Any?
 
-    func body(content: Content) -> some View {
-        content
-            .onHover { inside in
-                hovering = inside
-                if inside { install() } else { remove() }
-            }
-            .onDisappear { remove() }
-    }
-
-    private func install() {
+    func install() {
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            guard hovering else { return event }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self,
+                  let view = self.view,
+                  let win = view.window,
+                  event.window === win,
+                  !view.isHiddenOrHasHiddenAncestor else { return event }
+            let pt = view.convert(event.locationInWindow, from: nil)
+            guard view.visibleRect.contains(pt) else { return event }
             let dy = Double(event.scrollingDeltaY)
             if abs(dy) > 0.001 {
-                onScroll(event.hasPreciseScrollingDeltas ? dy / 8 : dy)
+                self.onScroll(event.hasPreciseScrollingDeltas ? dy / 8 : dy)
                 return nil
             }
             return event
         }
     }
 
-    private func remove() {
+    func remove() {
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
+    }
+
+    deinit {
+        remove()
+    }
+}
+
+private final class ScrollWheelAnchorView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct ScrollWheelAnchor: NSViewRepresentable {
+    var holder: ScrollWheelHolder
+
+    func makeNSView(context: Context) -> ScrollWheelAnchorView {
+        let v = ScrollWheelAnchorView()
+        holder.view = v
+        return v
+    }
+
+    func updateNSView(_ nsView: ScrollWheelAnchorView, context: Context) {
+        holder.view = nsView
+    }
+}
+
+struct ScrollWheelModifier: ViewModifier {
+    var onScroll: (Double) -> Void
+    @State private var holder = ScrollWheelHolder()
+
+    func body(content: Content) -> some View {
+        holder.onScroll = onScroll
+        return content
+            .background(ScrollWheelAnchor(holder: holder))
+            .onAppear { holder.install() }
+            .onDisappear { holder.remove() }
     }
 }
 

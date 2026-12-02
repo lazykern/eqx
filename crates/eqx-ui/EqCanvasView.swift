@@ -288,6 +288,7 @@ struct EqGraph: View {
         .opacity(band.enabled ? 1 : 0.6)
         .frame(width: 30, height: 30)
         .contentShape(Circle())
+        .onScrollWheel { dy in nudge(idx) { $0.q = ($0.q * pow(1.04, dy)).clamped(to: 0.1...20) } }
         .position(pos)
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -300,7 +301,6 @@ struct EqGraph: View {
                     dragStart = nil
                 }
         )
-        .onScrollWheel { dy in nudge(idx) { $0.q = ($0.q * pow(1.04, dy)).clamped(to: 0.1...20) } }
         .contextMenu { nodeMenu(idx: idx, band: band) }
         .help("\(band.kind.shortLabel) \(formatHz(band.freq))\(band.kind.hasGain ? " " + formatDb(band.gain_db) : "") · Q \(String(format: "%.2f", band.q))\nDrag to move · Scroll for width · ⌥-drag for fine control\nArrows nudge, ⇧ for bigger steps · [ ] or ⌥↑↓ for width · Tab for next band")
         .accessibilityElement()
