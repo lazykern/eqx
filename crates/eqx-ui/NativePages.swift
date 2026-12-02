@@ -591,7 +591,9 @@ struct NativeSettingsPage: View {
         VStack(alignment: .leading, spacing: 0) {
             NativeCard {
                 NativeRow {
-                    Image(nsImage: PixelArt.appIcon(size: 128))
+                    Image(nsImage: Bundle.main.bundleURL.pathExtension == "app"
+                        ? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+                        : PixelArt.appIcon(size: 128))
                         .resizable().frame(width: 44, height: 44)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("eqx").font(.system(size: 13, weight: .semibold))

@@ -123,7 +123,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             MainActor.assumeIsolated { self?.syncAppearance() }
         }
         installMainMenu()
-        NSApp.applicationIconImage = PixelArt.appIcon(size: 512)
+        if Bundle.main.bundleURL.pathExtension != "app" {
+            NSApp.applicationIconImage = PixelArt.appIcon(size: 512)
+        }
         store.connect()
         DaemonLauncher.ownsMenuBar = true
         installStatusItem()
