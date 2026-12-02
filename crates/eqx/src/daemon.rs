@@ -784,7 +784,7 @@ fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
 }
 
 fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
-    if s.bypass || s.eq_bypass || other.bypass {
+    if s.bypass || s.eq_bypass || other.bypass || other.eq_bypass {
         return;
     }
     let mine = loudness_estimate(s, sr);

@@ -231,7 +231,8 @@ struct CompareControls: View {
                 Toggle("Match Loudness", isOn: Binding(get: { store.levelMatch }, set: { store.setLevelMatch($0) }))
                 Button("Copy This Version to the Other") { store.copyCurrentToOtherSlot() }
                 Divider()
-                Button("Keep \(store.compareIsB ? "B" : "A") and Stop Comparing") { store.setComparing(false) }
+                Button("Keep A and Stop Comparing") { store.stopComparing(keepB: false) }
+                Button("Keep B and Stop Comparing") { store.stopComparing(keepB: true) }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }

@@ -983,9 +983,31 @@ final class EqxStore {
 
     func setComparing(_ on: Bool) {
         guard on != comparing else { return }
-        comparing = on
+        if on {
+            startComparing(slotB: true)
+        } else {
+            stopComparing()
+        }
+    }
+
+    func startComparing(slotB: Bool) {
+        guard !comparing else {
+            selectCompareSlot(b: slotB)
+            return
+        }
+        comparing = true
+        compareIsB = slotB
+        sendCompare(["cmd": "compare", "slot": slotB ? "b" : "a"])
+    }
+
+    func stopComparing(keepB: Bool? = nil) {
+        guard comparing else { return }
+        if let keepB, keepB != compareIsB {
+            sendCompare(["cmd": "compare", "slot": keepB ? "b" : "a"])
+        }
+        comparing = false
         compareIsB = false
-        sendCompare(["cmd": "compare", "slot": on ? "a" : NSNull()])
+        sendCompare(["cmd": "compare", "slot": NSNull()])
     }
 
     func selectCompareSlot(b: Bool) {

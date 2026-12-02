@@ -394,77 +394,85 @@ struct NativeRootView: View {
             .opacity(offline ? 0.4 : 1)
             .help(!store.settings.bypass ? "Turn eqx Off" : "Turn eqx On")
 
-            if page == .sound {
-                if store.comparing {
-                    HStack(spacing: 2) {
-                        Button { store.selectCompareSlot(b: false) } label: {
-                            Text("A").font(.system(size: 12, weight: !store.compareIsB ? .semibold : .regular))
-                                .padding(.horizontal, 10).frame(height: 30)
-                                .background(!store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                                .clipShape(Capsule())
-                        }.buttonStyle(.plain)
-
-                        Button { store.selectCompareSlot(b: true) } label: {
-                            Text("B").font(.system(size: 12, weight: store.compareIsB ? .semibold : .regular))
-                                .padding(.horizontal, 10).frame(height: 30)
-                                .background(store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                                .clipShape(Capsule())
-                        }.buttonStyle(.plain)
-
-                        Button { store.setLevelMatch(!store.levelMatch) } label: {
-                            Image(systemName: "equal.circle")
-                                .foregroundStyle(store.levelMatch ? NativeColors.accent() : .secondary)
-                                .frame(width: 28, height: 30)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Match loudness")
-
-                        Menu {
-                            let slot = store.compareIsB ? "B" : "A"
-                            let other = store.compareIsB ? "A" : "B"
-                            Button("Copy \(slot) to \(other)") {
-                                store.copyCurrentToOtherSlot()
-                                ui.showHud("Copied \(slot) to \(other)")
-                            }
-                            Divider()
-                            Button("Keep A and Stop Comparing") {
-                                store.selectCompareSlot(b: false)
-                                store.setComparing(false)
-                            }
-                            Button("Keep B and Stop Comparing") {
-                                store.selectCompareSlot(b: true)
-                                store.setComparing(false)
-                            }
-                        } label: {
-                            Image(systemName: "chevron.down").font(.system(size: 10))
-                                .frame(width: 22, height: 30)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
-                    .padding(.horizontal, 4)
-                    .frame(height: 36)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
-                    .disabled(offline)
-                }
-
-                // Ear / Inspector / More pill
+            if store.comparing {
                 HStack(spacing: 2) {
-                    Image(systemName: "ear")
-                        .font(.system(size: 14))
-                        .foregroundStyle(store.holdBypass ? NativeColors.accent() : .primary)
-                        .frame(width: 32, height: 30)
-                        .background(store.holdBypass ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                        .clipShape(Capsule())
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { _ in store.setHoldBypass(true) }
-                                .onEnded { _ in store.setHoldBypass(false) }
-                        )
-                        .help("Hold for original")
+                    Button { store.selectCompareSlot(b: false) } label: {
+                        Text("A").font(.system(size: 12, weight: !store.compareIsB ? .semibold : .regular))
+                            .padding(.horizontal, 10).frame(height: 30)
+                            .background(!store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                            .clipShape(Capsule())
+                    }.buttonStyle(.plain)
 
+                    Button { store.selectCompareSlot(b: true) } label: {
+                        Text("B").font(.system(size: 12, weight: store.compareIsB ? .semibold : .regular))
+                            .padding(.horizontal, 10).frame(height: 30)
+                            .background(store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                            .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+
+                    Button { store.setLevelMatch(!store.levelMatch) } label: {
+                        Image(systemName: "equal.circle")
+                            .foregroundStyle(store.levelMatch ? NativeColors.accent() : .secondary)
+                            .frame(width: 28, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Match loudness")
+
+                    Menu {
+                        let slot = store.compareIsB ? "B" : "A"
+                        let other = store.compareIsB ? "A" : "B"
+                        Button("Copy \(slot) to \(other)") {
+                            store.copyCurrentToOtherSlot()
+                            ui.showHud("Copied \(slot) to \(other)")
+                        }
+                        Divider()
+                        Button("Keep A and Stop Comparing") {
+                            store.stopComparing(keepB: false)
+                        }
+                        Button("Keep B and Stop Comparing") {
+                            store.stopComparing(keepB: true)
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down").font(.system(size: 10))
+                            .frame(width: 22, height: 30)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+                .padding(.horizontal, 4)
+                .frame(height: 36)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .disabled(offline)
+            }
+
+            // Global Hold-for-original pill
+            let holdDisabled = offline || store.settings.bypass || store.deviceBypass
+            Image(systemName: store.holdBypass ? "ear.fill" : "ear")
+                .font(.system(size: 14))
+                .foregroundStyle(store.holdBypass ? NativeColors.accent() : .primary)
+                .frame(width: 34, height: 30)
+                .background(store.holdBypass ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
+                .clipShape(Capsule())
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in
+                            guard !holdDisabled else { return }
+                            store.setHoldBypass(true)
+                        }
+                        .onEnded { _ in store.setHoldBypass(false) }
+                )
+                .padding(.horizontal, 3)
+                .frame(height: 36)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .opacity(holdDisabled ? 0.4 : 1)
+                .help(holdDisabled ? "eqx is off" : "Hold for original (Space)")
+
+            if page == .sound {
+                // Inspector / More pill
+                HStack(spacing: 2) {
                     if store.eqType == .parametric {
                         Button { ui.inspectorOpen.toggle() } label: {
                             Image(systemName: "sidebar.right")
@@ -483,8 +491,8 @@ struct NativeRootView: View {
                             Text("±24 dB").tag(24.0)
                         }
                         Divider()
-                        Button(store.comparing ? "Stop Comparing A/B" : "Compare A/B…") {
-                            store.toggleCompareSlot()
+                        Button(store.comparing ? "Stop Comparing A/B" : "Compare A/B") {
+                            if store.comparing { store.stopComparing() } else { store.setComparing(true) }
                         }
                         if store.eqType != .parametric {
                             Button("Copy to Parametric") {
@@ -600,7 +608,8 @@ struct NativeRootView: View {
             if ev.keyCode == 53 && ui.sheet != nil { ui.sheet = nil; return nil }
             if typing { return ev }
             if cmd && opt && chars == "i" { ui.inspectorOpen.toggle(); return nil }
-            if cmd && chars == "b" { setPage(.sound); store.toggleCompareSlot(); return nil }
+            if cmd && shift && chars == "b" { store.stopComparing(); return nil }
+            if cmd && chars == "b" { store.toggleCompareSlot(); return nil }
             if cmd && chars == "," { setPage(.settings); return nil }
             if cmd && shift && chars == "c" { NotificationCenter.default.post(name: .eqxCopyParametric, object: nil); return nil }
             if cmd && !shift && !opt && chars == "i" { openImportPicker(); return nil }

@@ -164,7 +164,7 @@ enum Page: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .sound: return "Sound"
+        case .sound: return "Equalizer"
         case .effects: return "Effects"
         case .headphones: return "Headphones & Outputs"
         case .apps: return "App Volume"
@@ -184,7 +184,7 @@ enum Page: String, CaseIterable, Identifiable {
 
     var short: String {
         switch self {
-        case .sound: return "Sound"
+        case .sound: return "EQ"
         case .effects: return "Effects"
         case .headphones: return "Headphones"
         case .apps: return "Apps"

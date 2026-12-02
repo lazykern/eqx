@@ -55,7 +55,7 @@ struct TeRootView: View {
     }
 
     private var showStrip: Bool {
-        page == .sound && engineReady && !manageOpen
+        engineReady && !manageOpen
     }
 
     var body: some View {
@@ -382,7 +382,7 @@ struct TeRootView: View {
                     HStack(spacing: 6) {
                         Group {
                             if fxMode {
-                                Text("Effects")
+                                Text(store.comparing ? "Effects in slot \(store.compareIsB ? "B" : "A")" : "Effects")
                             } else if store.comparing {
                                 Text("EQ preset in slot \(store.compareIsB ? "B" : "A")")
                             } else {
@@ -723,39 +723,57 @@ struct TeRootView: View {
         }
     }
 
-    // MARK: - Bottom Strip (60px, Sound tab only)
+    // MARK: - Bottom Strip (60px, global)
 
     private var bottomStrip: some View {
         let activeA = store.comparing && !store.compareIsB
         let activeB = store.comparing && store.compareIsB
+        let slot = store.compareIsB ? "B" : "A"
+        let other = store.compareIsB ? "A" : "B"
         return HStack(spacing: 10) {
             Text("Compare")
                 .font(TeFont.body)
-                .foregroundStyle(TeColor.dim)
+                .foregroundStyle(store.comparing ? TeColor.text : TeColor.dim)
 
-            TeButton(title: "A", isOn: activeA, hasLed: true, ledOn: activeA, width: 52) {
-                if !store.comparing { store.setComparing(true) }
-                else { store.selectCompareSlot(b: false) }
+            TeButton(title: "A", isOn: activeA, hasLed: true, ledOn: activeA, width: 48) {
+                store.startComparing(slotB: false)
             }
-            TeButton(title: "B", isOn: activeB, hasLed: true, ledOn: activeB, width: 52) {
-                if !store.comparing {
-                    store.setComparing(true)
-                    store.selectCompareSlot(b: true)
-                } else {
-                    store.selectCompareSlot(b: true)
-                }
+            TeButton(title: "B", isOn: activeB, hasLed: true, ledOn: activeB, width: 48) {
+                store.startComparing(slotB: true)
             }
 
-            TeButton(title: "Match loudness", isOn: store.levelMatch, hasLed: true, ledOn: store.levelMatch, width: 150,
+            TeButton(title: narrow ? "Match" : "Match loudness", isOn: store.levelMatch, hasLed: true, ledOn: store.levelMatch, width: narrow ? 96 : 146,
                      helpText: "Plays A and B at the same loudness so the louder one doesn't win") {
                 store.setLevelMatch(!store.levelMatch)
             }
 
+            if store.comparing {
+                TeButton(title: "Copy \(slot)→\(other)") {
+                    store.copyCurrentToOtherSlot()
+                    ui.showToast("Copied \(slot) to \(other)")
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                TeButton(title: "Keep A") {
+                    store.stopComparing(keepB: false)
+                    ui.showToast("Kept A")
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                TeButton(title: "Keep B") {
+                    store.stopComparing(keepB: true)
+                    ui.showToast("Kept B")
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
             Spacer(minLength: 8)
 
-            TeButton(title: store.resetActiveEqLabel, width: 190) {
-                store.resetActiveEq()
-                ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
+            if !store.comparing && page == .sound {
+                TeButton(title: store.resetActiveEqLabel, width: 190) {
+                    store.resetActiveEq()
+                    ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
+                }
             }
 
             Text("Hold for original")
@@ -809,8 +827,11 @@ struct TeRootView: View {
             if typing {
                 return ev
             }
+            if cmd && shift && chars == "b" {
+                store.stopComparing()
+                return nil
+            }
             if cmd && chars == "b" {
-                setPage(.sound)
                 store.toggleCompareSlot()
                 return nil
             }

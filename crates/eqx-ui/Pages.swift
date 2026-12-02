@@ -127,7 +127,7 @@ struct HeadphonesPage: View {
             PageScroll {
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeader(title: "Headphone correction") {
-                        InfoButton(text: "Every headphone model has its own tuning: some are bassy, some are sharp. A correction uses a lab measurement of your model to even that out, so your headphones sound closer to a neutral reference and sound presets behave the same on any pair.\n\nIt's optional. Results depend on fit (especially for in-ears) and unit-to-unit variation. Hold “Hold to hear original” on the Sound page to compare. Corrections are saved per output and are never changed by loading a preset.")
+                        InfoButton(text: "Every headphone model has its own tuning: some are bassy, some are sharp. A correction uses a lab measurement of your model to even that out, so your headphones sound closer to a neutral reference and sound presets behave the same on any pair.\n\nIt's optional. Results depend on fit (especially for in-ears) and unit-to-unit variation. Hold “Hold for original” in the toolbar to compare. Corrections are saved per output and are never changed by loading a preset.")
                     }
                     if let c = store.settings.correction {
                         PanelStack {

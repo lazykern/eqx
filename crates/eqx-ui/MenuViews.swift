@@ -9,13 +9,37 @@ struct MenuHeaderView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("eqx").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.primary)
                     if store.connected {
-                        let eq = store.eqPresetLabel
-                        let fx = store.fxPresetLabel
-                        if eq == fx {
-                            Text(eq).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if store.holdBypass {
+                            Text("Hearing original").font(.caption.weight(.medium)).foregroundStyle(Palette.accent).lineLimit(1)
+                        } else if store.comparing {
+                            HStack(spacing: 6) {
+                                Text("Compare").font(.caption).foregroundStyle(.secondary)
+                                Button { store.selectCompareSlot(b: false) } label: {
+                                    Text("A").font(.system(size: 11, weight: !store.compareIsB ? .semibold : .regular))
+                                        .padding(.horizontal, 6).padding(.vertical, 1)
+                                        .background(!store.compareIsB ? Palette.accent.opacity(0.22) : Color.primary.opacity(0.07))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                }.buttonStyle(.plain)
+                                Button { store.selectCompareSlot(b: true) } label: {
+                                    Text("B").font(.system(size: 11, weight: store.compareIsB ? .semibold : .regular))
+                                        .padding(.horizontal, 6).padding(.vertical, 1)
+                                        .background(store.compareIsB ? Palette.accent.opacity(0.22) : Color.primary.opacity(0.07))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                }.buttonStyle(.plain)
+                                Button("Stop") { store.stopComparing() }
+                                    .font(.caption)
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                            }
                         } else {
-                            Text("EQ: \(eq)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            Text("Effects: \(fx)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            let eq = store.eqPresetLabel
+                            let fx = store.fxPresetLabel
+                            if eq == fx {
+                                Text(eq).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            } else {
+                                Text("EQ: \(eq)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text("Effects: \(fx)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
                         }
                     }
                 }

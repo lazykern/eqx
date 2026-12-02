@@ -404,15 +404,18 @@ struct TeCommandPalette: View {
             store.resetActiveEq()
             ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
         })
-        out.append(ActionItem(category: "Sound", label: store.comparing ? "Stop A/B compare" : "Start A/B compare", shortcut: "⌘ B") {
-            setPage(.sound); store.toggleCompareSlot()
+        out.append(ActionItem(category: "Equalizer", label: store.comparing ? "Switch A ↔ B" : "Start A/B compare", shortcut: "⌘ B") {
+            store.toggleCompareSlot()
         })
         if store.comparing {
             let slot = store.compareIsB ? "B" : "A"
             let other = store.compareIsB ? "A" : "B"
-            out.append(ActionItem(category: "Sound", label: "Copy \(slot) to \(other)", shortcut: "") { store.copyCurrentToOtherSlot() })
+            out.append(ActionItem(category: "Equalizer", label: "Stop A/B compare (keep \(slot))", shortcut: "⇧ ⌘ B") {
+                store.stopComparing()
+            })
+            out.append(ActionItem(category: "Equalizer", label: "Copy \(slot) to \(other)", shortcut: "") { store.copyCurrentToOtherSlot() })
         }
-        out.append(ActionItem(category: "Sound", label: store.levelMatch ? "Don't match loudness in A/B" : "Match loudness in A/B", shortcut: "") {
+        out.append(ActionItem(category: "Equalizer", label: store.levelMatch ? "Don't match loudness in A/B" : "Match loudness in A/B", shortcut: "") {
             store.setLevelMatch(!store.levelMatch)
         })
         for r in [6, 12, 24] {
