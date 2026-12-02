@@ -96,12 +96,6 @@ pub enum Cmd {
         #[arg(long)]
         no_menubar: bool,
     },
-    #[command(hide = true)]
-    Doctor,
-    #[command(hide = true)]
-    Selftest,
-    #[command(hide = true)]
-    Apptest,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -561,68 +555,6 @@ fn local<T>(r: Result<T, String>) -> Res<T> {
     r.map_err(Fail::Local)
 }
 
-/// Rewrites the pre-clap `eqx ctl ...` and `eqx autoeq ...` forms into the current command tree.
-pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
-    let Some(first) = args.get(1) else { return args };
-    let rest = &args[2..];
-    let tail = rest.get(1..).unwrap_or(&[]).to_vec();
-    let sub = rest.first().map(String::as_str);
-    let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-    let mapped: Vec<String> = match first.as_str() {
-        "ctl" => {
-            let new = match sub {
-                Some("status") => v(&["status"]),
-                Some("get") => v(&["eq", "get"]),
-                Some("presets") => v(&["preset", "list"]),
-                Some("apps") => v(&["app", "list"]),
-                Some("outputs") => v(&["output", "list"]),
-                Some("corrections") => v(&["correction", "list"]),
-                Some("quit") => v(&["daemon", "stop"]),
-                Some("output") => [v(&["output", "use"]), tail].concat(),
-                Some("au-list") => v(&["au", "list"]),
-                Some("au-add") => [v(&["au", "add"]), tail].concat(),
-                Some("appvol") => [v(&["app", "vol"]), tail].concat(),
-                Some("appclear") => [v(&["app", "reset"]), tail].concat(),
-                Some("response") => [v(&["eq", "response"]), tail].concat(),
-                Some("load") => [v(&["preset", "load"]), tail].concat(),
-                Some("save") => [v(&["preset", "save"]), tail].concat(),
-                Some("delete-preset") => [v(&["preset", "rm"]), tail].concat(),
-                Some("device-profiles") => v(&["output", "profiles"]),
-                Some("bind-device") if !tail.is_empty() => [v(&["output", "bind", "--output", &tail[0]]), tail[1..].to_vec()].concat(),
-                Some("unbind-device") if !tail.is_empty() => v(&["output", "unbind", "--output", &tail[0]]),
-                Some("export") => v(&["preset", "export"]),
-                Some("set") => [v(&["eq", "patch"]), tail].concat(),
-                _ => return args,
-            };
-            if sub == Some("response") { new } else { [v(&["--json"]), new].concat() }
-        }
-        "autoeq" => match sub {
-            Some("search") => [v(&["correction", "search"]), tail].concat(),
-            Some(m @ ("apply" | "save")) if !tail.is_empty() => {
-                let mut words = tail;
-                let mut save_as = None;
-                if let Some(i) = words.iter().position(|a| a == "--as") {
-                    save_as = words.get(i + 1).cloned();
-                    words.truncate(i);
-                }
-                let pick = match words.last().map(|a| a.parse::<u32>()) {
-                    Some(Ok(n)) if words.len() > 1 => { words.pop(); Some(n.to_string()) }
-                    _ => None,
-                };
-                let mut out = vec!["correction".to_string(), m.to_string(), words.join(" ")];
-                out.extend(pick);
-                if m == "save" && let Some(p) = save_as { out.extend(["--as".to_string(), p]); }
-                out
-            }
-            Some("file") => [v(&["correction", "import"]), tail].concat(),
-            Some("clear") => v(&["correction", "off"]),
-            _ => return args,
-        },
-        _ => return args,
-    };
-    std::iter::once(args[0].clone()).chain(mapped).collect()
-}
-
 fn parse_hz(s: &str) -> Result<f64, String> {
     match s.trim().parse::<f64>() {
         Ok(f) if f.is_finite() && f > 0.0 && f <= 24_000.0 => Ok(f),
@@ -876,9 +808,9 @@ pub fn run(cli: Cli) -> i32 {
     let mut ctx = Ctx { client: None, json, daemon_current: None };
     let res = match cli.cmd {
         Cmd::Run { no_menubar } | Cmd::Daemon(DaemonCmd::Run { no_menubar }) => return crate::daemon::run(no_menubar),
-        Cmd::Doctor | Cmd::Daemon(DaemonCmd::Doctor) => return crate::doctor(),
-        Cmd::Selftest | Cmd::Daemon(DaemonCmd::Selftest) => return crate::selftest(),
-        Cmd::Apptest | Cmd::Daemon(DaemonCmd::Apptest) => return crate::apptest(),
+        Cmd::Daemon(DaemonCmd::Doctor) => return crate::doctor(),
+        Cmd::Daemon(DaemonCmd::Selftest) => return crate::selftest(),
+        Cmd::Daemon(DaemonCmd::Apptest) => return crate::apptest(),
         Cmd::Tui => return crate::tui::run(),
         Cmd::Ui { args } => return crate::launch_ui(&args),
         Cmd::Autostart(a) => return crate::autostart(a),
@@ -1712,7 +1644,7 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         let argv: Vec<String> = std::iter::once("eqx").chain(args.iter().copied()).map(String::from).collect();
-        Cli::try_parse_from(rewrite_legacy(argv))
+        Cli::try_parse_from(argv)
     }
 
     fn cmd(args: &[&str]) -> Cmd {
@@ -1786,8 +1718,9 @@ mod tests {
         assert!(matches!(cmd(&["daemon", "restart"]), Cmd::Daemon(DaemonCmd::Restart { no_menubar: false })));
         assert!(matches!(cmd(&["daemon", "restart", "--no-menubar"]), Cmd::Daemon(DaemonCmd::Restart { no_menubar: true })));
         assert!(matches!(cmd(&["daemon", "status"]), Cmd::Daemon(DaemonCmd::Status)));
-        assert!(matches!(cmd(&["doctor"]), Cmd::Doctor));
-        assert!(matches!(cmd(&["selftest"]), Cmd::Selftest));
+        assert!(matches!(cmd(&["daemon", "doctor"]), Cmd::Daemon(DaemonCmd::Doctor)));
+        assert!(matches!(cmd(&["daemon", "selftest"]), Cmd::Daemon(DaemonCmd::Selftest)));
+        assert!(matches!(cmd(&["daemon", "apptest"]), Cmd::Daemon(DaemonCmd::Apptest)));
         assert!(parse(&["menubar-test"]).is_err());
         let help = Cli::command().render_help().to_string();
         assert!(!help.contains("selftest") && help.contains("daemon"));
@@ -1892,38 +1825,6 @@ mod tests {
         assert_eq!(n("ünïcode.txt").as_deref(), Some("n code"));
         assert_eq!(n("().txt"), None);
         assert!(n(&format!("{}.txt", "a".repeat(100))).unwrap().len() <= 64);
-    }
-
-    #[test]
-    fn legacy_ctl_forms_map_to_new_commands_with_json() {
-        let p = parse(&["ctl", "status"]).unwrap();
-        assert!(p.json && matches!(p.cmd, Cmd::Status));
-        assert!(matches!(cmd(&["ctl", "get"]), Cmd::Eq(EqCmd::Get)));
-        assert!(matches!(cmd(&["ctl", "presets"]), Cmd::Preset(PresetCmd::List { kind: None })));
-        assert!(matches!(cmd(&["ctl", "quit"]), Cmd::Daemon(DaemonCmd::Stop)));
-        assert!(matches!(cmd(&["ctl", "au-add", "abcd", "appl"]), Cmd::Au(AuCmd::Add { .. })));
-        assert!(matches!(cmd(&["ctl", "appvol", "com.spotify.client", "0.5"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
-        assert!(matches!(cmd(&["ctl", "appclear", "com.spotify.client"]), Cmd::App(AppCmd::Reset { .. })));
-        let p = parse(&["ctl", "response", "1000"]).unwrap();
-        assert!(!p.json && matches!(p.cmd, Cmd::Eq(EqCmd::Response { .. })));
-        assert!(matches!(cmd(&["ctl", "load", "Bass", "boost", "--kind", "fx"]), Cmd::Preset(PresetCmd::Load { kind: PresetKindArg::Fx, .. })));
-        assert!(matches!(cmd(&["ctl", "delete-preset", "Mine"]), Cmd::Preset(PresetCmd::Rm { kind: PresetKindArg::Eq, .. })));
-        assert!(matches!(cmd(&["ctl", "set", r#"{"preamp_db":3}"#]), Cmd::Eq(EqCmd::Patch { transient: false, .. })));
-        assert!(matches!(cmd(&["ctl", "export"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Parametric, .. }) if name.is_empty()));
-        assert!(matches!(cmd(&["ctl", "device-profiles"]), Cmd::Output(OutputCmd::Profiles)));
-        match cmd(&["ctl", "bind-device", "BuiltInSpeakerDevice", "Bass", "boost"]) {
-            Cmd::Output(OutputCmd::Bind { preset, output, kind }) => assert_eq!((preset.join(" "), output.as_deref(), kind), ("Bass boost".into(), Some("BuiltInSpeakerDevice"), PresetKindArg::Eq)),
-            c => panic!("{c:?}"),
-        }
-        assert!(matches!(cmd(&["ctl", "unbind-device", "X"]), Cmd::Output(OutputCmd::Unbind { output: Some(_), kind: PresetKindArg::Eq })));
-        assert!(parse(&["ctl"]).is_err());
-        assert!(parse(&["ctl", "nope"]).is_err());
-    }
-
-    #[test]
-    fn legacy_autoeq_forms() {
-        assert!(matches!(cmd(&["autoeq", "file", "x.txt"]), Cmd::Correction(CorrectionCmd::Import { .. })));
-        assert!(matches!(cmd(&["autoeq", "clear"]), Cmd::Correction(CorrectionCmd::Off)));
     }
 
     #[test]

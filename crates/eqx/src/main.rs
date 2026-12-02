@@ -426,11 +426,10 @@ pub(crate) fn launch_ui(args: &[String]) -> i32 {
 
 fn main() {
     use clap::{CommandFactory, Parser};
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 {
+    if std::env::args_os().nth(1).is_none() {
         let _ = cli::Cli::command().print_help();
         std::process::exit(0);
     }
-    let parsed = cli::Cli::parse_from(cli::rewrite_legacy(args));
+    let parsed = cli::Cli::parse();
     std::process::exit(cli::run(parsed));
 }
