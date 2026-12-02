@@ -189,7 +189,7 @@ struct PresetMenu: View {
     var body: some View {
         Menu {
             Section("Sound") {
-                ForEach(BuiltinPresets.sounds.filter { store.presets.contains($0) }, id: \.self) { p in
+                ForEach(store.builtinPresetsList(for: .eq), id: \.self) { p in
                     Button(p) { store.loadPreset(p) }
                 }
             }
@@ -317,7 +317,7 @@ struct SavePresetSheet: View {
             if !name.isEmpty && !valid {
                 Text("Use letters, numbers, spaces, - and _.").font(.caption).foregroundStyle(Palette.warning)
             }
-            if BuiltinPresets.all.contains(name.trimmingCharacters(in: .whitespaces)) || store.userPresets.contains(name.trimmingCharacters(in: .whitespaces)) {
+            if store.eqPresets.contains(name.trimmingCharacters(in: .whitespaces)) {
                 Text("A preset with this name exists and will be replaced.").font(.caption).foregroundStyle(.secondary)
             }
             HStack {

@@ -179,15 +179,13 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
         let sub = NSMenu()
         sub.autoenablesItems = false
-        if !yours.isEmpty {
-            sub.addItem(.sectionHeader(title: "Yours"))
-            for p in yours { sub.addItem(presetItem(p, kind: kind)) }
+        for group in store.presetLoadGroups(for: kind) {
+            sub.addItem(.sectionHeader(title: group.id))
+            for p in group.names { sub.addItem(presetItem(p, kind: kind)) }
             sub.addItem(.separator())
         }
-        if !builtins.isEmpty {
-            sub.addItem(.sectionHeader(title: "Built In"))
-            for p in builtins { sub.addItem(presetItem(p, kind: kind)) }
-            sub.addItem(.separator())
+        if kind == .eq {
+            sub.addItem(item(store.resetActiveEqLabel) { [weak self] in self?.store.resetActiveEq() })
         }
         let showMenu = NSMenu()
         showMenu.autoenablesItems = false
@@ -237,7 +235,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let it = item(p) { [weak self] in self?.store.loadPreset(p, kind: kind) }
         it.state = store.currentPresetName(for: kind) == p ? .on : .off
         if kind == .eq {
-            it.attributedTitle = taggedTitle(p, tag: store.presetNote(p, kind: .eq))
+            it.attributedTitle = taggedTitle(p, tag: store.presetLoadNote(p, kind: .eq) ?? store.presetNote(p, kind: .eq))
         }
         return it
     }

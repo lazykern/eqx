@@ -198,8 +198,17 @@ pub enum ResetScope {
     All,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct EqPresetInfo {
+    pub builtin: bool,
+    pub eq_type: Option<EqType>,
+    pub description: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Response {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_preset_info: Option<BTreeMap<String, EqPresetInfo>>,
     pub ok: bool,
     #[serde(default)]
     pub error: Option<String>,
@@ -258,6 +267,10 @@ pub struct Response {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct StateEvent {
     pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_preset_info: Option<BTreeMap<String, EqPresetInfo>>,
+    #[serde(default)]
+    pub eq_preset_edited: bool,
     pub rev: u64,
     pub settings: EqSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -617,6 +630,7 @@ mod tests {
     #[test]
     fn state_events_are_not_mistaken_for_status_frames() {
         let ev = serde_json::to_string(&StateEvent { event: "state".into(), ..Default::default() }).unwrap();
+        assert!(ev.starts_with(r#"{"event":"state""#), "older macOS clients expect the event key first");
         assert!(serde_json::from_str::<Status>(&ev).is_err());
     }
 

@@ -22,6 +22,8 @@ final class EqxStore {
     var connected = false
     var presets: [String] = []
     var eqPresets: [String] = []
+    private var eqPresetInfo: [String: EqPresetInfo]?
+    private var eqPresetEdited = false
     var fxPresets: [String] = []
     var eqMenubarPresets: [String] = []
     var fxMenubarPresets: [String] = []
@@ -122,6 +124,7 @@ final class EqxStore {
         var eqPreset: String?
         var fxPreset: String?
         var hasPresets = false
+        var eqPresetEdited: Bool?
         var graphicCompensated: Bool?
         var graphicGains: [Double]?
         var proto: UInt32?
@@ -138,7 +141,11 @@ final class EqxStore {
     private let appQueue = DispatchQueue(label: "eqx.apps", qos: .userInitiated)
 
     var activePreset: String { eqPreset ?? (activePresetName.isEmpty ? "Custom" : activePresetName) }
-    var eqPresetLabel: String { connected ? (eqPreset ?? "Custom") : "None" }
+    var eqPresetLabel: String {
+        guard connected else { return "None" }
+        guard let eqPreset else { return "Custom" }
+        return eqPresetEdited ? "\(eqPreset) · Edited" : eqPreset
+    }
     var fxPresetLabel: String { connected ? (fxPreset ?? "Custom") : "None" }
     var currentEqTypeLabel: String { eqType.label }
 
@@ -173,7 +180,7 @@ final class EqxStore {
     }
 
     func currentPresetName(for kind: PresetKind) -> String? {
-        kind == .fx ? fxPreset : eqPreset
+        kind == .fx ? fxPreset : (eqPresetEdited ? nil : eqPreset)
     }
 
     func presetLabel(for kind: PresetKind) -> String {
@@ -196,10 +203,29 @@ final class EqxStore {
     }
 
     func builtinPresetsList(for kind: PresetKind) -> [String] {
+        if kind == .eq, eqPresetInfo != nil {
+            return sortedEqPresets(eqPresets.filter { !isUserPreset($0, kind: .eq) })
+        }
         let builtins = kind == .fx ? BuiltinPresets.fxBuiltins : BuiltinPresets.eqBuiltins
         let available = Set(presetsList(for: kind))
         let filtered = builtins.filter { available.contains($0) }
         return kind == .fx ? filtered : sortedEqPresets(filtered)
+    }
+
+    struct PresetGroup: Identifiable {
+        var id: String
+        var names: [String]
+    }
+
+    func presetLoadGroups(for kind: PresetKind) -> [PresetGroup] {
+        let yours = userPresetsList(for: kind)
+        let builtins = builtinPresetsList(for: kind)
+        func here(_ name: String) -> Bool { presetSwitchType(name, kind: kind) == nil }
+        return [
+            PresetGroup(id: "Yours", names: yours.filter(here)),
+            PresetGroup(id: "Built in", names: builtins.filter(here)),
+            PresetGroup(id: "Other EQ modes", names: (yours + builtins).filter { !here($0) }),
+        ].filter { !$0.names.isEmpty }
     }
 
     func sortedEqPresets(_ names: [String]) -> [String] {
@@ -212,6 +238,7 @@ final class EqxStore {
     }
 
     func isUserPreset(_ name: String, kind: PresetKind) -> Bool {
+        if kind == .eq, let info = eqPresetInfo { return info[name]?.builtin != true }
         let builtins = kind == .fx ? BuiltinPresets.fxBuiltins : BuiltinPresets.eqBuiltins
         return !builtins.contains(name)
     }
@@ -473,6 +500,7 @@ final class EqxStore {
     }
 
     private func adoptPresetResponse(_ r: Response) {
+        if r.eq_presets != nil { eqPresetInfo = r.eq_preset_info }
         adoptPresetLists(
             eq: r.eq_presets,
             legacyPresets: r.presets,
@@ -503,6 +531,7 @@ final class EqxStore {
         let full = awaitingFullState
         awaitingFullState = false
         daemonProto = ev.proto ?? 0
+        if full || ev.eq_presets != nil { eqPresetInfo = ev.eq_preset_info }
         adoptPresetLists(
             eq: ev.eq_presets,
             legacyPresets: ev.presets,
@@ -534,6 +563,7 @@ final class EqxStore {
             eqPreset: ev.eq_preset,
             fxPreset: ev.fx_preset,
             hasPresets: true,
+            eqPresetEdited: ev.eq_preset_edited ?? false,
             graphicCompensated: ev.graphic_compensated,
             graphicGains: ev.graphic_gains,
             proto: ev.proto
@@ -570,7 +600,8 @@ final class EqxStore {
         if let slots = eq.slots, slots != eqSlots { eqSlots = slots }
         if let preamps = eq.preamps, preamps != eqPreamps { eqPreamps = preamps }
         if supportsPresetKinds && eq.hasPresets {
-            if eq.eqPreset != eqPreset { eqPreset = eq.eqPreset }
+            if eq.eqPreset != eqPreset { eqPreset = eq.eqPreset; eqPresetEdited = false }
+            if let edited = eq.eqPresetEdited { eqPresetEdited = edited }
             if eq.fxPreset != fxPreset { fxPreset = eq.fxPreset }
         }
     }
@@ -1070,7 +1101,7 @@ final class EqxStore {
     // MARK: Presets
 
     func resetToFlat() {
-        reset(scope: "all")
+        resetActiveEq()
     }
 
     func reset(scope: String) {
@@ -1085,6 +1116,7 @@ final class EqxStore {
     }
 
     func loadPreset(_ name: String, kind: PresetKind = .eq) {
+        let target = kind == .eq ? eqPresetType(name) : nil
         enqueue(["cmd": "load_preset", "name": name, "kind": kind.rawValue]) { [weak self] r in
             guard let self else { return }
             self.clientMessage(r, "Could not load \(name)")
@@ -1094,19 +1126,11 @@ final class EqxStore {
             self.accept(r)
             if kind == .eq {
                 self.eqPreset = name
+                self.eqPresetEdited = false
                 self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
-                if self.eqType != prevType {
-                    let teTypeMsg = self.typeSwitchTeSentence(for: self.eqType).replacingOccurrences(
-                        of: "Switched to ",
-                        with: "EQ type is now "
-                    )
-                    let nativeTypeMsg = self.isEqPlaying ? "Now playing \(self.eqType.label)" : "Switched to \(self.eqType.label)"
-                    self.typeFeedback = TypeSwitchFeedback(
-                        teMessage: "Loaded \(name). \(teTypeMsg)",
-                        nativeMessage: "Loaded \(name). \(nativeTypeMsg)",
-                        canUndo: true
-                    )
-                }
+                let type = target ?? self.eqType
+                let message = type == prevType ? "Loaded \(name)" : "Loaded \(name) in \(type.label)"
+                self.typeFeedback = TypeSwitchFeedback(teMessage: message, nativeMessage: message, canUndo: true)
             } else {
                 self.fxPreset = name
             }
@@ -1118,7 +1142,7 @@ final class EqxStore {
             guard let self else { return }
             self.clientMessage(r, "Could not save preset")
             if let r, r.ok {
-                if kind == .eq { self.eqPreset = name } else { self.fxPreset = name }
+                if kind == .eq { self.eqPreset = name; self.eqPresetEdited = false } else { self.fxPreset = name }
                 self.adoptPresetResponse(r)
             }
         }
@@ -1150,14 +1174,15 @@ final class EqxStore {
         }
     }
 
-    var userEqPresets: [String] { eqPresets.filter { !BuiltinPresets.eqBuiltins.contains($0) } }
+    var userEqPresets: [String] { eqPresets.filter { isUserPreset($0, kind: .eq) } }
     var userFxPresets: [String] { fxPresets.filter { !BuiltinPresets.fxBuiltins.contains($0) } }
     var userPresets: [String] { userEqPresets }
 
     func stepPreset(delta: Int, kind: PresetKind) {
-        let list = userPresetsList(for: kind) + builtinPresetsList(for: kind)
+        let all = userPresetsList(for: kind) + builtinPresetsList(for: kind)
+        let list = kind == .eq ? all.filter { eqPresetType($0) == eqType } : all
         guard !list.isEmpty else { return }
-        let cur = currentPresetName(for: kind)
+        let cur = kind == .eq ? eqPreset : fxPreset
         let i = cur.flatMap { list.firstIndex(of: $0) } ?? (delta >= 0 ? -1 : 0)
         let n = list.count
         let next = list[((i + delta) % n + n) % n]
@@ -1171,28 +1196,29 @@ final class EqxStore {
         return "\(base) \(i)"
     }
 
-    func presetNote(_ name: String, kind: PresetKind) -> String {
-        if let desc = BuiltinPresets.typeNote(name, kind: kind) { return desc }
-        if isUserPreset(name, kind: kind), let fileNote = Self.readPresetFileNote(name: name, kind: kind) {
-            return fileNote
+    func eqPresetType(_ name: String) -> EqType? {
+        if let info = eqPresetInfo {
+            return info[name]?.eq_type.flatMap { EqType(rawValue: $0) }
         }
-        return kind == .fx ? "Effects" : "EQ"
+        return EqType.pickerOrder.first { $0.label == BuiltinPresets.typeNote(name, kind: .eq) }
     }
 
-    private nonisolated static func readPresetFileNote(name: String, kind: PresetKind) -> String? {
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        let sub = kind == .fx ? "fx" : "eq"
-        let url = URL(fileURLWithPath: home).appendingPathComponent(".config/eqx/presets/\(sub)/\(name).json")
-        guard let data = try? Data(contentsOf: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        if kind == .fx {
-            let n = (obj["effects"] as? [Any])?.count ?? 0
-            return "\(n) effect\(n == 1 ? "" : "s")"
-        }
-        if let raw = obj["eq_type"] as? String, let t = EqType(rawValue: raw) {
-            return t.label
-        }
-        return nil
+    func presetDescription(_ name: String) -> String? {
+        eqPresetInfo?[name]?.description ?? BuiltinPresets.describe(name)
+    }
+
+    func presetSwitchType(_ name: String, kind: PresetKind) -> EqType? {
+        guard kind == .eq, let type = eqPresetType(name), type != eqType else { return nil }
+        return type
+    }
+
+    func presetNote(_ name: String, kind: PresetKind) -> String {
+        if kind == .eq { return eqPresetType(name)?.label ?? "EQ" }
+        return BuiltinPresets.typeNote(name, kind: kind) ?? "Effects"
+    }
+
+    func presetLoadNote(_ name: String, kind: PresetKind) -> String? {
+        presetSwitchType(name, kind: kind).map { "Load in \($0.label)" }
     }
 
     func exportParametricText() -> (text: String, count: Int) {

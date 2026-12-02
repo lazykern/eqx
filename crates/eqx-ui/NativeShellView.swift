@@ -268,43 +268,22 @@ struct NativeRootView: View {
                         .fixedSize(horizontal: true, vertical: false)
                     Menu {
                         let cur = store.currentPresetName(for: pkind)
-                        let yours = store.userPresetsList(for: pkind)
-                        let builtins = store.builtinPresetsList(for: pkind)
-                        if !yours.isEmpty {
-                            Section("Yours") {
-                                ForEach(yours, id: \.self) { p in
+                        ForEach(store.presetLoadGroups(for: pkind)) { group in
+                            Section(group.id) {
+                                ForEach(group.names, id: \.self) { p in
                                     Button {
-                                        let willSwitch = pkind == .eq && page == .sound && store.presetNote(p, kind: .eq) != store.eqType.label
                                         store.loadPreset(p, kind: pkind)
-                                        if !willSwitch { ui.showHud("Loaded \(p)") }
                                     } label: {
                                         HStack {
-                                            if pkind == .eq {
-                                                Text(p) + Text("   \(store.presetNote(p, kind: .eq))").foregroundColor(.secondary)
+                                            if let note = store.presetLoadNote(p, kind: pkind) {
+                                                Text(p) + Text(" — \(note)").foregroundColor(.secondary)
                                             } else {
                                                 Text(p)
                                             }
                                             if cur == p { Image(systemName: "checkmark") }
                                         }
                                     }
-                                }
-                            }
-                        }
-                        Section("Built In") {
-                            ForEach(builtins, id: \.self) { p in
-                                Button {
-                                    let willSwitch = pkind == .eq && page == .sound && store.presetNote(p, kind: .eq) != store.eqType.label
-                                    store.loadPreset(p, kind: pkind)
-                                    if !willSwitch { ui.showHud("Loaded \(p)") }
-                                } label: {
-                                    HStack {
-                                        if pkind == .eq {
-                                            Text(p) + Text("   \(store.presetNote(p, kind: .eq))").foregroundColor(.secondary)
-                                        } else {
-                                            Text(p)
-                                        }
-                                        if cur == p { Image(systemName: "checkmark") }
-                                    }
+                                    .help(pkind == .eq ? "Replaces that mode’s working EQ. You can undo the load." : "Loads this effect preset.")
                                 }
                             }
                         }
@@ -313,6 +292,7 @@ struct NativeRootView: View {
                             ui.sheet = .manage(pkind)
                         }
                         if pkind == .eq {
+                            Button(store.resetActiveEqLabel) { store.resetActiveEq() }
                             Button("Import EQ Preset…") { openImportPicker() }
                         }
                     } label: {
@@ -1080,10 +1060,8 @@ private struct NativeManagePresetsSheet: View {
             }
             Button {
                 focusedRowId = rowKey
-                let willSwitch = kind == .eq && store.presetNote(name, kind: .eq) != store.eqType.label
                 store.loadPreset(name, kind: kind)
                 onClose()
-                if !willSwitch { ui.showHud("Loaded \(name)") }
             } label: {
                 HStack(spacing: 6) {
                     if isPlaying { Image(systemName: "checkmark") }
@@ -1092,7 +1070,7 @@ private struct NativeManagePresetsSheet: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            Text(store.presetNote(name, kind: kind))
+            Text(store.presetLoadNote(name, kind: kind) ?? store.presetNote(name, kind: kind))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Toggle("Menu bar", isOn: Binding(get: { inMb }, set: { _ in

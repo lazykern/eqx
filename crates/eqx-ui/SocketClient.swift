@@ -110,8 +110,8 @@ final class SocketClient: @unchecked Sendable {
                                 while let nl = buf.firstIndex(of: 0x0A) {
                                     let line = buf.subdata(in: 0..<nl)
                                     buf.removeSubrange(0...nl)
-                                    if line.starts(with: Data("{\"event\"".utf8)) {
-                                        if let ev = try? decoder.decode(StateEvent.self, from: line) { onFrame(.state(ev)) }
+                                    if let ev = try? decoder.decode(StateEvent.self, from: line), ev.event == "state" {
+                                        onFrame(.state(ev))
                                     } else if let st = try? decoder.decode(Status.self, from: line) {
                                         onFrame(.status(st))
                                     }

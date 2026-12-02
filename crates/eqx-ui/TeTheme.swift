@@ -864,12 +864,17 @@ final class TeDropdownCoordinator {
     private var panel: NSPanel?
     private var localMonitor: Any?
     private var globalMonitor: Any?
+    private var deactivateObserver: NSObjectProtocol?
     private var previousFirstResponder: NSResponder?
     private var hostWindow: NSWindow?
 
     func dismiss() {
         if let m = localMonitor { NSEvent.removeMonitor(m); localMonitor = nil }
         if let m = globalMonitor { NSEvent.removeMonitor(m); globalMonitor = nil }
+        if let observer = deactivateObserver {
+            NotificationCenter.default.removeObserver(observer)
+            deactivateObserver = nil
+        }
         panel?.close()
         panel = nil
         if let win = hostWindow, let prev = previousFirstResponder {
@@ -934,6 +939,7 @@ final class TeDropdownCoordinator {
         p.backgroundColor = .black
         p.hasShadow = true
         p.level = .popUpMenu
+        p.hidesOnDeactivate = true
         p.appearance = NSAppearance(named: .darkAqua)
         let root = TeDropdownListView(controller: controller)
             .frame(width: panelWidth, height: panelHeight)
@@ -943,6 +949,11 @@ final class TeDropdownCoordinator {
         p.setFrame(NSRect(x: x, y: y, width: panelWidth, height: panelHeight), display: true)
         p.orderFront(nil)
         self.panel = p
+        deactivateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willResignActiveNotification, object: NSApp, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismiss() }
+        }
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] ev in
             guard let self, let panel = self.panel else { return ev }

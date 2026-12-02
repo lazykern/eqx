@@ -17,6 +17,7 @@ use eqx_engine::{
 use crate::autoeq;
 use crate::eqmodel::{EqModel, EqPresetSlots, EqType};
 use crate::presets;
+use crate::proto::EqPresetInfo;
 use crate::proto::{
     AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir,
     socket_path,
@@ -357,12 +358,21 @@ fn ordered_presets(kind: PresetKind, prefs: &DaemonPrefs) -> Vec<String> {
     out
 }
 
+fn eq_preset_info(names: &[String]) -> BTreeMap<String, EqPresetInfo> {
+    names.iter().map(|name| {
+        let description = presets::builtin_eq_description(name).map(str::to_owned);
+        let info = EqPresetInfo { builtin: is_builtin_preset(PresetKind::Eq, name), eq_type: presets::eq_preset_type(name), description };
+        (name.clone(), info)
+    }).collect()
+}
+
 fn presets_response(state: &DaemonState, warnings: Vec<String>) -> Response {
     let eq = ordered_presets(PresetKind::Eq, &state.prefs);
     let fx = ordered_presets(PresetKind::Fx, &state.prefs);
     Response {
         ok: true,
         presets: Some(eq.clone()),
+        eq_preset_info: Some(eq_preset_info(&eq)),
         eq_presets: Some(eq),
         fx_presets: Some(fx),
         eq_menubar_presets: Some(cleaned_menubar(PresetKind::Eq, state.prefs.menubar(PresetKind::Eq))),
@@ -959,6 +969,10 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         eq_slots: state.eq.slots.clone(),
         eq_preamps: state.eq.preamps.clone(),
         presets: eq_list.clone(),
+        eq_preset_info: eq_list.as_deref().map(eq_preset_info),
+        eq_preset_edited: state.eq_preset.as_deref().is_some_and(|name| {
+            presets::load_eq_preset(name).is_ok_and(|preset| !preset.matches(&state.eq))
+        }),
         eq_presets: eq_list,
         fx_presets: fx_list,
         eq_menubar_presets: presets_dirty.then(|| cleaned_menubar(PresetKind::Eq, &state.prefs.eq_menubar_presets)),
@@ -3108,6 +3122,40 @@ mod tests {
     }
 
     #[test]
+    fn eq_preset_catalog_and_edited_state_follow_the_daemon() {
+        let _sb = Sandbox::new("eq-preset-catalog");
+        let mut state = with_correction();
+        let catalog = presets_response(&state, vec![]).eq_preset_info.unwrap();
+        for name in ["Rumble cut", "Less boxy", "Softer highs"] {
+            assert!(catalog[name].builtin);
+            assert_eq!(catalog[name].eq_type, Some(EqType::Parametric));
+            assert!(catalog[name].description.is_some());
+        }
+        let correction = state.persisted.correction.clone();
+        assert!(call(&mut state, serde_json::json!({"cmd":"load_preset","name":"Rumble cut"})).ok);
+        let loaded = state_event(&state, None);
+        assert_eq!(loaded.eq_type, EqType::Parametric);
+        assert!(!loaded.eq_preset_edited);
+        assert!(loaded.eq_preset_info.is_some());
+        assert!(state_event(&state, Some(loaded.rev)).eq_preset_info.is_none());
+
+        set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-2.0}}"#);
+        let edited = state_event(&state, None);
+        assert_eq!(edited.eq_preset.as_deref(), Some("Rumble cut"));
+        assert!(edited.eq_preset_edited);
+        set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":0.0}}"#);
+        assert!(!state_event(&state, None).eq_preset_edited);
+
+        assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"eq"})).ok);
+        let reset = state_event(&state, None);
+        assert_eq!(reset.eq_type, EqType::Parametric);
+        assert!(reset.settings.bands.is_empty());
+        assert!(reset.eq_preset.is_none());
+        assert!(!reset.eq_preset_edited);
+        assert_eq!(reset.settings.correction, correction);
+    }
+
+    #[test]
     fn import_preset_saves_announces_and_refuses_to_overwrite() {
         let sb = Sandbox::new("import");
         let mut state = state_with(EqSettings::default());
@@ -3117,6 +3165,9 @@ mod tests {
         assert!(r.ok, "{:?}", r.error);
         assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
         assert!(r.presets.unwrap().contains(&"Room".to_string()));
+        let info = &r.eq_preset_info.as_ref().unwrap()["Room"];
+        assert_eq!(info.eq_type, Some(EqType::Parametric));
+        assert!(!info.builtin);
         assert!(state.sync.sections.presets > rev, "the presets list is pushed to subscribers");
         assert!(sb.0.join("presets/eq/Room.json").exists());
         let saved = presets::load_eq_preset("Room").unwrap();

@@ -675,23 +675,18 @@ struct TeRootView: View {
 
     private func openPresetDropdown(kind: PresetKind) {
         let cur = store.currentPresetName(for: kind)
-        let yours = store.userPresetsList(for: kind)
-        let builtIn = store.builtinPresetsList(for: kind)
         var items: [TeDropdownItem] = []
-        if !yours.isEmpty {
-            items.append(.group(kind == .fx ? "Your effect presets" : "Your EQ presets"))
-            items.append(contentsOf: yours.map {
-                TeDropdownItem(label: $0, value: $0, note: store.presetNote($0, kind: kind), isSelected: $0 == cur)
-            })
-        }
-        if !builtIn.isEmpty {
-            items.append(.group("Built in"))
-            items.append(contentsOf: builtIn.map {
-                TeDropdownItem(label: $0, value: $0, note: store.presetNote($0, kind: kind), isSelected: $0 == cur)
+        for group in store.presetLoadGroups(for: kind) {
+            items.append(.group(group.id))
+            items.append(contentsOf: group.names.map {
+                TeDropdownItem(label: $0, value: $0, note: store.presetLoadNote($0, kind: kind) ?? store.presetNote($0, kind: kind), isSelected: $0 == cur)
             })
         }
         items.append(.group(""))
-        items.append(TeDropdownItem(label: kind == .fx ? "Manage effect presets…" : "Manage EQ presets…", value: "__manage"))
+        if kind == .eq {
+            items.append(TeDropdownItem(label: store.resetActiveEqLabel, value: ":reset"))
+        }
+        items.append(TeDropdownItem(label: kind == .fx ? "Manage effect presets…" : "Manage EQ presets…", value: ":manage"))
 
         let (rect, win) = presetAnchor.screenRect()
         TeDropdownCoordinator.shared.show(
@@ -701,11 +696,12 @@ struct TeRootView: View {
             items: items,
             width: 300
         ) { value in
-            if value == "__manage" {
+            if value == ":manage" {
                 ui.manageKind = kind
+            } else if value == ":reset" {
+                store.resetActiveEq()
             } else {
                 store.loadPreset(value, kind: kind)
-                ui.showToast("\(kind == .fx ? "Effects" : "EQ"): \(value) loaded")
             }
         }
     }

@@ -175,7 +175,7 @@ struct TePresetsManagePage: View {
             .buttonStyle(.plain)
             .frame(maxWidth: .infinity)
 
-            Text(store.presetNote(name, kind: kind))
+            Text(store.presetLoadNote(name, kind: kind) ?? store.presetNote(name, kind: kind))
                 .font(TeFont.body)
                 .foregroundStyle(TeColor.mid)
                 .frame(width: 110, alignment: .trailing)

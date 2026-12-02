@@ -105,7 +105,7 @@ struct SimpleSound: View {
                     }
                     PresetTiles(store: store, names: yours)
                     if browsing {
-                        PresetTiles(store: store, names: BuiltinPresets.all.filter { store.presets.contains($0) && !yours.contains($0) })
+                        PresetTiles(store: store, names: store.builtinPresetsList(for: .eq))
                     }
                 }
 
@@ -158,7 +158,7 @@ struct PresetTiles: View {
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(active ? Palette.accent : Palette.ink)
                             .lineLimit(1)
-                        Text(BuiltinPresets.describe(name) ?? "Your preset")
+                        Text(store.presetLoadNote(name, kind: .eq) ?? store.presetDescription(name) ?? "Your preset")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

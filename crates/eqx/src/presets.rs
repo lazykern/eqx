@@ -31,6 +31,12 @@ impl EqPreset {
         self
     }
 
+    pub fn matches(&self, model: &crate::eqmodel::EqModel) -> bool {
+        let preamp = model.preamp();
+        self.eq_type == model.active && self.bands == *model.bands()
+            && self.preamp_db == preamp.preamp_db && self.auto_preamp == preamp.auto_preamp
+    }
+
     pub fn to_settings(&self) -> EqSettings {
         EqSettings { bands: self.bands.clone(), preamp_db: self.preamp_db, auto_preamp: self.auto_preamp, ..Default::default() }
     }
@@ -458,14 +464,41 @@ fn role(role: BandRole, b: BandParams) -> BandParams {
     BandParams { role, ..b }
 }
 
+pub fn builtin_eq_description(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Flat" => "No change",
+        "Bass boost" => "More low end",
+        "Bass reduction" => "Less boom without boosting the highs",
+        "Treble boost" => "More detail and air",
+        "Vocal" => "Voices forward",
+        "Warm" => "Softer, darker top",
+        "V-shape" => "Bass and treble up",
+        "Pop" => "Forward bass and crisp chorus shine",
+        "Rock" => "Punchy drums and guitar bite",
+        "Electronic" => "Punchy lows, crisp highs",
+        "Hip-Hop" => "Deep sub-bass and vocal snap",
+        "Jazz" => "Warm upright bass and clear brass",
+        "Classical" => "Natural air and orchestral depth",
+        "Acoustic" => "Natural mids",
+        "Cinema - movie" => "Fuller bass and clearer dialogue",
+        "Podcast - speech" => "Clear dialogue",
+        "Late night" => "Less bass with dialogue brought forward",
+        "Rumble cut" => "Rolls off the deepest bass below 30 Hz",
+        "Less boxy" => "Gently cuts the low mids around 250 Hz",
+        "Softer highs" => "Softens upper-mid and treble bite",
+        _ => return None,
+    })
+}
+
 pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
     let graphic = |gains: [f64; 10], preamp_db: f64| -> EqPreset {
         let mut bands = crate::eqmodel::default_bands(EqType::Graphic10);
         for (b, g) in bands.iter_mut().zip(gains) {
             b.gain_db = g;
         }
-        EqPreset { eq_type: EqType::Graphic10, bands, preamp_db, auto_preamp: false }
+        EqPreset { eq_type: EqType::Graphic10, bands, preamp_db, auto_preamp: true }
     };
+    let parametric = |bands| EqPreset { eq_type: EqType::Parametric, bands, preamp_db: 0.0, auto_preamp: true };
     vec![
         ("Flat", EqPreset { eq_type: EqType::Graphic10, bands: crate::eqmodel::default_bands(EqType::Graphic10), preamp_db: 0.0, auto_preamp: false }),
         (
@@ -503,6 +536,9 @@ pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
                 auto_preamp: false,
             },
         ),
+        ("Rumble cut", parametric(vec![band(FilterType::HighPass, 30.0, 0.0, 0.71)])),
+        ("Less boxy", parametric(vec![band(FilterType::Peak, 250.0, -2.5, 1.0)])),
+        ("Softer highs", parametric(vec![band(FilterType::Peak, 3500.0, -1.5, 1.2), band(FilterType::Peak, 6800.0, -2.0, 1.6)])),
     ]
 }
 

@@ -495,6 +495,8 @@ struct Status: Codable, Sendable {
 }
 
 struct StateEvent: Decodable, Sendable {
+    var eq_preset_info: [String: EqPresetInfo]?
+    var eq_preset_edited: Bool?
     var event: String
     var rev: UInt64
     var settings: EqSettings
@@ -738,7 +740,14 @@ struct AutoEqHit: Codable, Identifiable, Equatable, Sendable {
     var path: String
 }
 
+struct EqPresetInfo: Codable, Sendable {
+    var builtin: Bool
+    var eq_type: String?
+    var description: String?
+}
+
 struct Response: Codable, Sendable {
+    var eq_preset_info: [String: EqPresetInfo]?
     var ok: Bool
     var error: String?
     var settings: EqSettings?
