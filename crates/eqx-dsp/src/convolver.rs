@@ -589,4 +589,18 @@ impl ConvolverState {
         self.head_pos = (self.head_pos + 1) % PART;
         (yl, yr)
     }
+
+    /// Zeroes every signal buffer in place, without allocating.
+    pub fn reset(&mut self) {
+        self.in_ring = [[0.0; PART]; 2];
+        self.block_in = [[0.0; PART]; 2];
+        self.ola = [[0.0; FFT_N]; 2];
+        for f in self.fdl.iter_mut() {
+            f.fill(Complex::new(0.0, 0.0));
+        }
+        self.acc.fill(Complex::new(0.0, 0.0));
+        self.head_pos = 0;
+        self.block_pos = 0;
+        self.fdl_pos = 0;
+    }
 }

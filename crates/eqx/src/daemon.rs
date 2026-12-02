@@ -569,9 +569,12 @@ fn start_engine(uid: Option<String>, settings: EqSettings, (layout, bypass): (La
     let (tx, rx) = mpsc::channel();
     let target = uid.clone();
     std::thread::spawn(move || {
-        let mut eng = settings.for_engine(48_000.0);
-        presets::prepare_convolvers(&mut eng, 48_000.0);
-        let r = Engine::start_gated(target, &eng, &apps, &bypass_ids);
+        let prepare = |sr: f64| {
+            let mut eng = settings.for_engine(sr);
+            presets::prepare_convolvers(&mut eng, sr);
+            eng
+        };
+        let r = Engine::start_gated(target, &prepare, &apps, &bypass_ids);
         match &r {
             Ok(e) => println!("engine on {} @ {} Hz", e.output_uid, e.sample_rate),
             Err(e) => eprintln!("engine not running: {e}"),
