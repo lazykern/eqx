@@ -526,6 +526,19 @@ impl Stage {
         }
     }
 
+    fn reset(&mut self) {
+        let zc = Complex::new(0.0f32, 0.0);
+        self.tick = 0;
+        self.fdl_pos = 0;
+        for ch in 0..2 {
+            self.input[ch].fill(0.0);
+            self.fdl[ch].fill(zc);
+            self.acc[ch].fill(zc);
+            self.ola[ch].fill(0.0);
+        }
+        self.time.fill(0.0);
+    }
+
     fn scratch_len(&self) -> usize {
         self.fwd.get_scratch_len().max(self.inv.get_scratch_len())
     }
@@ -683,16 +696,12 @@ impl ConvolverState {
 
     /// Zeroes every signal buffer in place, without allocating.
     pub fn reset(&mut self) {
-        self.in_ring = [[0.0; PART]; 2];
-        self.block_in = [[0.0; PART]; 2];
-        self.ola = [[0.0; FFT_N]; 2];
-        for f in self.fdl.iter_mut() {
-            f.fill(Complex::new(0.0, 0.0));
-        }
-        self.acc.fill(Complex::new(0.0, 0.0));
+        self.in_ring = [[0.0; 2 * PART]; 2];
         self.head_pos = 0;
         self.block_pos = 0;
-        self.fdl_pos = 0;
+        for st in &mut self.stages {
+            st.reset();
+        }
     }
 }
 
