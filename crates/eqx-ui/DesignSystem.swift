@@ -85,7 +85,7 @@ enum ColourCoding: String, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .param: return "Parameter colours"
+        case .param: return "Parameter colors"
         case .accent: return "Single accent"
         }
     }
@@ -422,36 +422,6 @@ struct OutputMeter: View {
     }
 }
 
-/// Text field that edits a number and commits on return or focus loss.
-struct NumberField: View {
-    var value: Double
-    var format: (Double) -> String
-    var parse: (String) -> Double?
-    var width: CGFloat = 80
-    var onCommit: (Double) -> Void
-
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        TextField("", text: $text)
-            .textFieldStyle(.roundedBorder)
-            .multilineTextAlignment(.trailing)
-            .monospacedDigit()
-            .frame(width: width)
-            .focused($focused)
-            .onAppear { text = format(value) }
-            .onChange(of: value) { _, v in if !focused { text = format(v) } }
-            .onChange(of: focused) { _, f in if !f { commit() } }
-            .onSubmit { commit() }
-    }
-
-    private func commit() {
-        if let v = parse(text) { onCommit(v) }
-        text = format(value)
-    }
-}
-
 func parseNumber(_ s: String) -> Double? {
     let cleaned = s.lowercased()
         .replacingOccurrences(of: "db", with: "")
@@ -461,25 +431,6 @@ func parseNumber(_ s: String) -> Double? {
         .trimmingCharacters(in: .whitespaces)
     if cleaned.hasSuffix("k"), let v = Double(cleaned.dropLast().trimmingCharacters(in: .whitespaces)) { return v * 1000 }
     return Double(cleaned)
-}
-
-/// Label on the left, switch aligned to the trailing edge.
-struct SwitchRow<Label: View>: View {
-    @Binding var isOn: Bool
-    var small = false
-    @ViewBuilder var label: () -> Label
-
-    var body: some View {
-        HStack(alignment: .center) {
-            label()
-            Spacer(minLength: 12)
-            Toggle("", isOn: $isOn)
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .controlSize(small ? .small : .regular)
-        }
-        .accessibilityElement(children: .combine)
-    }
 }
 
 struct NoticeLine: View {
@@ -506,88 +457,6 @@ struct NoticeLine: View {
     }
 }
 
-struct PixelLabel: View {
-    var text: String
-    var color: Color = Palette.ink.opacity(0.5)
-
-    var body: some View {
-        Text(text.uppercased()).font(.pixel(11)).tracking(0.5).foregroundStyle(color)
-    }
-}
-
-struct HairlinePanel: ViewModifier {
-    var selected = false
-
-    func body(content: Content) -> some View {
-        content
-            .background(Palette.panel, in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? Palette.accent : Palette.hairline, lineWidth: 1))
-    }
-}
-
-extension View {
-    func panel(selected: Bool = false) -> some View { modifier(HairlinePanel(selected: selected)) }
-}
-
-struct ModeStrip<T: Hashable>: View {
-    var items: [(T, String)]
-    @Binding var selection: T
-
-    var body: some View {
-        HStack(spacing: 20) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                let selected = item.0 == selection
-                Button { selection = item.0 } label: {
-                    VStack(spacing: 5) {
-                        Text(item.1.uppercased()).font(.pixel(11)).foregroundStyle(selected ? Palette.accent : Palette.ink.opacity(0.5))
-                        Rectangle().fill(selected ? Palette.accent : .clear).frame(height: 2)
-                    }
-                    .fixedSize()
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-    }
-}
-
-struct SectionHeader<Trailing: View>: View {
-    var title: String
-    @ViewBuilder var trailing: () -> Trailing
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            PixelLabel(text: title)
-            Spacer()
-            trailing()
-        }
-    }
-}
-
-extension SectionHeader where Trailing == EmptyView {
-    init(_ title: String) { self.init(title: title) { EmptyView() } }
-}
-
-struct InfoButton: View {
-    var text: String
-    @State private var shown = false
-
-    var body: some View {
-        Button { shown.toggle() } label: { Image(systemName: "info.circle") }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help("About this")
-            .popover(isPresented: $shown, arrowEdge: .bottom) {
-                Text(text)
-                    .font(.callout)
-                    .frame(width: 320, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(14)
-            }
-    }
-}
-
 @MainActor
 final class ColorPanelBridge: NSObject {
     static let shared = ColorPanelBridge()
@@ -606,40 +475,6 @@ final class ColorPanelBridge: NSObject {
 
     @objc private func changed(_ sender: NSColorPanel) {
         onChange?(Color(nsColor: sender.color))
-    }
-}
-
-struct PageScroll<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                content()
-            }
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 4)
-            .padding(.bottom, 28)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-struct PanelStack<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            content()
-        }
-        .panel()
-    }
-}
-
-struct HairlineDivider: View {
-    var body: some View {
-        Rectangle().fill(Palette.hairline).frame(height: 1)
     }
 }
 
@@ -717,21 +552,5 @@ struct WindowFullScreenReader: NSViewRepresentable {
                 if isFullScreen != val { isFullScreen = val }
             }
         }
-    }
-}
-
-struct PageTopBar<Leading: View, Trailing: View>: View {
-    @ViewBuilder var leading: () -> Leading
-    @ViewBuilder var trailing: () -> Trailing
-
-    var body: some View {
-        HStack(spacing: 18) {
-            leading()
-            Spacer(minLength: 12)
-            trailing()
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 22)
-        .padding(.bottom, 14)
     }
 }

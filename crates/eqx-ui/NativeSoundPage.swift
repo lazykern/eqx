@@ -5,6 +5,7 @@ struct NativeSoundPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showTypePicker = false
     @State private var fadedFeedbackId: UUID? = nil
     @State private var fadeTask: Task<Void, Never>? = nil
@@ -79,7 +80,7 @@ struct NativeSoundPage: View {
                 .padding(.leading, 70)
                 .frame(minHeight: 22)
                 .opacity(activeFeedback == nil ? 0 : 1)
-                .animation(.easeOut(duration: 0.3), value: fadedFeedbackId)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: fadedFeedbackId)
                 .onHover { tstatHovering = $0 }
                 .padding(.bottom, 4)
 
@@ -128,8 +129,12 @@ struct NativeSoundPage: View {
                 }
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    withAnimation(.easeOut(duration: 0.3)) {
+                    if reduceMotion {
                         fadedFeedbackId = newId
+                    } else {
+                        withAnimation(.easeOut(duration: 0.3)) {
+                            fadedFeedbackId = newId
+                        }
                     }
                 }
                 try? await Task.sleep(for: .seconds(0.35))
@@ -193,6 +198,8 @@ struct NativeSoundPage: View {
                                 }
                             }), in: -12...12)
                             .tint(NativeColors.accent())
+                            .accessibilityLabel(roles[i].0)
+                            .accessibilityValue(NormalFormat.db(gain))
                             NativeEditableValue(
                                 displayText: NormalFormat.db(gain),
                                 editInitialText: String(format: "%.1f", gain),
@@ -292,6 +299,7 @@ struct NativeSoundPage: View {
                                 .labelsHidden()
                                 .toggleStyle(.checkbox)
                                 .frame(width: 24)
+                                .accessibilityLabel("Enable band \(idx + 1)")
 
                                 Text("\(idx + 1)")
                                     .font(.system(size: 12).monospacedDigit())
@@ -392,6 +400,7 @@ struct NativeSoundPage: View {
                         }
                         .buttonStyle(.borderless)
                         .help("Add band")
+                        .accessibilityLabel("Add band")
 
                         Button {
                             if let idx = store.selectedBandIndex, idx < store.settings.bands.count, store.settings.bands[idx].role == .none {
@@ -403,6 +412,7 @@ struct NativeSoundPage: View {
                         .buttonStyle(.borderless)
                         .disabled(store.selectedBandIndex == nil)
                         .help("Remove selected band")
+                        .accessibilityLabel("Remove selected band")
 
                         if let solo = store.settings.solo_band {
                             Text("Band \(solo + 1) is soloed.")
@@ -493,6 +503,8 @@ struct NativeSoundPage: View {
                     }
                     .buttonStyle(.plain)
                     .help(clipped ? "Output clipped. Click to reset." : "Clip indicator")
+                    .accessibilityLabel("Clip indicator")
+                    .accessibilityValue(clipped ? "Clipped" : "Clear")
                 }
 
                 Spacer(minLength: 8)
@@ -508,6 +520,8 @@ struct NativeSoundPage: View {
                     ), in: -60...6, step: 0.5)
                     .frame(width: 120)
                     .help(store.hwVolume ? "Hardware volume active (software trim)" : "Master volume (⌃⌥⌘↑/↓)")
+                    .accessibilityLabel("Master volume")
+                    .accessibilityValue(store.masterVolumeDb <= -59.5 ? "Muted" : String(format: "%+.1f dB", store.masterVolumeDb))
                     NativeEditableValue(
                         displayText: store.masterVolumeDb <= -59.5 ? "Mute" : String(format: "%+.1f dB", store.masterVolumeDb),
                         editInitialText: String(format: "%.1f", store.masterVolumeDb),
@@ -537,6 +551,8 @@ struct NativeSoundPage: View {
                     }), in: -1...1)
                     .tint(NativeColors.accent())
                     .frame(width: 210)
+                    .accessibilityLabel("Balance")
+                    .accessibilityValue(NormalFormat.balance(store.settings.balance))
                     Text("R").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 NativeEditableValue(
@@ -553,8 +569,17 @@ struct NativeSoundPage: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Limiter ceiling")
                     if let l = store.loudness, l.momentary_lufs > -110 {
-                        Text(String(format: "Loudness: M %.1f  I %.1f LUFS  TP %.1f dBTP", l.momentary_lufs, l.integrated_lufs, max(l.true_peak_l_dbtp, l.true_peak_r_dbtp)))
-                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                        Button {
+                            store.resetLoudness()
+                            ui.showHud("Integrated LUFS reset")
+                        } label: {
+                            Text(String(format: "Loudness: M %.1f  I %.1f LUFS  TP %.1f dBTP", l.momentary_lufs, l.integrated_lufs, max(l.true_peak_l_dbtp, l.true_peak_r_dbtp)))
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Click to reset integrated LUFS")
+                        .accessibilityLabel("Reset integrated LUFS")
                     }
                 }
                 Spacer()
@@ -564,6 +589,8 @@ struct NativeSoundPage: View {
                 ), in: -12...6)
                 .tint(NativeColors.accent())
                 .frame(width: 210)
+                .accessibilityLabel("Limiter ceiling")
+                .accessibilityValue(String(format: "%.1f dB", store.settings.limiter_ceiling_db))
                 NativeEditableValue(
                     displayText: String(format: "%.1f dB", store.settings.limiter_ceiling_db),
                     editInitialText: String(format: "%.1f", store.settings.limiter_ceiling_db),
@@ -590,6 +617,7 @@ struct NativeSoundPage: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.mini)
+                        .accessibilityLabel("Headphone correction")
                 }
             }
         }
@@ -641,6 +669,7 @@ struct NativeSoundPage: View {
                                         .labelsHidden()
                                         .toggleStyle(.switch)
                                         .controlSize(.mini)
+                                        .accessibilityLabel("\(fx.title) enabled")
                                     Button(fx.title) {
                                         NotificationCenter.default.post(name: .eqxSelectPage, object: Page.effects)
                                     }
@@ -669,6 +698,7 @@ struct NativeEqGraphView: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("teShowGrid") private var showGrid = true
     @State private var dragIdx: Int? = nil
     @State private var hoveredIdx: Int? = nil
 
@@ -776,6 +806,19 @@ struct NativeEqGraphView: View {
                         }
                     }
                     .position(x: nx, y: ny)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(b.role == .none ? "Band \(idx + 1)" : b.role.rawValue.capitalized)
+                    .accessibilityValue(b.kind.hasGain ? "\(NormalFormat.hz(b.freq)), \(NormalFormat.db(b.gain_db))" : NormalFormat.hz(b.freq))
+                    .accessibilityAdjustableAction { dir in
+                        guard b.kind.hasGain else { return }
+                        let step = dir == .increment ? 0.5 : -0.5
+                        store.selectedBandIndex = idx
+                        store.mutate { s in
+                            if idx < s.bands.count {
+                                s.bands[idx].gain_db = (s.bands[idx].gain_db + step).clamped(to: -ui.dbRange...ui.dbRange)
+                            }
+                        }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .named("nativePlot"))
                             .onChanged { v in
@@ -908,21 +951,37 @@ struct NativeEqGraphView: View {
         }
     }
 
+    private func spectrumTracePath(_ bins: [Float], w: CGFloat, h: CGFloat) -> Path {
+        var sp = Path()
+        for (i, v) in bins.enumerated() {
+            let x = gutterL + CGFloat(i) / CGFloat(max(bins.count - 1, 1)) * (w - gutterL - gutterR)
+            let y = min(max(gutterT + (1 - CGFloat((Double(v) + 84) / 84)) * (h - gutterT - gutterB), gutterT), h - gutterB)
+            let pt = CGPoint(x: x, y: y)
+            if i == 0 { sp.move(to: pt) } else { sp.addLine(to: pt) }
+        }
+        return sp
+    }
+
     private func draw(ctx: GraphicsContext, w: CGFloat, h: CGFloat, dim: Bool, accent: Color) {
         let step = ui.dbRange / 2.0
         for d in stride(from: -ui.dbRange, through: ui.dbRange + 0.01, by: step) {
             let y = yOf(d, h).rounded() + 0.5
-            var p = Path()
-            p.move(to: CGPoint(x: gutterL, y: y)); p.addLine(to: CGPoint(x: w - gutterR, y: y))
-            ctx.stroke(p, with: .color(d == 0 ? Color.secondary.opacity(0.35) : NativeColors.separator(for: colorScheme)), lineWidth: 1)
+            let isZero = abs(d) < 0.001
+            if showGrid || isZero {
+                var p = Path()
+                p.move(to: CGPoint(x: gutterL, y: y)); p.addLine(to: CGPoint(x: w - gutterR, y: y))
+                ctx.stroke(p, with: .color(isZero ? Color.secondary.opacity(0.35) : NativeColors.separator(for: colorScheme)), lineWidth: 1)
+            }
             let lbl = "\(d > 0 ? "+" : (d < 0 ? "−" : ""))\(Int(abs(d)))"
             ctx.draw(Text(lbl).font(.system(size: 10)).foregroundStyle(.secondary), at: CGPoint(x: gutterL - 14, y: y))
         }
         for f in freqs {
             let x = xOf(f, w).rounded() + 0.5
-            var p = Path()
-            p.move(to: CGPoint(x: x, y: gutterT)); p.addLine(to: CGPoint(x: x, y: h - gutterB))
-            ctx.stroke(p, with: .color(NativeColors.separator(for: colorScheme)), lineWidth: 1)
+            if showGrid {
+                var p = Path()
+                p.move(to: CGPoint(x: x, y: gutterT)); p.addLine(to: CGPoint(x: x, y: h - gutterB))
+                ctx.stroke(p, with: .color(NativeColors.separator(for: colorScheme)), lineWidth: 1)
+            }
             if f > 20 && f < 20000 {
                 ctx.draw(Text(NormalFormat.hzShort(f)).font(.system(size: 10)).foregroundStyle(.secondary), at: CGPoint(x: x, y: h - gutterB / 2))
             }
@@ -941,6 +1000,24 @@ struct NativeEqGraphView: View {
             sp.addLine(to: CGPoint(x: w - gutterR, y: h - gutterB))
             sp.closeSubpath()
             ctx.fill(sp, with: .color(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)))
+        }
+
+        // Pre-EQ spectrum trace (dashed) & peak-hold trace
+        if !dim {
+            if let pre = store.status?.spectrum_pre, !pre.isEmpty {
+                ctx.stroke(
+                    spectrumTracePath(pre, w: w, h: h),
+                    with: .color(Color.secondary.opacity(colorScheme == .dark ? 0.45 : 0.5)),
+                    style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                )
+            }
+            if !store.spectrumPeakHold.isEmpty {
+                ctx.stroke(
+                    spectrumTracePath(store.spectrumPeakHold, w: w, h: h),
+                    with: .color(Color.primary.opacity(colorScheme == .dark ? 0.4 : 0.35)),
+                    lineWidth: 1
+                )
+            }
         }
 
         // Dashed correction curve

@@ -2,3 +2,6 @@ target/
 .sign/
 .build/
 .swiftpm/
+.DS_Store
+.claude/
+*.swp

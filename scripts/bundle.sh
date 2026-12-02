@@ -12,8 +12,9 @@ Builds target/eqx.app (Rust daemon/CLI + SwiftUI menu bar app + icons + signing)
 Options:
   --dev         Fast dev build (debug Rust with optimized eqx-dsp, Swift -Onone)
   --universal   Build universal binary (arm64 + x86_64)
-  --arch ARCH   Build for a specific arch (arm64 or x86_64; default: host arch)
-  --clean       Clear cached Swift/icon bundle artifacts before building
+  --arch ARCH     Build for a specific arch (arm64 or x86_64; default: host arch)
+  --version VER   Override version string (default: version from Cargo.toml)
+  --clean         Clear cached Swift/icon bundle artifacts before building
   -h, --help    Show this help
 
 Environment:
@@ -25,6 +26,7 @@ EOF
 MODE=release
 DO_CLEAN=0
 ARCHS="${EQX_ARCHS:-$(uname -m)}"
+VERSION=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -34,6 +36,11 @@ while [ $# -gt 0 ]; do
       shift
       [ $# -gt 0 ] || { echo "error: --arch requires an argument" >&2; exit 2; }
       ARCHS="$1"
+      ;;
+    --version)
+      shift
+      [ $# -gt 0 ] || { echo "error: --version requires an argument" >&2; exit 2; }
+      VERSION="$1"
       ;;
     --clean)     DO_CLEAN=1 ;;
     -h|--help)   usage; exit 0 ;;
@@ -53,6 +60,19 @@ fi
 
 rm -rf "$A"
 mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" "$SWIFTPM_SCRATCH"
+
+if [ -z "$VERSION" ]; then
+  VERSION=$(awk -F'"' '/^version *= *"/ { print $2; exit }' Cargo.toml)
+  VERSION="${VERSION:-0.1.1}"
+fi
+VERSION="${VERSION#v}"
+
+PLIST_CACHE="$CACHE/Info.plist"
+cp crates/eqx/Info.plist "$PLIST_CACHE"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST_CACHE" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$PLIST_CACHE"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$PLIST_CACHE" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $VERSION" "$PLIST_CACHE"
 
 if [ "$MODE" = "dev" ]; then
   CARGO_PROFILE_FLAG=""
@@ -80,7 +100,7 @@ for arch in $ARCHS; do
 
   # shellcheck disable=SC2086
   MACOSX_DEPLOYMENT_TARGET=14.2 cargo rustc -p eqx --bin eqx $CARGO_PROFILE_FLAG --target "$triple" -- \
-    -C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,crates/eqx/Info.plist
+    -C "link-arg=-Wl,-sectcreate,__TEXT,__info_plist,$PLIST_CACHE"
 
   wait "$SWIFT_PID"
   SWIFT_BIN_DIR="$(swift build --show-bin-path --package-path crates/eqx-ui --scratch-path "$SWIFTPM_SCRATCH" -c "$SWIFT_CONF" --arch "$arch")"
@@ -141,15 +161,12 @@ if [ ! -f "$CAR_CACHE" ] && xcrun --find actool >/dev/null 2>&1; then
 fi
 [ -f "$CAR_CACHE" ] && cp "$CAR_CACHE" "$A/Contents/Resources/Assets.car"
 
-VERSION=$(awk -F'"' '/^version *= *"/ { print $2; exit }' crates/eqx/Cargo.toml)
-cp crates/eqx/Info.plist "$A/Contents/Info.plist"
+cp "$PLIST_CACHE" "$A/Contents/Info.plist"
 /usr/libexec/PlistBuddy \
   -c "Add :CFBundleExecutable string eqx-ui" \
   -c "Add :CFBundlePackageType string APPL" \
   -c "Add :LSUIElement bool true" \
   -c "Add :CFBundleIconFile string eqx" \
-  -c "Add :CFBundleShortVersionString string ${VERSION:-0.1.1}" \
-  -c "Set :CFBundleVersion ${VERSION:-0.1.1}" \
   "$A/Contents/Info.plist"
 if [ -f "$A/Contents/Resources/Assets.car" ]; then
   if [ -d crates/eqx-ui/Resources/eqx.icon ]; then
@@ -171,7 +188,7 @@ fi
 SIGN_FLAGS="-f"
 case "$EQX_SIGN_ID" in
   -|eqx-dev) ;;
-  *) SIGN_FLAGS="-f --options runtime --timestamp" ;;
+  *) SIGN_FLAGS="-f --options runtime --timestamp --entitlements crates/eqx/entitlements.plist" ;;
 esac
 
 # shellcheck disable=SC2086

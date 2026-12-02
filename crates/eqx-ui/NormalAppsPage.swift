@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct NormalAppsPage: View {
@@ -5,6 +6,11 @@ struct NormalAppsPage: View {
     @Bindable var ui: NormalUiState
     var narrow: Bool
     var wide: Bool
+
+    @State private var ruleBundleId: String = ""
+    @State private var ruleEqPreset: String? = nil
+    @State private var ruleFxPreset: String? = nil
+    @State private var ruleTrigger: RuleTrigger = .playing
 
     var body: some View {
         let inset: CGFloat = narrow ? 18 : 24
@@ -60,6 +66,9 @@ struct NormalAppsPage: View {
                             appRow(app, inCall: store.callsBypass && callKeys.contains(app.key))
                         }
                     }
+
+                    appRulesSection
+                        .padding(.top, 14)
                 }
                 .padding(.horizontal, max(8, inset - 10))
                 .padding(.vertical, 10)
@@ -170,6 +179,8 @@ struct NormalAppsPage: View {
                 ui.selectedAppKey = app.key
                 store.toggleAppMute(app)
             }
+            .accessibilityLabel("Mute \(app.label)")
+            .accessibilityValue(muted ? "Muted" : "Unmuted")
 
             NormalButton(
                 title: narrow ? "100%" : "Reset to 100%",
@@ -179,6 +190,7 @@ struct NormalAppsPage: View {
                 ui.selectedAppKey = app.key
                 store.clearApp(key: app.key)
             }
+            .accessibilityLabel("Reset \(app.label) volume to 100%")
         }
         .padding(.horizontal, 10)
         .frame(height: 66)
@@ -194,5 +206,276 @@ struct NormalAppsPage: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
             .background(NormalColor.over)
+    }
+
+    // MARK: - App Preset Rules
+
+    private var appRulesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NormalSectionHeader("App preset rules")
+                .padding(.horizontal, 10)
+
+            if store.appRules.isEmpty {
+                HStack {
+                    Text("No app preset rules yet. Automatically switch presets when an app plays or becomes frontmost.")
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            } else {
+                VStack(spacing: 2) {
+                    ForEach(store.appRules) { rule in
+                        appRuleRow(rule)
+                    }
+                }
+            }
+
+            addRuleRow
+                .padding(.top, 4)
+        }
+    }
+
+    private func appRuleRow(_ rule: AppRule) -> some View {
+        let resolved = resolveApp(bundleId: rule.bundle_id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(nsImage: resolved.icon)
+                    .resizable()
+                    .frame(width: 26, height: 26)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    NormalMarquee(text: resolved.name, font: NormalFont.body, color: NormalColor.text)
+                    Text(rule.bundle_id)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
+                        .lineLimit(1)
+                }
+                .frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
+
+                if !narrow {
+                    ruleMetaCells(rule)
+                }
+
+                NormalButton(title: "Remove", small: true) {
+                    store.removeAppRule(bundleId: rule.bundle_id)
+                }
+                .accessibilityLabel("Remove rule for \(resolved.name)")
+            }
+
+            if narrow {
+                HStack(spacing: 12) {
+                    ruleMetaCells(rule)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 38)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private func ruleMetaCells(_ rule: AppRule) -> some View {
+        HStack(spacing: 5) {
+            Text("EQ")
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
+            Text(rule.preset ?? "None")
+                .font(NormalFont.body)
+                .foregroundStyle(rule.preset != nil ? NormalColor.text : NormalColor.dim)
+                .lineLimit(1)
+        }
+        .frame(width: narrow ? 110 : 140, alignment: .leading)
+
+        HStack(spacing: 5) {
+            Text("FX")
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
+            Text(rule.fx_preset ?? "None")
+                .font(NormalFont.body)
+                .foregroundStyle(rule.fx_preset != nil ? NormalColor.text : NormalColor.dim)
+                .lineLimit(1)
+        }
+        .frame(width: narrow ? 110 : 140, alignment: .leading)
+
+        Text(rule.trigger == .frontmost ? "Frontmost" : "Playing")
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.mid)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
+            .frame(width: 82, alignment: .leading)
+    }
+
+    private var addRuleRow: some View {
+        let trimmedBundleId = ruleBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Group {
+            if narrow {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ruleAppPicker
+                        ruleBundleField
+                    }
+                    HStack(spacing: 8) {
+                        rulePresetMenu(kind: .eq, selection: $ruleEqPreset)
+                        rulePresetMenu(kind: .fx, selection: $ruleFxPreset)
+                        ruleTriggerMenu
+                        Spacer(minLength: 4)
+                        addRuleButton(bundleId: trimmedBundleId)
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ruleAppPicker
+                    ruleBundleField
+                    rulePresetMenu(kind: .eq, selection: $ruleEqPreset)
+                    rulePresetMenu(kind: .fx, selection: $ruleFxPreset)
+                    ruleTriggerMenu
+                    addRuleButton(bundleId: trimmedBundleId)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
+    }
+
+    private var ruleAppPicker: some View {
+        let matched = store.apps.first(where: { $0.key == ruleBundleId })
+        return NormalMenuButton(width: narrow ? 136 : 156, small: true, helpText: "Pick an app from the running apps list") {
+            if store.apps.isEmpty {
+                Text("No apps running")
+            } else {
+                ForEach(store.apps) { app in
+                    NormalMenuOption(
+                        title: app.label,
+                        note: app.display_name.isEmpty ? nil : app.key,
+                        isSelected: ruleBundleId == app.key
+                    ) {
+                        ruleBundleId = app.key
+                    }
+                }
+            }
+        } label: {
+            NormalMarquee(
+                text: matched?.label ?? "Pick app…",
+                font: NormalFont.body,
+                color: matched != nil ? NormalColor.text : NormalColor.mid
+            )
+        }
+        .accessibilityLabel("Choose app for rule")
+        .accessibilityValue(matched?.label ?? "None")
+    }
+
+    private var ruleBundleField: some View {
+        TextField("Bundle ID (e.g. com.spotify.client)", text: $ruleBundleId)
+            .textFieldStyle(.plain)
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.text)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .frame(minWidth: 140, maxWidth: .infinity)
+            .background(NormalColor.canvas)
+            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
+            .accessibilityLabel("App bundle ID")
+    }
+
+    private func rulePresetMenu(kind: PresetKind, selection: Binding<String?>) -> some View {
+        let tag = kind == .fx ? "FX" : "EQ"
+        let current = selection.wrappedValue
+        let yours = store.userPresetsList(for: kind)
+        let builtIn = store.builtinPresetsList(for: kind)
+        return NormalMenuButton(width: narrow ? 120 : 142, small: true, helpText: "Optional \(tag) preset to apply") {
+            NormalMenuOption(title: "No \(tag) change", isSelected: current == nil) {
+                selection.wrappedValue = nil
+            }
+            if !yours.isEmpty {
+                Section(kind == .fx ? "Your effect presets" : "Your EQ presets") {
+                    ForEach(yours, id: \.self) { name in
+                        NormalMenuOption(title: name, note: store.presetNote(name, kind: kind), isSelected: name == current) {
+                            selection.wrappedValue = name
+                        }
+                    }
+                }
+            }
+            if !builtIn.isEmpty {
+                Section("Built in") {
+                    ForEach(builtIn, id: \.self) { name in
+                        NormalMenuOption(title: name, note: store.presetNote(name, kind: kind), isSelected: name == current) {
+                            selection.wrappedValue = name
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(tag)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
+                NormalMarquee(
+                    text: current ?? "None",
+                    font: NormalFont.body,
+                    color: current != nil ? NormalColor.text : NormalColor.dim
+                )
+            }
+        }
+        .accessibilityLabel(kind == .fx ? "Rule effect preset" : "Rule EQ preset")
+        .accessibilityValue(current ?? "None")
+    }
+
+    private var ruleTriggerMenu: some View {
+        let label = ruleTrigger == .frontmost ? "Frontmost" : "Playing"
+        return NormalMenuButton(width: 96, small: true, helpText: "When this rule should activate") {
+            NormalMenuOption(title: "Playing", isSelected: ruleTrigger == .playing) {
+                ruleTrigger = .playing
+            }
+            NormalMenuOption(title: "Frontmost", isSelected: ruleTrigger == .frontmost) {
+                ruleTrigger = .frontmost
+            }
+        } label: {
+            Text(label)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.text)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .accessibilityLabel("Rule trigger")
+        .accessibilityValue(label)
+    }
+
+    private func addRuleButton(bundleId: String) -> some View {
+        NormalButton(title: "Add", small: true, disabled: bundleId.isEmpty) {
+            guard !bundleId.isEmpty else { return }
+            store.addAppRule(AppRule(
+                bundle_id: bundleId,
+                preset: ruleEqPreset,
+                fx_preset: ruleFxPreset,
+                trigger: ruleTrigger
+            ))
+            ruleBundleId = ""
+            ruleEqPreset = nil
+            ruleFxPreset = nil
+        }
+        .accessibilityLabel("Add app preset rule")
+    }
+
+    private func resolveApp(bundleId: String) -> (name: String, icon: NSImage) {
+        if let app = store.apps.first(where: { $0.key == bundleId }) {
+            return (app.label, store.icon(for: app))
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
+            let bundle = Bundle(url: url)
+            let name = (bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
+                ?? (bundle?.infoDictionary?["CFBundleDisplayName"] as? String)
+                ?? (bundle?.infoDictionary?["CFBundleName"] as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            return (name, icon)
+        }
+        let fallbackIcon = NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+        return (bundleId, fallbackIcon)
     }
 }

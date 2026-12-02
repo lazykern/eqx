@@ -289,6 +289,12 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             NotificationCenter.default.post(name: .eqxOpenTypePicker, object: nil)
         }
     }
+    @objc private func showAbout(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .eqxAbout, object: nil)
+        }
+    }
     @objc private func showSetup(_ sender: Any?) {
         openWindow()
         NotificationCenter.default.post(name: .eqxShowOnboarding, object: nil)
@@ -337,7 +343,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "eqx")
-        appMenu.addItem(withTitle: "About eqx", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let about = NSMenuItem(title: "About eqx", action: #selector(showAbout(_:)), keyEquivalent: "")
+        about.target = self
+        appMenu.addItem(about)
         appMenu.addItem(.separator())
         let setup = NSMenuItem(title: "Setup Assistant…", action: #selector(showSetup(_:)), keyEquivalent: "")
         setup.target = self

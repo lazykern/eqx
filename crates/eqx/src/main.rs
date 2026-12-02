@@ -456,6 +456,20 @@ pub(crate) fn launch_ui(args: &[String]) -> i32 {
     }
 }
 
+const MAX_DAEMON_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Rotates `daemon.log` to `daemon.log.1` when it exceeds 5 MB so launchd logs stay bounded.
+fn rotate_daemon_log(config_dir: &std::path::Path) {
+    let log = config_dir.join("daemon.log");
+    let Ok(meta) = std::fs::metadata(&log) else {
+        return;
+    };
+    if meta.len() > MAX_DAEMON_LOG_BYTES {
+        let backup = config_dir.join("daemon.log.1");
+        let _ = std::fs::rename(&log, &backup);
+    }
+}
+
 fn main() {
     use clap::{CommandFactory, Parser};
     if std::env::args_os().nth(1).is_none() {
@@ -463,5 +477,60 @@ fn main() {
         std::process::exit(0);
     }
     let parsed = cli::Cli::parse();
+    if matches!(parsed.cmd, cli::Cmd::Run { .. } | cli::Cmd::Daemon(cli::DaemonCmd::Run { .. })) {
+        rotate_daemon_log(&proto::config_dir());
+    }
     std::process::exit(cli::run(parsed));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestConfigDirGuard(std::path::PathBuf);
+
+    impl TestConfigDirGuard {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("eqx-main-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            proto::TEST_CONFIG_DIR.with(|c| *c.borrow_mut() = Some(dir.clone()));
+            Self(dir)
+        }
+    }
+
+    impl Drop for TestConfigDirGuard {
+        fn drop(&mut self) {
+            proto::TEST_CONFIG_DIR.with(|c| *c.borrow_mut() = None);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn rotate_daemon_log_keeps_small_and_rotates_oversized_log() {
+        let guard = TestConfigDirGuard::new("rotate-daemon-log");
+        let cfg = proto::config_dir();
+        assert_eq!(cfg, guard.0);
+
+        let log = cfg.join("daemon.log");
+        let backup = cfg.join("daemon.log.1");
+
+        // Missing file is a no-op.
+        rotate_daemon_log(&cfg);
+        assert!(!log.exists());
+        assert!(!backup.exists());
+
+        // Exactly 5 MB does not rotate.
+        std::fs::write(&log, vec![b'a'; MAX_DAEMON_LOG_BYTES as usize]).unwrap();
+        rotate_daemon_log(&cfg);
+        assert!(log.exists());
+        assert!(!backup.exists());
+
+        // Over 5 MB rotates to daemon.log.1, overwriting any previous backup.
+        std::fs::write(&backup, b"old-backup").unwrap();
+        std::fs::write(&log, vec![b'b'; MAX_DAEMON_LOG_BYTES as usize + 1]).unwrap();
+        rotate_daemon_log(&cfg);
+        assert!(!log.exists());
+        assert_eq!(std::fs::metadata(&backup).unwrap().len(), MAX_DAEMON_LOG_BYTES + 1);
+    }
 }

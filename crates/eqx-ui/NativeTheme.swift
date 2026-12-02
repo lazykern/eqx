@@ -28,7 +28,8 @@ enum NativeColors {
 }
 
 enum NativeSheet: Identifiable, Equatable {
-    case save(PresetKind)
+    case save(PresetKind, thenLoad: String? = nil)
+    case unsavedPreset(nextName: String, kind: PresetKind)
     case `import`
     case manage(PresetKind)
     case delete(String, PresetKind)
@@ -37,7 +38,8 @@ enum NativeSheet: Identifiable, Equatable {
 
     var id: String {
         switch self {
-        case .save(let k): return "save-\(k.rawValue)"
+        case .save(let k, let thenLoad): return "save-\(k.rawValue)-\(thenLoad ?? "")"
+        case .unsavedPreset(let n, let k): return "unsaved-\(k.rawValue)-\(n)"
         case .import: return "import"
         case .manage(let k): return "manage-\(k.rawValue)"
         case .delete(let n, let k): return "del-\(k.rawValue)-\(n)"
@@ -62,6 +64,15 @@ final class NativeUiState {
     var openTypePickerTrigger = 0
 
     private var hudTask: Task<Void, Never>? = nil
+
+    func requestLoadPreset(_ name: String, kind: PresetKind, store: EqxStore, afterLoad: (() -> Void)? = nil) {
+        if store.isPresetEdited(kind) {
+            sheet = .unsavedPreset(nextName: name, kind: kind)
+        } else {
+            store.loadPreset(name, kind: kind)
+            afterLoad?()
+        }
+    }
 
     func showHud(_ msg: String, icon: String = "checkmark") {
         hudText = msg

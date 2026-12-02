@@ -8,13 +8,13 @@ Capture uses a Core Audio process tap and a private aggregate device. No driver,
 | Preamp and limiter | Works, up to +24 dB |
 | Balance | Works |
 | HDMI / DisplayPort | Multichannel output handled; not tested on HDMI hardware. System volume keys do not change eqx's gain |
-| Simple, 10-band and parametric EQ | Works; parametric up to 64 bands, 9 filter types |
+| Simple, Graphic (10/15/31-band) and Parametric EQ | Works; parametric up to 64 bands, 9 filter types |
 | Headphone correction | Works; AutoEq search and apply, `ParametricEQ.txt` and Equalizer APO import, per output, saved headphone list. Strength, bass, tilt and keep-bass are unit-tested |
 | Equalizer APO import and export | Unit-tested with sample configs |
 | Spectrum | Works in the editor window and the TUI; includes pre-EQ trace, peak-hold, and note/dBFS hover readout |
-| LUFS & true peak | Works (ITU-R BS.1770-4 M/S/I LUFS and 4x true peak); unit-tested and live in UI/TUI/CLI |
+| LUFS & true peak | Works (ITU-R BS.1770-4 M/S/I LUFS, 4x true peak, and LUFS reset); unit-tested and live in UI/TUI/CLI |
 | Software master volume | Works per output (`eqx volume`, `⌃⌥⌘↑/↓`, UI slider); hardware-volume detection not yet tested on HDMI |
-| App preset rules | Works (`eqx rules`, `app_rules.json`) for playing and frontmost apps |
+| App preset rules | Works (`eqx rules`, `app_rules.json`) for playing and frontmost apps; live in UI/TUI/CLI |
 | `eqx://` URL scheme | Registered in `eqx.app` (`bypass`, `toggle`, `preset`, `volume`, `compare`, `open`) |
 | Compressor, bass enhancer, crossfeed, widener, loudness | Works |
 | Exciter, tube, speaker boost | Unit-tested; exciter and tube are 4x oversampled |

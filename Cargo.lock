@@ -485,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "eqx-dsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustfft",
  "serde",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "eqx-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eqx-dsp",
  "objc2",

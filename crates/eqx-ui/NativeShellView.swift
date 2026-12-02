@@ -7,6 +7,7 @@ struct NativeRootView: View {
     @AppStorage("page") private var pageRaw = Page.sound.rawValue
     @AppStorage("onboarded") private var onboarded = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var keyMonitor: Any? = nil
     @State private var spaceKeyDown = false
@@ -45,6 +46,8 @@ struct NativeRootView: View {
                 NativeBandInspector(store: store, ui: ui)
                     .inspectorColumnWidth(min: 240, ideal: 262, max: 320)
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: columnVisibility)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: ui.inspectorOpen)
 
             if let hud = ui.hudText {
                 HStack(spacing: 8) {
@@ -59,10 +62,11 @@ struct NativeRootView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
                 .padding(.top, 12)
-                .transition(.opacity)
+                .transition(reduceMotion ? .identity : .opacity)
                 .allowsHitTesting(false)
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: ui.hudText != nil)
         .tint(NativeColors.accent())
         .sheet(item: $ui.sheet) { sheet in
             NativeSheetHost(store: store, ui: ui, sheet: sheet)
@@ -177,10 +181,15 @@ struct NativeRootView: View {
         ToolbarItemGroup(placement: .principal) {
             if page == .sound || page == .effects {
                 HStack(spacing: 2) {
-                    Button { store.stepPreset(delta: -1, kind: pkind) } label: {
+                    Button {
+                        if let next = store.nextPresetName(delta: -1, kind: pkind) {
+                            ui.requestLoadPreset(next, kind: pkind, store: store)
+                        }
+                    } label: {
                         Image(systemName: "chevron.left")
                     }
                     .disabled(offline || store.nextPresetName(delta: -1, kind: pkind) == nil)
+                    .accessibilityLabel("Previous \(pkind == .fx ? "effect" : "EQ") preset")
                     .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
 
                     Menu {
@@ -189,7 +198,7 @@ struct NativeRootView: View {
                             Section(group.id) {
                                 ForEach(group.names, id: \.self) { p in
                                     Button {
-                                        store.loadPreset(p, kind: pkind)
+                                        ui.requestLoadPreset(p, kind: pkind, store: store)
                                     } label: {
                                         HStack {
                                             if let note = store.presetLoadNote(p, kind: pkind) {
@@ -227,10 +236,15 @@ struct NativeRootView: View {
                     .frame(maxWidth: 210)
                     .disabled(offline)
 
-                    Button { store.stepPreset(delta: 1, kind: pkind) } label: {
+                    Button {
+                        if let next = store.nextPresetName(delta: 1, kind: pkind) {
+                            ui.requestLoadPreset(next, kind: pkind, store: store)
+                        }
+                    } label: {
                         Image(systemName: "chevron.right")
                     }
                     .disabled(offline || store.nextPresetName(delta: 1, kind: pkind) == nil)
+                    .accessibilityLabel("Next \(pkind == .fx ? "effect" : "EQ") preset")
                     .help("Next \(pkind == .fx ? "effect" : "EQ") preset")
 
                     Button("Save…") {
@@ -276,6 +290,8 @@ struct NativeRootView: View {
                         .foregroundStyle(store.levelMatch ? NativeColors.accent() : .secondary)
                 }
                 .disabled(offline)
+                .accessibilityLabel("Match loudness")
+                .accessibilityValue(store.levelMatch ? "On" : "Off")
                 .help("Match loudness")
 
                 Menu {
@@ -296,6 +312,7 @@ struct NativeRootView: View {
                     Image(systemName: "chevron.down")
                 }
                 .disabled(offline)
+                .accessibilityLabel("Compare options")
                 .help("Compare options")
             }
 
@@ -326,6 +343,7 @@ struct NativeRootView: View {
                     .foregroundStyle(!store.settings.bypass && !offline ? NativeColors.accent() : .secondary)
             }
             .disabled(offline)
+            .accessibilityLabel(!store.settings.bypass ? "Turn eqx Off" : "Turn eqx On")
             .help(!store.settings.bypass ? "Turn eqx Off" : "Turn eqx On")
 
             if page == .sound {
@@ -379,14 +397,22 @@ struct NativeRootView: View {
                     Image(systemName: "ellipsis.circle")
                 }
                 .disabled(offline)
+                .accessibilityLabel("More EQ options")
                 .help("More EQ options")
 
                 if store.eqType == .parametric {
-                    Button { ui.inspectorOpen.toggle() } label: {
+                    Button {
+                        if reduceMotion {
+                            ui.inspectorOpen.toggle()
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.2)) { ui.inspectorOpen.toggle() }
+                        }
+                    } label: {
                         Image(systemName: "sidebar.right")
                             .foregroundStyle(ui.inspectorOpen ? NativeColors.accent() : .primary)
                     }
                     .disabled(offline)
+                    .accessibilityLabel(ui.inspectorOpen ? "Hide Inspector" : "Show Inspector")
                     .help(ui.inspectorOpen ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
                 }
             }
@@ -474,7 +500,14 @@ struct NativeRootView: View {
 
             if ev.keyCode == 53 && ui.sheet != nil { ui.sheet = nil; return nil }
             if typing { return ev }
-            if cmd && opt && chars == "i" { ui.inspectorOpen.toggle(); return nil }
+            if cmd && opt && chars == "i" {
+                if reduceMotion {
+                    ui.inspectorOpen.toggle()
+                } else {
+                    withAnimation(.easeInOut(duration: 0.2)) { ui.inspectorOpen.toggle() }
+                }
+                return nil
+            }
             if cmd && shift && chars == "b" { store.stopComparing(); return nil }
             if cmd && chars == "b" { store.toggleCompareSlot(); return nil }
             if cmd && chars == "," { setPage(.settings); return nil }
@@ -542,6 +575,7 @@ struct NativeBandInspector: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.mini)
+                        .accessibilityLabel("Enable Band \(idx + 1)")
                     }
                     .padding(.horizontal, 4)
 
@@ -682,8 +716,10 @@ struct NativeSheetHost: View {
 
     var body: some View {
         switch sheet {
-        case .save(let kind):
-            NativeSavePresetSheet(store: store, ui: ui, kind: kind) { ui.sheet = nil }
+        case .save(let kind, let thenLoad):
+            NativeSavePresetSheet(store: store, ui: ui, kind: kind, thenLoad: thenLoad) { ui.sheet = nil }
+        case .unsavedPreset(let nextName, let kind):
+            NativeUnsavedPresetSheet(store: store, ui: ui, nextName: nextName, kind: kind) { ui.sheet = nil }
         case .import:
             NativeImportPresetSheet(store: store, ui: ui) { ui.sheet = nil }
         case .manage(let kind):
@@ -729,6 +765,7 @@ private struct NativeSavePresetSheet: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     var kind: PresetKind
+    var thenLoad: String? = nil
     var onClose: () -> Void
     @State private var name = ""
 
@@ -788,7 +825,48 @@ private struct NativeSavePresetSheet: View {
     private func save(_ finalName: String) {
         store.savePreset(finalName, kind: kind)
         onClose()
-        ui.showHud("Saved \(finalName)")
+        if let thenLoad {
+            store.loadPreset(thenLoad, kind: kind)
+            ui.showHud("Saved \(finalName) and loaded \(thenLoad)")
+        } else {
+            ui.showHud("Saved \(finalName)")
+        }
+    }
+}
+
+private struct NativeUnsavedPresetSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: NativeUiState
+    var nextName: String
+    var kind: PresetKind
+    var onClose: () -> Void
+
+    private var currentName: String {
+        (kind == .fx ? store.fxPreset : store.eqPreset) ?? "current preset"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Unsaved changes to \(currentName)")
+                .font(.headline)
+            Text("You modified \"\(currentName)\". Switching to \"\(nextName)\" will discard your changes unless you save them first.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: onClose)
+                Button("Discard & Switch", role: .destructive) {
+                    store.loadPreset(nextName, kind: kind)
+                    onClose()
+                }
+                Button("Save & Switch…") {
+                    ui.sheet = .save(kind, thenLoad: nextName)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
     }
 }
 
@@ -991,8 +1069,9 @@ private struct NativeManagePresetsSheet: View {
             }
             Button {
                 focusedRowId = rowKey
-                store.loadPreset(name, kind: kind)
-                onClose()
+                ui.requestLoadPreset(name, kind: kind, store: store) {
+                    onClose()
+                }
             } label: {
                 HStack(spacing: 6) {
                     if isPlaying { Image(systemName: "checkmark") }

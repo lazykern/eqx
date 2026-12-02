@@ -26,6 +26,7 @@ struct NormalSettingsPage: View {
         ("Redo", "⇧ ⌘ Z"),
         ("Compare A/B (switch A ↔ B)", "⌘ B"),
         ("Stop A/B compare", "⇧ ⌘ B"),
+        ("Command palette", "⌘ K"),
         ("Save EQ preset, or effect preset on Effects", "⌘ S"),
         ("Import EQ preset", "⌘ I"),
         ("Copy as ParametricEQ.txt", "⇧ ⌘ C"),
@@ -82,24 +83,24 @@ struct NormalSettingsPage: View {
             Text("\(prefs.uiStyle.summary) Stored in ~/.config/eqx/ui.toml.")
                 .font(NormalFont.body).foregroundStyle(NormalColor.mid)
 
-            NormalSectionHeader("Accent colour")
+            NormalSectionHeader("Accent color")
                 .padding(.top, 6)
 
             NormalMenuButton(width: 220) {
                 NormalMenuOption(title: "Use the macOS accent", isSelected: !prefs.isCustom) {
                     prefs.setAccent("system")
                 }
-                NormalMenuOption(title: "Pick a colour", isSelected: prefs.isCustom) {
+                NormalMenuOption(title: "Pick a color", isSelected: prefs.isCustom) {
                     if !prefs.isCustom { prefs.setAccent("#ff6b3d") }
                 }
             } label: {
-                Text(prefs.isCustom ? "Pick a colour" : "Use the macOS accent")
+                Text(prefs.isCustom ? "Pick a color" : "Use the macOS accent")
                     .font(NormalFont.body).foregroundStyle(NormalColor.text)
                 Spacer()
             }
 
             if prefs.isCustom {
-                Text("Custom colour \(prefs.accent.uppercased()).")
+                Text("Custom color \(prefs.accent.uppercased()).")
                     .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                 HStack(spacing: 10) {
                     ForEach(customPresets, id: \.self) { hex in
@@ -113,17 +114,18 @@ struct NormalSettingsPage: View {
                         }
                         .buttonStyle(.plain)
                         .onHover { hoveredPresetHex = $0 ? hex : (hoveredPresetHex == hex ? nil : hoveredPresetHex) }
+                        .accessibilityLabel("Select accent color \(hex)")
                         .help("Select \(hex)")
                     }
                     hueStrip
                 }
                 .frame(height: 24)
             } else {
-                Text("Uses your macOS system accent colour.")
+                Text("Uses your macOS system accent color.")
                     .font(NormalFont.body).foregroundStyle(NormalColor.mid)
             }
 
-            NormalSectionHeader("Colour coding")
+            NormalSectionHeader("Color coding")
                 .padding(.top, 6)
 
             HStack(spacing: 8) {
@@ -135,8 +137,8 @@ struct NormalSettingsPage: View {
                 }
             }
             Text(prefs.colourCoding == .param
-                 ? "Each control links to its value with its parameter colour."
-                 : "Every parameter uses your accent colour.")
+                 ? "Each control links to its value with its parameter color."
+                 : "Every parameter uses your accent color.")
                 .font(NormalFont.body).foregroundStyle(NormalColor.mid)
 
             NormalSectionHeader("Outputs")
@@ -161,7 +163,7 @@ struct NormalSettingsPage: View {
                 }
                 Text(store.settings.graphic_compensation
                      ? "The curve meets each slider."
-                     : "Neighbouring bands add up, so the curve can go past a slider.")
+                     : "Neighboring bands add up, so the curve can go past a slider.")
                     .font(NormalFont.body).foregroundStyle(NormalColor.mid)
             }
 
@@ -322,7 +324,7 @@ struct NormalSettingsPage: View {
                         prefs.setAccent(hex)
                     }
             )
-            .help("Drag or click to pick any colour")
+            .help("Drag or click to pick any color")
         }
         .frame(height: 22)
     }

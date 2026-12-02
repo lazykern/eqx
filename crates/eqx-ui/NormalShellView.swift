@@ -35,6 +35,7 @@ struct NormalRootView: View {
     @State private var hoverEqLink = false
     @State private var hoverFxLink = false
     @State private var hoverOutput = false
+    @State private var showCommandPalette = false
 
     private var page: Page {
         get { Page(rawValue: pageRaw) ?? .sound }
@@ -130,6 +131,19 @@ struct NormalRootView: View {
                     .ignoresSafeArea()
                     .onTapGesture { ui.overlay = nil }
                 NormalOverlayHost(store: store, ui: ui, overlay: ov, onClose: { ui.overlay = nil })
+            }
+
+            if showCommandPalette {
+                Color.black.opacity(0.70)
+                    .ignoresSafeArea()
+                    .onTapGesture { showCommandPalette = false }
+                VStack {
+                    NormalCommandPalette(store: store, ui: ui) {
+                        showCommandPalette = false
+                    }
+                    .padding(.top, 44)
+                    Spacer()
+                }
             }
         }
         .background(GeometryReader { g in
@@ -239,6 +253,8 @@ struct NormalRootView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .onHover { hoveredTab = $0 ? p : (hoveredTab == p ? nil : hoveredTab) }
                 .help("\(p == .headphones ? "Headphones" : p.short) (⌘\(tabShortcutNumber(p)))")
+                .accessibilityLabel(p == .headphones ? "Headphones" : p.short)
+                .accessibilityAddTraits(isSel ? .isSelected : [])
             }
 
             Spacer(minLength: 8)
@@ -413,6 +429,7 @@ struct NormalRootView: View {
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         .help("Previous \(fxMode ? "effect" : "EQ") preset")
+                        .accessibilityLabel("Previous \(fxMode ? "effect" : "EQ") preset")
 
                         miniStepBtn("›", disabled: off || store.nextPresetName(delta: 1, kind: kind) == nil) {
                             if let next = store.nextPresetName(delta: 1, kind: kind) {
@@ -421,6 +438,7 @@ struct NormalRootView: View {
                         }
                         .fixedSize(horizontal: true, vertical: false)
                         .help("Next \(fxMode ? "effect" : "EQ") preset")
+                        .accessibilityLabel("Next \(fxMode ? "effect" : "EQ") preset")
                     }
 
                     HStack(spacing: 8) {
@@ -474,6 +492,7 @@ struct NormalRootView: View {
                             .menuStyle(.borderlessButton)
                             .menuIndicator(.hidden)
                             .frame(width: sz.width, height: sz.height)
+                            .accessibilityLabel("Switch \(fxMode ? "effect" : "EQ") preset")
                         }
                     }
                     .fixedSize()
@@ -716,10 +735,18 @@ struct NormalRootView: View {
                         .font(NormalFont.body)
                         .foregroundStyle(NormalColor.dim)
                     if !narrow, let l = store.loudness, l.momentary_lufs > -110 {
-                        Text(String(format: "%.0f LUFS", l.momentary_lufs))
-                            .font(NormalFont.body)
-                            .foregroundStyle(NormalColor.dim)
-                            .help(String(format: "M: %.1f  S: %.1f  I: %.1f LUFS  TP: %.1f/%.1f dBTP", l.momentary_lufs, l.short_term_lufs, l.integrated_lufs, l.true_peak_l_dbtp, l.true_peak_r_dbtp))
+                        Button {
+                            store.resetLoudness()
+                            ui.showToast("Integrated LUFS reset")
+                        } label: {
+                            Text(String(format: "%.0f LUFS", l.momentary_lufs))
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.dim)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(String(format: "M: %.1f  S: %.1f  I: %.1f LUFS  TP: %.1f/%.1f dBTP · Click to reset integrated LUFS", l.momentary_lufs, l.short_term_lufs, l.integrated_lufs, l.true_peak_l_dbtp, l.true_peak_r_dbtp))
+                        .accessibilityLabel("Reset integrated LUFS")
                     }
                 }
                 meterRow(channel: "L", levelDb: store.peakOutL, clipped: store.clipL, off: off) {
@@ -778,6 +805,7 @@ struct NormalRootView: View {
             }
             .buttonStyle(.plain)
             .help("Clipped. Click to reset.")
+            .accessibilityLabel("Reset \(channel) channel clip indicator")
         }
     }
 
@@ -877,13 +905,22 @@ struct NormalRootView: View {
             let chars = ev.charactersIgnoringModifiers?.lowercased() ?? ""
 
             if ev.keyCode == 53 { // Esc
+                if showCommandPalette { showCommandPalette = false; return nil }
                 if ui.overlay != nil { ui.overlay = nil; return nil }
                 if ui.manageKind != nil { ui.manageKind = nil; return nil }
                 if ui.hpFindView { ui.hpFindView = false; return nil }
                 return ev
             }
+            if cmd && !shift && chars == "k" && showCommandPalette {
+                showCommandPalette = false
+                return nil
+            }
             if typing {
                 return ev
+            }
+            if cmd && !shift && chars == "k" && ui.overlay == nil {
+                showCommandPalette = true
+                return nil
             }
             if cmd && shift && chars == "b" {
                 store.stopComparing()
@@ -906,7 +943,7 @@ struct NormalRootView: View {
                 openImportPresetPicker()
                 return nil
             }
-            if cmd && shift && ev.keyCode == 51 && ui.overlay == nil && ui.manageKind == nil { // ⇧⌘⌫ Reset active EQ or effects
+            if cmd && shift && ev.keyCode == 51 && ui.overlay == nil && ui.manageKind == nil && !showCommandPalette { // ⇧⌘⌫ Reset active EQ or effects
                 if page == .effects {
                     store.resetEffects()
                     ui.showToast("Effects reset. ⌘Z undoes it.")
@@ -920,7 +957,7 @@ struct NormalRootView: View {
                 setPage(Page.allCases[idx - 1])
                 return nil
             }
-            if ev.keyCode == 49 && !cmd && ui.overlay == nil { // Space hold-for-original
+            if ev.keyCode == 49 && !cmd && ui.overlay == nil && !showCommandPalette { // Space hold-for-original
                 if !ev.isARepeat && engineReady && !store.settings.bypass {
                     spaceKeyDown = true
                     store.setHoldBypass(true)

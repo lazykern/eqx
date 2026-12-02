@@ -468,6 +468,7 @@ struct NormalHeadphonesPage: View {
                 NormalButton(title: "← Back") {
                     ui.hpFindView = false
                 }
+                .accessibilityLabel("Back")
                 Text("Find a correction for \(store.currentOutputName)")
                     .font(NormalFont.body).foregroundStyle(NormalColor.text)
                 Spacer()
@@ -641,6 +642,7 @@ struct NormalHeadphonesPage: View {
                                                     }
                                                 }
                                             }
+                                            .accessibilityLabel(store.autoEqDownloadingIr == hit.path ? "Downloading IR for \(hit.name)" : "Download IR .wav for \(hit.name)")
                                         }
                                         if inUse {
                                             Text("In use").font(NormalFont.body).foregroundStyle(NormalColor.accent())
@@ -650,6 +652,7 @@ struct NormalHeadphonesPage: View {
                                                 ui.hpFindView = false
                                                 ui.showToast("Applying \(hit.name)…")
                                             }
+                                            .accessibilityLabel(store.autoEqApplying == hit.path ? "Applying \(hit.name)" : "Apply \(hit.name)")
                                         }
                                     }
                                     .padding(.horizontal, 10)
@@ -682,6 +685,7 @@ struct NormalHeadphonesPage: View {
                 store.applyAutoEq(sug.hit)
                 ui.showToast("Applying \(sug.hit.name)…")
             }
+            .accessibilityLabel(store.autoEqApplying == sug.hit.path ? "Applying \(sug.hit.name)" : "Correct for \(sug.hit.name)")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

@@ -83,7 +83,7 @@ enum NormalFormat {
 
     static func balance(_ v: Double, compact: Bool = false) -> String {
         let pct = Int((v * 100).rounded())
-        if pct == 0 { return "Centre" }
+        if pct == 0 { return "Center" }
         if compact { return (pct < 0 ? "L" : "R") + "\(abs(pct))" }
         return (pct < 0 ? "Left " : "Right ") + "\(abs(pct))"
     }
@@ -105,7 +105,7 @@ enum NormalFormat {
     }
 }
 
-// MARK: - Navigation & Shared TE Router State
+// MARK: - Navigation & Shared Normal Router State
 
 enum NormalOverlay: Equatable {
     case save(PresetKind, thenLoad: String? = nil)

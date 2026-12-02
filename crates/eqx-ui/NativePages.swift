@@ -4,16 +4,55 @@ import UniformTypeIdentifiers
 
 // MARK: - Effects Page
 
+private struct NativeFxRecipe: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let kinds: [EffectKind]
+}
+
+private let nativeFxRecipes: [NativeFxRecipe] = [
+    NativeFxRecipe(
+        id: "laptop",
+        title: "Laptop Speakers",
+        subtitle: "Speaker boost + fuller bass harmonics",
+        kinds: [.magicBoost, .bass]
+    ),
+    NativeFxRecipe(
+        id: "night",
+        title: "Late-Night Dialogue",
+        subtitle: "Even out volume + low-volume loudness",
+        kinds: [.compressor, .loudness]
+    ),
+    NativeFxRecipe(
+        id: "headphone",
+        title: "Headphone Stage",
+        subtitle: "Natural crossfeed + subtle room space",
+        kinds: [.crossfeed, .reverb]
+    ),
+    NativeFxRecipe(
+        id: "warm",
+        title: "Warm & Smooth",
+        subtitle: "Analog tube warmth + gentle de-esser",
+        kinds: [.tube, .deEsser]
+    ),
+]
+
 struct NativeEffectsPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showAdvanced: Set<String> = []
     @State private var showAddEffect = false
     @State private var addSearch = ""
     @State private var auParamSearch: [String: String] = [:]
+    @State private var selectedIndex: Int? = 0
+    @State private var dropTargetIndex: Int? = nil
+    @State private var keyMonitor: Any? = nil
+
+    private var chain: [EffectSpec] { store.settings.effects }
 
     var body: some View {
-        let chain = store.settings.effects
         let canAdd = chain.count < 16
 
         VStack(alignment: .leading, spacing: 0) {
@@ -26,21 +65,62 @@ struct NativeEffectsPage: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .disabled(!store.canToggleProcessingStages)
+                    .accessibilityLabel("Effects chain enabled")
                     .help("Bypass the entire effects chain, keeping its settings")
             }
             if chain.isEmpty {
                 NativeCard {
-                    NativeRow {
-                        Text("No effects. Add one to shape the sound after the EQ.")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("No effects. Add one or start from a recipe to shape the sound after the EQ.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], spacing: 8) {
+                            ForEach(nativeFxRecipes) { recipe in
+                                Button {
+                                    applyRecipe(recipe)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            ForEach(recipe.kinds, id: \.self) { k in
+                                                Image(systemName: k.symbol)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(NativeColors.accent())
+                                            }
+                                            Text(recipe.title)
+                                                .font(.system(size: 12, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                            Spacer()
+                                        }
+                                        Text(recipe.subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(NativeColors.fillBg(for: colorScheme))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
+                    .padding(12)
                 }
             } else {
                 VStack(spacing: 10) {
                     ForEach(Array(chain.enumerated()), id: \.offset) { idx, fx in
                         let fxKey = "\(fx.id)-\(idx)"
+                        let isSelected = selectedIndex == idx
+                        let isDropTarget = dropTargetIndex == idx
                         NativeCard {
                             NativeRow {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                                    .help("Drag to reorder")
+
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(fx.title)
                                         .font(.system(size: 13, weight: .semibold))
@@ -52,14 +132,48 @@ struct NativeEffectsPage: View {
                                 Toggle("", isOn: Binding(get: { fx.isEnabled }, set: { store.setEffectEnabled(at: idx, on: $0) }))
                                     .labelsHidden()
                                     .toggleStyle(.switch)
+                                    .accessibilityLabel("Enable \(fx.title)")
 
                                 Menu {
-                                    Button("Move Earlier") { store.moveEffect(from: idx, by: -1) }
+                                    if fx.kind != .audioUnit {
+                                        if !fx.kind.presets.isEmpty {
+                                            Menu("Presets") {
+                                                ForEach(fx.kind.presets) { preset in
+                                                    Button {
+                                                        let next = preset.apply(fx)
+                                                        store.mutate { s in
+                                                            guard idx < s.effects.count else { return }
+                                                            s.effects[idx] = next
+                                                        }
+                                                        ui.showHud("\(fx.title): \(preset.name)")
+                                                    } label: {
+                                                        HStack {
+                                                            Text(preset.name)
+                                                            if preset.matches(fx) {
+                                                                Image(systemName: "checkmark")
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Button("Reset to Default") {
+                                            var fresh = fx.kind.makeDefault()
+                                            fresh.isEnabled = fx.isEnabled
+                                            store.mutate { s in
+                                                guard idx < s.effects.count else { return }
+                                                s.effects[idx] = fresh
+                                            }
+                                            ui.showHud("\(fx.title) reset", icon: "arrow.counterclockwise")
+                                        }
+                                        Divider()
+                                    }
+                                    Button("Move Earlier") { moveEffect(from: idx, to: idx - 1) }
                                         .disabled(idx == 0)
-                                    Button("Move Later") { store.moveEffect(from: idx, by: 1) }
+                                    Button("Move Later") { moveEffect(from: idx, to: idx + 1) }
                                         .disabled(idx == chain.count - 1)
                                     Divider()
-                                    Button("Remove", role: .destructive) { store.removeEffect(at: idx) }
+                                    Button("Remove", role: .destructive) { removeEffect(at: idx) }
                                 } label: {
                                     Image(systemName: "ellipsis")
                                         .frame(width: 24, height: 24)
@@ -67,6 +181,17 @@ struct NativeEffectsPage: View {
                                 .menuStyle(.borderlessButton)
                                 .menuIndicator(.hidden)
                                 .fixedSize()
+                                .accessibilityLabel("\(fx.title) options")
+                            }
+
+                            if fx.isEnabled && fx.kind != .audioUnit {
+                                NativeRowDivider()
+                                NormalEffectVisualView(store: store, effect: fx, bypassed: store.settings.effects_bypass)
+                                    .padding(10)
+                                    .background(NormalColor.canvas)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
                             }
 
                         if case .Convolver(let conv) = fx {
@@ -207,6 +332,26 @@ struct NativeEffectsPage: View {
                             }
                         }
                         }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    isDropTarget ? NativeColors.accent() : (isSelected ? NativeColors.accent().opacity(0.45) : Color.clear),
+                                    lineWidth: isDropTarget ? 2 : 1.5
+                                )
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { selectedIndex = idx }
+                        .draggable("\(idx)")
+                        .dropDestination(for: String.self) { items, _ in
+                            guard let first = items.first, let from = Int(first), from != idx,
+                                  from >= 0, from < chain.count, idx >= 0, idx < chain.count else {
+                                return false
+                            }
+                            moveEffect(from: from, to: idx)
+                            return true
+                        } isTargeted: { targeted in
+                            dropTargetIndex = targeted ? idx : (dropTargetIndex == idx ? nil : dropTargetIndex)
+                        }
                     }
                 }
                 .padding(.top, 6)
@@ -242,6 +387,7 @@ struct NativeEffectsPage: View {
                                         ForEach(items) { k in
                                             Button {
                                                 store.addEffect(k)
+                                                selectedIndex = max(0, store.settings.effects.count - 1)
                                                 showAddEffect = false
                                                 addSearch = ""
                                             } label: {
@@ -265,6 +411,19 @@ struct NativeEffectsPage: View {
                     .padding(12)
                 }
 
+                Menu("Recipes") {
+                    ForEach(nativeFxRecipes) { recipe in
+                        Button {
+                            applyRecipe(recipe)
+                        } label: {
+                            Text(recipe.title)
+                            Text(recipe.subtitle)
+                        }
+                    }
+                }
+                .fixedSize()
+                .disabled(!canAdd)
+
                 Menu("Add Audio Unit") {
                     if store.audioUnits.isEmpty {
                         Text("No Audio Units found")
@@ -286,6 +445,92 @@ struct NativeEffectsPage: View {
         }
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity, alignment: .center)
+        .onAppear { installKeyMonitor() }
+        .onDisappear { removeKeyMonitor() }
+    }
+
+    private func applyRecipe(_ recipe: NativeFxRecipe) {
+        store.beginUndoGroup(label: recipe.title)
+        for kind in recipe.kinds where store.settings.effects.count < 16 {
+            store.mutate({ s in s.effects.append(kind.makeDefault()) }, recordUndo: false)
+        }
+        selectedIndex = 0
+        ui.showHud("\(recipe.title) applied")
+    }
+
+    private func moveEffect(from: Int, to: Int) {
+        guard from != to, from >= 0, from < chain.count, to >= 0, to < chain.count else { return }
+        if abs(to - from) == 1 {
+            store.moveEffect(from: from, by: to - from)
+        } else {
+            store.mutate { s in
+                guard from < s.effects.count, to < s.effects.count else { return }
+                let item = s.effects.remove(at: from)
+                s.effects.insert(item, at: to)
+            }
+        }
+        selectedIndex = to
+    }
+
+    private func removeEffect(at idx: Int) {
+        guard idx >= 0 && idx < chain.count else { return }
+        let title = chain[idx].title
+        let nextCount = chain.count - 1
+        store.removeEffect(at: idx)
+        selectedIndex = nextCount == 0 ? nil : min(idx, nextCount - 1)
+        ui.showHud("\(title) removed")
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            guard ui.sheet == nil && !showAddEffect else { return ev }
+            if NSApp.keyWindow?.firstResponder is NSTextView { return ev }
+            let mods = ev.modifierFlags.intersection([.command, .option, .control, .shift])
+            guard !chain.isEmpty else { return ev }
+            let idx = min(max(selectedIndex ?? 0, 0), chain.count - 1)
+
+            switch ev.keyCode {
+            case 126: // Up
+                if mods == .option {
+                    if idx > 0 { moveEffect(from: idx, to: idx - 1) }
+                    return nil
+                }
+                if mods.isEmpty {
+                    selectedIndex = selectedIndex == nil ? 0 : max(0, idx - 1)
+                    return nil
+                }
+            case 125: // Down
+                if mods == .option {
+                    if idx < chain.count - 1 { moveEffect(from: idx, to: idx + 1) }
+                    return nil
+                }
+                if mods.isEmpty {
+                    selectedIndex = selectedIndex == nil ? 0 : min(chain.count - 1, idx + 1)
+                    return nil
+                }
+            case 49: // Space
+                if mods.isEmpty, let sel = selectedIndex, sel >= 0, sel < chain.count {
+                    if !ev.isARepeat {
+                        store.setEffectEnabled(at: sel, on: !chain[sel].isEnabled)
+                    }
+                    return nil
+                }
+            case 51, 117: // Backspace / Forward Delete
+                if mods.isEmpty, let sel = selectedIndex, sel >= 0, sel < chain.count {
+                    removeEffect(at: sel)
+                    return nil
+                }
+            default:
+                break
+            }
+            return ev
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let m = keyMonitor { NSEvent.removeMonitor(m) }
+        keyMonitor = nil
     }
 }
 
@@ -338,6 +583,7 @@ struct NativeHeadphonesPage: View {
                         Toggle("", isOn: Binding(get: { corr.enabled }, set: { store.setCorrectionEnabled($0) }))
                             .labelsHidden()
                             .toggleStyle(.switch)
+                            .accessibilityLabel("Enable headphone correction")
                     }
                     NativeRowDivider()
                     miniCurve(corr)
@@ -482,6 +728,7 @@ struct NativeHeadphonesPage: View {
                                 }
                                 .controlSize(.small)
                                 .disabled(store.autoEqDownloadingIr != nil)
+                                .accessibilityLabel(store.autoEqDownloadingIr == hit.path ? "Downloading IR for \(hit.name)" : "Download IR .wav for \(hit.name)")
                             }
                             if inUse {
                                 Label("In Use", systemImage: "checkmark")
@@ -551,12 +798,7 @@ struct NativeHeadphonesPage: View {
                 .padding([.horizontal, .bottom], 12)
                 .padding(.top, 4)
                 .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-                    guard let item = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else { return false }
-                    item.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { data, _ in
-                        guard let udata = data as? Data, let url = URL(dataRepresentation: udata, relativeTo: nil) else { return }
-                        Task { @MainActor in store.importCorrection(from: url) }
-                    }
-                    return true
+                    handleDrop(providers)
                 }
             }
 
@@ -694,8 +936,25 @@ struct NativeHeadphonesPage: View {
         p.allowsMultipleSelection = false
         p.begin { resp in
             guard resp == .OK, let url = p.url else { return }
-            store.importCorrection(from: url)
+            importCorrectionFile(url)
         }
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let item = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        item.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { data, _ in
+            guard let udata = data as? Data, let url = URL(dataRepresentation: udata, relativeTo: nil) else { return }
+            Task { @MainActor in importCorrectionFile(url) }
+        }
+        return true
+    }
+
+    private func importCorrectionFile(_ url: URL) {
+        let name = url.deletingPathExtension().lastPathComponent
+        store.importCorrection(from: url)
+        ui.showHud("Imported \(name)")
     }
 }
 
@@ -705,6 +964,10 @@ struct NativeAppsPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     @Environment(\.colorScheme) private var colorScheme
+    @State private var ruleBundleId = ""
+    @State private var ruleEqPreset = ""
+    @State private var ruleFxPreset = ""
+    @State private var ruleTrigger: RuleTrigger = .playing
 
     var body: some View {
         let callKeys = Set(store.calls.map(\.key))
@@ -761,6 +1024,7 @@ struct NativeAppsPage: View {
                             }
                             .buttonStyle(.borderless)
                             .disabled(inCall)
+                            .accessibilityLabel(muted ? "Unmute \(app.label)" : "Mute \(app.label)")
                             .help(inCall ? "Unavailable while in a call (unprocessed)" : (muted ? "Unmute" : "Mute"))
 
                             Slider(value: Binding(get: { app.gain }, set: { v in
@@ -793,15 +1057,174 @@ struct NativeAppsPage: View {
                             .buttonStyle(.borderless)
                             .opacity(pct == 100 || inCall ? 0 : 1)
                             .disabled(pct == 100 || inCall)
+                            .accessibilityLabel("Reset \(app.label) to 100%")
                             .help("Reset to 100%")
                         }
                     }
                 }
             }
             NativeFooterNote("Each volume applies before the EQ. Above 100% is a boost. The limiter keeps it from clipping.")
+
+            NativeSectionHeader("App Preset Rules")
+            NativeCard {
+                if store.appRules.isEmpty {
+                    NativeRow {
+                        Text("No app rules yet. Automatically switch EQ or effects presets when an app plays or becomes frontmost.")
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(Array(store.appRules.enumerated()), id: \.element.id) { idx, rule in
+                        if idx > 0 { NativeRowDivider() }
+                        let isActive = store.activeRule == rule.bundle_id
+                        let appName = appDisplayName(for: rule.bundle_id)
+                        let eqLabel = rule.preset ?? "Keep EQ"
+                        let fxLabel = rule.fx_preset ?? "Keep FX"
+                        let triggerLabel = rule.trigger == .frontmost ? "When frontmost" : "When playing"
+
+                        NativeRow {
+                            Image(nsImage: appIcon(for: rule.bundle_id))
+                                .resizable()
+                                .frame(width: 24, height: 24)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(appName)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+                                    if isActive {
+                                        Text("Active")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(NativeColors.accent())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(NativeColors.accent().opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                Text("\(rule.bundle_id) · \(triggerLabel) · EQ: \(eqLabel) · FX: \(fxLabel)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button(role: .destructive) {
+                                store.removeAppRule(bundleId: rule.bundle_id)
+                                ui.showHud("Removed rule for \(appName)")
+                            } label: {
+                                Image(systemName: "trash")
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Remove rule for \(appName)")
+                            .help("Remove rule")
+                        }
+                    }
+                }
+
+                NativeRowDivider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Menu("Choose App…") {
+                            let choices = availableAppChoices()
+                            if choices.isEmpty {
+                                Text("No running apps found")
+                            } else {
+                                ForEach(choices, id: \.bundleId) { item in
+                                    Button("\(item.name) (\(item.bundleId))") {
+                                        ruleBundleId = item.bundleId
+                                    }
+                                }
+                            }
+                        }
+                        .fixedSize()
+
+                        TextField("Bundle ID (e.g. com.apple.Music)", text: $ruleBundleId)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    HStack(spacing: 10) {
+                        Picker("EQ", selection: $ruleEqPreset) {
+                            Text("No change").tag("")
+                            ForEach(store.presetsList(for: .eq), id: \.self) { p in
+                                Text(p).tag(p)
+                            }
+                        }
+                        .frame(maxWidth: 200)
+
+                        Picker("FX", selection: $ruleFxPreset) {
+                            Text("No change").tag("")
+                            ForEach(store.presetsList(for: .fx), id: \.self) { p in
+                                Text(p).tag(p)
+                            }
+                        }
+                        .frame(maxWidth: 200)
+
+                        Picker("Trigger", selection: $ruleTrigger) {
+                            Text("When playing").tag(RuleTrigger.playing)
+                            Text("When frontmost").tag(RuleTrigger.frontmost)
+                        }
+                        .frame(maxWidth: 185)
+
+                        Spacer()
+
+                        let trimmedId = ruleBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Button("Add Rule") {
+                            let rule = AppRule(
+                                bundle_id: trimmedId,
+                                preset: ruleEqPreset.isEmpty ? nil : ruleEqPreset,
+                                fx_preset: ruleFxPreset.isEmpty ? nil : ruleFxPreset,
+                                trigger: ruleTrigger
+                            )
+                            store.addAppRule(rule)
+                            ui.showHud("Added rule for \(appDisplayName(for: trimmedId))")
+                            ruleBundleId = ""
+                            ruleEqPreset = ""
+                            ruleFxPreset = ""
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(trimmedId.isEmpty || (ruleEqPreset.isEmpty && ruleFxPreset.isEmpty))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+            }
+            NativeFooterNote("Rules automatically load an EQ or effects preset when the matching app plays audio or comes to the front.")
         }
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private func appDisplayName(for bundleId: String) -> String {
+        if let app = store.apps.first(where: { $0.key == bundleId }) {
+            return app.label
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        return bundleId
+    }
+
+    private func appIcon(for bundleId: String) -> NSImage {
+        if let app = store.apps.first(where: { $0.key == bundleId }) {
+            return store.icon(for: app)
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        return NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+    }
+
+    private func availableAppChoices() -> [(name: String, bundleId: String)] {
+        var seen: Set<String> = []
+        var out: [(name: String, bundleId: String)] = []
+        for app in store.apps where !app.key.isEmpty && seen.insert(app.key).inserted {
+            out.append((app.label, app.key))
+        }
+        for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
+            guard let bid = running.bundleIdentifier, !bid.isEmpty, seen.insert(bid).inserted else { continue }
+            out.append((running.localizedName ?? bid, bid))
+        }
+        return out.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 }
 
@@ -811,6 +1234,7 @@ struct NativeSettingsPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     @State private var prefs = UiPrefs.shared
+    @AppStorage("teShowGrid") private var showGrid = true
     @State private var customColor = Color.orange
 
     private let keys: [(String, String)] = [
@@ -825,6 +1249,7 @@ struct NativeSettingsPage: View {
         ("Redo", "⇧⌘Z"),
         ("Compare A/B (switch A ↔ B)", "⌘B"),
         ("Stop A/B compare", "⇧⌘B"),
+        ("Toggle band inspector", "⌥⌘I"),
         ("Save EQ or effect preset", "⌘S"),
         ("Import EQ preset", "⌘I"),
         ("Copy as ParametricEQ.txt", "⇧⌘C"),
@@ -890,6 +1315,7 @@ struct NativeSettingsPage: View {
 
                         ColorPicker("", selection: $customColor, supportsOpacity: false)
                             .labelsHidden()
+                            .accessibilityLabel("Custom accent color")
                             .onChange(of: customColor) { _, c in prefs.setAccent(c.hexString) }
                     }
                 }
@@ -909,12 +1335,25 @@ struct NativeSettingsPage: View {
                         Text("Match sliders exactly")
                         Text(store.settings.graphic_compensation
                              ? "Graphic EQ: the curve meets each slider."
-                             : "Graphic EQ: neighbouring bands add up, so the curve can go past a slider.")
+                             : "Graphic EQ: neighboring bands add up, so the curve can go past a slider.")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Toggle("", isOn: Binding(get: { store.settings.graphic_compensation }, set: { store.setGraphicCompensation($0) }))
                         .labelsHidden().toggleStyle(.switch)
+                        .accessibilityLabel("Match sliders exactly")
+                }
+                NativeRowDivider()
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Graph grid")
+                        Text(showGrid ? "Grid lines are shown behind the EQ curve." : "Grid lines are hidden.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $showGrid)
+                        .labelsHidden().toggleStyle(.switch)
+                        .accessibilityLabel("Graph grid")
                 }
                 NativeRowDivider()
                 NativeRow {
@@ -948,7 +1387,7 @@ struct NativeSettingsPage: View {
                 NativeRow {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Setup assistant")
-                        Text("Permission, headphones and start at login, in three steps.")
+                        Text("Interface, permission, headphones and start at login, in four steps.")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()

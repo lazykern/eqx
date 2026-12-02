@@ -171,7 +171,7 @@ struct NormalSoundPage: View {
         let uncompGraphic = mode == .graphic && !store.settings.graphic_compensation
         return HStack(spacing: 12) {
             Text(uncompGraphic
-                 ? "Match sliders exactly is off, so neighbouring bands add up."
+                 ? "Match sliders exactly is off, so neighboring bands add up."
                  : "Only the selected EQ plays. The others keep their settings.")
                 .font(NormalFont.body)
                 .foregroundStyle(NormalColor.mid)
@@ -458,6 +458,20 @@ struct NormalEqGraphView: View {
         }
     }
 
+    private func spectrumTracePath(_ bins: [Float], w: CGFloat, h: CGFloat) -> Path {
+        let n = bins.count
+        var path = Path()
+        for i in 0..<n {
+            let x = CGFloat(i) / CGFloat(max(n - 1, 1)) * w
+            let db = Double(bins[i])
+            let norm = min(max((db + 60.0) / 60.0, 0.0), 1.0)
+            let y = h - CGFloat(norm) * h * 0.42
+            let pt = CGPoint(x: x, y: y)
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        return path
+    }
+
     private func drawPlot(ctx: GraphicsContext, size: CGSize, bypass: Bool, ticks: [Double]) {
         let w = size.width
         let h = size.height
@@ -499,6 +513,24 @@ struct NormalEqGraphView: View {
                     ctx.fill(Path(CGRect(x: x - 2.5, y: h - bh, width: 5, height: 2)), with: .color(NormalColor.faint.opacity(0.90)))
                 }
             }
+        }
+
+        // Pre-EQ spectrum trace (dashed)
+        if let pre = store.status?.spectrum_pre, !pre.isEmpty, !store.holdBypass {
+            ctx.stroke(
+                spectrumTracePath(pre, w: w, h: h),
+                with: .color(NormalColor.dim.opacity(0.45)),
+                style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+            )
+        }
+
+        // Spectrum peak-hold trace
+        if !store.spectrumPeakHold.isEmpty && !store.holdBypass {
+            ctx.stroke(
+                spectrumTracePath(store.spectrumPeakHold, w: w, h: h),
+                with: .color(NormalColor.text.opacity(0.45)),
+                lineWidth: 1
+            )
         }
 
         let nPts = max(512, Int(w.rounded()))
@@ -776,6 +808,14 @@ struct NormalToneDials: View {
             .simultaneousGesture(
                 TapGesture(count: 2).onEnded { setGain(index: index, gain: 0.0, recordUndo: true) }
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(name)
+            .accessibilityValue(NormalFormat.db(band.gain_db))
+            .accessibilityAdjustableAction { dir in
+                let cur = index < store.settings.bands.count ? store.settings.bands[index].gain_db : 0.0
+                let step = dir == .increment ? 0.5 : -0.5
+                setGain(index: index, gain: (cur + step).clamped(to: -12...12), recordUndo: true)
+            }
 
             NormalValueControl(
                 displayText: NormalFormat.db(band.gain_db),
@@ -911,6 +951,18 @@ struct NormalGraphicBars: View {
                         )
                     }
                     .frame(maxHeight: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(NormalFormat.hz(b.freq)) band")
+                    .accessibilityValue(NormalFormat.db(g))
+                    .accessibilityAdjustableAction { dir in
+                        let step = dir == .increment ? 0.5 : -0.5
+                        ui.selectedGraphicIndex = idx
+                        store.mutate { s in
+                            if idx < s.bands.count {
+                                s.bands[idx].gain_db = (s.bands[idx].gain_db + step).clamped(to: -12...12)
+                            }
+                        }
+                    }
 
                     Text(n == 10 ? NormalFormat.hz(b.freq) : NormalFormat.hzShort(b.freq))
                         .font(NormalFont.body)
@@ -930,7 +982,7 @@ struct NormalGraphicBars: View {
                                     .font(NormalFont.body)
                                     .foregroundStyle((actualCurve - g > 3.0) ? NormalColor.over : NormalColor.mid)
                                     .lineLimit(1)
-                                    .help("Actual curve at \(NormalFormat.hz(b.freq)): \(NormalFormat.db(actualCurve))\nNeighbouring bands overlap, so the curve can differ from the slider.")
+                                    .help("Actual curve at \(NormalFormat.hz(b.freq)): \(NormalFormat.db(actualCurve))\nNeighboring bands overlap, so the curve can differ from the slider.")
                             } else {
                                 Color.clear
                             }
@@ -1260,6 +1312,8 @@ struct NormalParametricTable: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Band \(idx + 1) enabled")
+                            .accessibilityValue(b.enabled ? "On" : "Off")
 
                             Text(b.role == .none ? "\(idx + 1)" : b.role.rawValue.capitalized)
                                 .font(NormalFont.body)
@@ -1391,6 +1445,8 @@ struct NormalParametricTable: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Solo band \(idx + 1)")
+                            .accessibilityValue(isSolo ? "On" : "Off")
 
                             Spacer()
 
