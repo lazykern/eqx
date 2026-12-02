@@ -470,7 +470,8 @@ struct TeEffectsPage: View {
     private func selectedInspector(effect: EffectSpec, index: Int, inset: CGFloat) -> some View {
         let allParams = effect.params
         let defaults = effect.kind == .audioUnit ? allParams : effect.kind.makeDefault().params
-        let hasAdv = allParams.contains(where: \.advanced)
+        let advCount = allParams.filter(\.advanced).count
+        let hasAdv = advCount > 0
         let isAdvOpen = showAdvanced.contains(index)
         let query = auParamSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let visible = allParams.enumerated().filter { _, param in
@@ -504,7 +505,7 @@ struct TeEffectsPage: View {
                             }
                         }
                         if hasAdv {
-                            TeButton(title: isAdvOpen ? "Hide advanced" : "Advanced", isOn: isAdvOpen, small: true) {
+                            TeButton(title: isAdvOpen ? "Hide advanced" : "Advanced (\(advCount))", isOn: isAdvOpen, small: true) {
                                 if isAdvOpen { showAdvanced.remove(index) } else { showAdvanced.insert(index) }
                             }
                         }
@@ -601,6 +602,21 @@ struct TeEffectsPage: View {
                             }
                         }
                         .frame(height: 30)
+                    }
+                    if hasAdv {
+                        Button {
+                            if isAdvOpen { showAdvanced.remove(index) } else { showAdvanced.insert(index) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(isAdvOpen ? "Hide advanced parameters" : "+ \(advCount) advanced parameter\(advCount == 1 ? "" : "s")")
+                                    .font(TeFont.body)
+                                    .foregroundStyle(TeColor.accent())
+                                Spacer()
+                            }
+                            .frame(height: 28)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }

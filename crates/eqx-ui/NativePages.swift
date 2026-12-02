@@ -96,7 +96,8 @@ struct NativeEffectsPage: View {
 
                         let allParams = fx.params
                         let defaults = fx.kind == .audioUnit ? allParams : fx.kind.makeDefault().params
-                        let hasAdv = allParams.contains(where: \.advanced)
+                        let advCount = allParams.filter(\.advanced).count
+                        let hasAdv = advCount > 0
                         let isAdvOpen = showAdvanced.contains(idx)
                         let visible = allParams.enumerated().filter { !$0.element.advanced || isAdvOpen }
                         ForEach(visible, id: \.offset) { pIdx, param in
@@ -159,7 +160,7 @@ struct NativeEffectsPage: View {
                         if hasAdv {
                             NativeRowDivider()
                             NativeRow {
-                                Button(isAdvOpen ? "Hide Advanced" : "Show Advanced") {
+                                Button(isAdvOpen ? "Hide Advanced" : "Show Advanced (\(advCount))") {
                                     if isAdvOpen { showAdvanced.remove(idx) } else { showAdvanced.insert(idx) }
                                 }
                                 .buttonStyle(.link)
