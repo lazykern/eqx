@@ -674,7 +674,7 @@ struct NormalEqGraphView: View {
                     }
                 }
             )
-            .help("Drag to move · Scroll for Q · ⌥-drag for fine control\nDouble-click to set gain to 0 dB")
+            .help("Drag to move, scroll for Q, ⌥-drag for fine control\nDouble-click to set gain to 0 dB")
 
             if rawY < 13 || rawY > ph - 13 {
                 Text(NormalFormat.db(b.gain_db))

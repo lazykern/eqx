@@ -232,7 +232,7 @@ fn lin_to_db(v: f32) -> f32 {
 
 /// ITU-R BS.1770-4 K-weighting coefficients for arbitrary sample rates.
 /// Stage 1: +4 dB high-shelf around 1681.97 Hz; Stage 2: 2nd-order RLB high-pass around 38.13 Hz.
-fn k_weighting_coeffs(sr: f64) -> (Coeffs, Coeffs) {
+pub(crate) fn k_weighting_coeffs(sr: f64) -> (Coeffs, Coeffs) {
     // Stage 1: pre-filter high shelf (BS.1770-4)
     let f0 = 1681.974450955533;
     let g_db = 3.999843853973347;

@@ -50,6 +50,7 @@ struct NormalEffectsPage: View {
     @State private var hoverTargetIndex: Int? = nil
     @State private var dragTranslation: CGSize = .zero
     @State private var hoveredIndex: Int? = nil
+    @State private var hoveredAddId: String? = nil
     @State private var rowHeights: [Int: CGFloat] = [:]
     @State private var keyMonitor: Any? = nil
 
@@ -121,7 +122,7 @@ struct NormalEffectsPage: View {
             Text(
                 !effectsOn ? "Effects are bypassed. Your settings are kept."
                     : chain.isEmpty ? "No effects in the chain."
-                    : "\(chain.count) in chain · after EQ, before limiter"
+                    : "\(chain.count) in chain (after EQ, before limiter)"
             )
             .font(NormalFont.body)
             .foregroundStyle(NormalColor.mid)
@@ -130,7 +131,7 @@ struct NormalEffectsPage: View {
             Spacer()
 
             if !chain.isEmpty && !narrow {
-                Text("↑ ↓ select · ⌥↑ ⌥↓ move · ↵ on/off · ⌫ remove")
+                Text("↑↓ select   ⌥↑↓ move   ↵ toggle   ⌫ remove")
                     .font(NormalFont.body)
                     .foregroundStyle(NormalColor.dim)
                     .lineLimit(1)
@@ -845,7 +846,7 @@ struct NormalEffectsPage: View {
     private var addEffectPopover: some View {
         let q = addSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return VStack(alignment: .leading, spacing: 10) {
-            TextField("Search effects...", text: $addSearch)
+            TextField("Search effects…", text: $addSearch)
                 .textFieldStyle(.plain)
                 .font(NormalFont.body)
                 .foregroundStyle(NormalColor.text)
@@ -860,13 +861,16 @@ struct NormalEffectsPage: View {
                             q.isEmpty || $0.title.lowercased().contains(q) || $0.blurb.lowercased().contains(q)
                         }
                         if !items.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(category.title.uppercased())
                                     .font(NormalFont.body)
                                     .foregroundStyle(NormalColor.dim)
-                                    .padding(.bottom, 2)
+                                    .padding(.bottom, 3)
 
-                                ForEach(items) { kind in
+                                ForEach(Array(items.enumerated()), id: \.element.id) { idx, kind in
+                                    if idx > 0 {
+                                        Rectangle().fill(NormalColor.line).frame(height: 1)
+                                    }
                                     addPickerRow(kind: kind)
                                 }
                             }
@@ -877,13 +881,17 @@ struct NormalEffectsPage: View {
                         q.isEmpty || $0.name.lowercased().contains(q)
                     }
                     if !matchingAus.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("AUDIO UNITS")
                                 .font(NormalFont.body)
                                 .foregroundStyle(NormalColor.dim)
-                                .padding(.bottom, 2)
+                                .padding(.bottom, 3)
 
-                            ForEach(matchingAus) { au in
+                            ForEach(Array(matchingAus.enumerated()), id: \.element.id) { idx, au in
+                                if idx > 0 {
+                                    Rectangle().fill(NormalColor.line).frame(height: 1)
+                                }
+                                let hoverKey = "au:\(au.id)"
                                 Button {
                                     store.addAudioUnit(au)
                                     showAddPicker = false
@@ -898,10 +906,11 @@ struct NormalEffectsPage: View {
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 6)
-                                    .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
+                                    .background(hoveredAddId == hoverKey ? NormalColor.sel : Color.clear)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .onHover { hoveredAddId = $0 ? hoverKey : (hoveredAddId == hoverKey ? nil : hoveredAddId) }
                             }
                         }
                     }
@@ -916,6 +925,7 @@ struct NormalEffectsPage: View {
 
     private func addPickerRow(kind: EffectKind) -> some View {
         let countInChain = chain.filter { $0.kind == kind }.count
+        let hoverKey = "fx:\(kind.rawValue)"
         return Button {
             store.addEffect(kind)
             ui.selectedFxIndex = max(0, store.settings.effects.count - 1)
@@ -939,17 +949,17 @@ struct NormalEffectsPage: View {
                     Text(kind.blurb)
                         .font(NormalFont.body)
                         .foregroundStyle(NormalColor.dim)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 4)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
+            .background(hoveredAddId == hoverKey ? NormalColor.sel : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hoveredAddId = $0 ? hoverKey : (hoveredAddId == hoverKey ? nil : hoveredAddId) }
     }
 
     // MARK: - Actions & State Helpers

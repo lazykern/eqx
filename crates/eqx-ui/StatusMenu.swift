@@ -145,24 +145,18 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: heading))
 
-        if kind == .eq {
-            let offSuffix = store.isEqPlaying ? "" : " (\(store.eqOffReason))"
-            let typeLine = NSMenuItem(title: "EQ type: \(store.eqType.label)\(offSuffix)", action: nil, keyEquivalent: "")
-            typeLine.isEnabled = false
-            menu.addItem(typeLine)
-        }
-
         let activeItem = NSMenuItem(title: activeName, action: nil, keyEquivalent: "")
         activeItem.state = currentRaw != nil ? .on : .off
         if kind == .eq {
-            activeItem.attributedTitle = taggedTitle(activeName, tag: activeSubtitle)
+            let tag = store.isEqPlaying ? activeSubtitle : "\(activeSubtitle) (\(store.eqOffReason))"
+            activeItem.attributedTitle = taggedTitle(activeName, tag: tag)
         } else if #available(macOS 14.4, *) {
             activeItem.subtitle = activeSubtitle
         }
         menu.addItem(activeItem)
 
         for p in menubarShown {
-            let it = presetItem(p, kind: kind)
+            let it = presetItem(p, kind: kind, showsNote: false)
             if kind == .fx, #available(macOS 14.4, *) { it.subtitle = store.presetNote(p, kind: kind) }
             menu.addItem(it)
         }
@@ -171,7 +165,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         sub.autoenablesItems = false
         for group in store.presetLoadGroups(for: kind) {
             sub.addItem(.sectionHeader(title: group.id))
-            for p in group.names { sub.addItem(presetItem(p, kind: kind)) }
+            for p in group.names { sub.addItem(presetItem(p, kind: kind, showsNote: group.showsNote)) }
             sub.addItem(.separator())
         }
         if kind == .eq {
@@ -221,10 +215,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         menu.addItem(parent)
     }
 
-    private func presetItem(_ p: String, kind: PresetKind) -> NSMenuItem {
+    private func presetItem(_ p: String, kind: PresetKind, showsNote: Bool = false) -> NSMenuItem {
         let it = item(p) { [weak self] in self?.store.loadPreset(p, kind: kind) }
         it.state = store.currentPresetName(for: kind) == p ? .on : .off
-        if kind == .eq {
+        if kind == .eq, showsNote {
             it.attributedTitle = taggedTitle(p, tag: store.presetLoadNote(p, kind: .eq) ?? store.presetNote(p, kind: .eq))
         }
         return it

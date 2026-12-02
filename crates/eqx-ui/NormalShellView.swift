@@ -1,26 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct EqxRootView: View {
-    @Bindable var store: EqxStore
-
-    var body: some View {
-        let style = UiPrefs.shared.uiStyle
-        Group {
-            switch style {
-            case .normal:
-                NormalRootView(store: store)
-            case .native:
-                NativeRootView(store: store)
-            }
-        }
-        .onAppear { UiPrefs.shared.reload() }
-        .onChange(of: UiPrefs.shared.uiStyle) { _, _ in
-            NotificationCenter.default.post(name: .eqxUiStyleChanged, object: nil)
-        }
-    }
-}
-
 struct NormalRootView: View {
     @Bindable var store: EqxStore
     @State private var ui = NormalUiState()
@@ -156,6 +136,7 @@ struct NormalRootView: View {
         .toolbar(.hidden, for: .windowToolbar)
         .preferredColorScheme(.dark)
         .onAppear {
+            UiPrefs.shared.reload()
             if !onboarded {
                 onboarded = true
                 ui.overlay = .setup
@@ -202,7 +183,7 @@ struct NormalRootView: View {
         }
         .onChange(of: store.typeFeedback?.id) { _, _ in
             if let fb = store.typeFeedback {
-                ui.showToast(fb.normalMessage, undo: fb.canUndo ? { store.undo() } : nil)
+                ui.showToast(fb.message, undo: fb.canUndo ? { store.undo() } : nil)
             } else if ui.toastUndoAction != nil {
                 ui.dismissToast()
             }
@@ -278,6 +259,7 @@ struct NormalRootView: View {
                 .padding(.leading, 8)
         }
         .padding(.leading, isFullScreen ? inset : 80)
+        .animation(.easeInOut(duration: 0.32), value: isFullScreen)
         .padding(.trailing, inset)
         .frame(height: 44)
         .background(WindowDragArea())
@@ -469,7 +451,7 @@ struct NormalRootView: View {
                                         ForEach(group.names, id: \.self) { name in
                                             NormalMenuOption(
                                                 title: name,
-                                                note: store.presetLoadNote(name, kind: kind) ?? store.presetNote(name, kind: kind),
+                                                note: group.showsNote ? store.presetNote(name, kind: kind) : nil,
                                                 isSelected: name == cur
                                             ) {
                                                 ui.requestLoadPreset(name, kind: kind, store: store)
@@ -523,9 +505,9 @@ struct NormalRootView: View {
                         .onHover { hoverEqLink = $0 }
                         .help("Open EQ")
 
-                        Text("·")
-                            .font(NormalFont.body)
-                            .foregroundStyle(NormalColor.faint)
+                        Rectangle()
+                            .fill(NormalColor.faint)
+                            .frame(width: 1, height: 12)
 
                         Button { setPage(.effects) } label: {
                             HStack(spacing: 5) {
@@ -745,7 +727,7 @@ struct NormalRootView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(String(format: "M: %.1f  S: %.1f  I: %.1f LUFS  TP: %.1f/%.1f dBTP · Click to reset integrated LUFS", l.momentary_lufs, l.short_term_lufs, l.integrated_lufs, l.true_peak_l_dbtp, l.true_peak_r_dbtp))
+                        .help(String(format: "M: %.1f  S: %.1f  I: %.1f LUFS  TP: %.1f/%.1f dBTP (click to reset integrated LUFS)", l.momentary_lufs, l.short_term_lufs, l.integrated_lufs, l.true_peak_l_dbtp, l.true_peak_r_dbtp))
                         .accessibilityLabel("Reset integrated LUFS")
                     }
                 }

@@ -705,7 +705,7 @@ struct NormalValueControl: View {
                     onReset()
                 }
             }
-            .help("Drag or scroll to change · ⌥-click to reset")
+            .help("Drag or scroll to change. ⌥-click to reset.")
     }
 }
 
@@ -905,7 +905,7 @@ struct NormalMenuOption: View {
         Button(action: action) {
             HStack {
                 if let note, !note.isEmpty {
-                    Text(title) + Text(" · \(note)").foregroundColor(.secondary)
+                    Text(title) + Text("   \(note)").foregroundColor(.secondary)
                 } else {
                     Text(title)
                 }

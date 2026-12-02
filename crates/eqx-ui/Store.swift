@@ -6,8 +6,7 @@ import UniformTypeIdentifiers
 
 struct TypeSwitchFeedback: Equatable, Identifiable {
     let id = UUID()
-    let normalMessage: String
-    let nativeMessage: String
+    let message: String
     let canUndo: Bool
 }
 
@@ -249,17 +248,31 @@ final class EqxStore {
     struct PresetGroup: Identifiable {
         var id: String
         var names: [String]
+        var showsNote: Bool = false
     }
 
     func presetLoadGroups(for kind: PresetKind) -> [PresetGroup] {
         let yours = userPresetsList(for: kind)
         let builtins = builtinPresetsList(for: kind)
-        func here(_ name: String) -> Bool { presetSwitchType(name, kind: kind) == nil }
-        return [
-            PresetGroup(id: "Yours", names: yours.filter(here)),
-            PresetGroup(id: "Built in", names: builtins.filter(here)),
-            PresetGroup(id: "Other EQ modes", names: (yours + builtins).filter { !here($0) }),
-        ].filter { !$0.names.isEmpty }
+        if kind == .fx {
+            return [
+                PresetGroup(id: "Yours", names: yours, showsNote: true),
+                PresetGroup(id: "Built in", names: builtins, showsNote: true),
+            ].filter { !$0.names.isEmpty }
+        }
+        func here(_ name: String) -> Bool { presetSwitchType(name, kind: .eq) == nil }
+        var groups: [PresetGroup] = [
+            PresetGroup(id: "Yours", names: yours.filter(here), showsNote: false),
+            PresetGroup(id: "Built in", names: builtins.filter(here), showsNote: false),
+        ]
+        let other = (yours + builtins).filter { !here($0) }
+        for type in EqType.pickerOrder {
+            let matching = other.filter { presetSwitchType($0, kind: .eq) == type }
+            if !matching.isEmpty {
+                groups.append(PresetGroup(id: "\(type.label) (switches mode)", names: matching, showsNote: false))
+            }
+        }
+        return groups.filter { !$0.names.isEmpty }
     }
 
     func sortedEqPresets(_ names: [String]) -> [String] {
@@ -1194,11 +1207,6 @@ final class EqxStore {
         return "Switched to \(t.label)\(flat). \(eqOffReason)."
     }
 
-    private func typeSwitchNativeSentence(for t: EqType) -> String {
-        let flat = isEqTypeFlat(t) ? " (flat)" : ""
-        return isEqPlaying ? "Now playing \(t.label)\(flat)" : "Switched to \(t.label)\(flat)"
-    }
-
     private func sendEqChange(_ payload: [String: Any], to t: EqType, undoLabel: String, isCopyToParametric: Bool = false) {
         enqueue(payload) { [weak self] r in
             guard let self else { return }
@@ -1219,14 +1227,12 @@ final class EqxStore {
                     ? self.typeSwitchNormalSentence(for: t)
                     : "\(self.eqOffReason)."
                 self.typeFeedback = TypeSwitchFeedback(
-                    normalMessage: "Copied to Parametric. \(tail) \(prevType.label) is unchanged.",
-                    nativeMessage: "Copied to Parametric. \(prevType.label) is unchanged",
+                    message: "Copied to Parametric. \(tail) \(prevType.label) is unchanged.",
                     canUndo: true
                 )
             } else {
                 self.typeFeedback = TypeSwitchFeedback(
-                    normalMessage: self.typeSwitchNormalSentence(for: t),
-                    nativeMessage: self.typeSwitchNativeSentence(for: t),
+                    message: self.typeSwitchNormalSentence(for: t),
                     canUndo: true
                 )
             }
@@ -1264,7 +1270,7 @@ final class EqxStore {
                 self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
                 let type = self.eqType
                 let message = type == prevType ? "Loaded \(name)" : "Loaded \(name) in \(type.label)"
-                self.typeFeedback = TypeSwitchFeedback(normalMessage: message, nativeMessage: message, canUndo: true)
+                self.typeFeedback = TypeSwitchFeedback(message: message, canUndo: true)
             } else {
                 self.fxPreset = name
                 self.fxPresetEdited = false

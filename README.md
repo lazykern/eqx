@@ -65,7 +65,7 @@ On first launch macOS asks once for **System Audio Recording** permission.
 - Effects
 - Headphones & Outputs
 - App Volume
-- Settings (interface style, accent colour, fallback presets, graphic compensation, calls passthrough, backup & restore, start at login)
+- Settings (accent colour, fallback presets, graphic compensation, calls passthrough, backup & restore, start at login)
 
 **Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it, `h`/`l` set the strength, `[`/`]` the bass shelf, `{`/`}` the tilt, `K` keeps the headphones' own bass). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. In the graphic fader view `h`/`l` select and `j`/`k` adjust. `T` opens the EQ type picker (Simple, Graphic 10/15/31, Parametric; each keeps its own bands), `:eq <type>` and `:bands 10|15|31` pick one. `A` switches A/B compare (level-matched; `:compare off` ends it), `C` stores the current sound in the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
 
@@ -142,7 +142,7 @@ The daemon captures system audio with Core Audio process taps and a private aggr
 | `crates/eqx-ui` | SwiftUI menu bar app and editor window |
 | `justfile` / `scripts/` | Builds, signs, installs, and packages `eqx.app` (`.dmg` / `.zip`) |
 
-State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset`, `current_fx_preset`, `presets/eq/`, `presets/fx/` (legacy presets are backed up in `presets/legacy-backup/`), `corrections.json`, `correction_library.json`, `device_profiles.json`, `device_fx_profiles.json`, `apps.json`, `app_rules.json`, `irs/`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback presets, menu bar preset order), `ui.toml` (interface style, accent, colour coding), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
+State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset`, `current_fx_preset`, `presets/eq/`, `presets/fx/` (legacy presets are backed up in `presets/legacy-backup/`), `corrections.json`, `correction_library.json`, `device_profiles.json`, `device_fx_profiles.json`, `apps.json`, `app_rules.json`, `irs/`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback presets, menu bar preset order), `ui.toml` (accent, colour coding), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
 
 ## Development
 

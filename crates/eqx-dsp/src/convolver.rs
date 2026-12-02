@@ -119,20 +119,48 @@ pub fn prepare_ir_channels(path: impl Into<String>, channels: &[Vec<f32>], sampl
     }
 }
 
-fn resample_linear(input: &[f32], from_sr: f64, to_sr: f64) -> Vec<f32> {
+fn bessel_i0(x: f64) -> f64 {
+    let (mut sum, mut term) = (1.0, 1.0);
+    for k in 1..32 {
+        term *= x / (2.0 * k as f64);
+        sum += term * term;
+    }
+    sum
+}
+
+fn resample_sinc(input: &[f32], from_sr: f64, to_sr: f64) -> Vec<f32> {
     if input.is_empty() || (from_sr - to_sr).abs() < 0.5 {
         return input.to_vec();
     }
-    let out_len = ((input.len() as f64) * to_sr / from_sr).round().max(1.0) as usize;
+    const HALF_TAPS: isize = 16;
+    const BETA: f64 = 8.5;
+    let inv_i0_beta = 1.0 / bessel_i0(BETA);
     let ratio = from_sr / to_sr;
+    // Bandwidth-limit to the lower Nyquist when downsampling to prevent aliasing.
+    let cutoff = (to_sr / from_sr).min(1.0) * 0.92;
+    let out_len = ((input.len() as f64) * to_sr / from_sr).round().max(1.0) as usize;
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let pos = (i as f64) * ratio;
-        let idx = pos.floor() as usize;
-        let frac = (pos - idx as f64) as f32;
-        let a = input.get(idx).copied().unwrap_or(0.0);
-        let b = input.get(idx + 1).copied().unwrap_or(a);
-        out.push(a + (b - a) * frac);
+        let center = pos.floor() as isize;
+        let mut acc = 0.0f64;
+        let mut norm = 0.0f64;
+        for k in (center - HALF_TAPS + 1)..=(center + HALF_TAPS) {
+            let d = pos - k as f64;
+            let r = d / HALF_TAPS as f64;
+            if r.abs() >= 1.0 {
+                continue;
+            }
+            let w = bessel_i0(BETA * (1.0 - r * r).sqrt()) * inv_i0_beta;
+            let x = std::f64::consts::PI * cutoff * d;
+            let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+            let coef = sinc * cutoff * w;
+            norm += coef;
+            if k >= 0 && (k as usize) < input.len() {
+                acc += input[k as usize] as f64 * coef;
+            }
+        }
+        out.push(if norm.abs() > 1e-12 { (acc / norm) as f32 } else { 0.0 });
     }
     out
 }
@@ -329,7 +357,7 @@ pub fn load_ir(path: &Path, target_sr: f64) -> Result<Arc<PreparedIr>, String> {
     }
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (channels, wav_sr) = parse_ir_bytes(&bytes)?;
-    let resampled: Vec<Vec<f32>> = channels.iter().map(|c| resample_linear(c, wav_sr, target_sr)).collect();
+    let resampled: Vec<Vec<f32>> = channels.iter().map(|c| resample_sinc(c, wav_sr, target_sr)).collect();
     prepare_ir_channels(path.to_string_lossy().into_owned(), &resampled, target_sr)
 }
 

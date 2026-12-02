@@ -38,7 +38,7 @@ impl Default for CompressorParams {
             knee_db: 0.0,
             mix: 1.0,
             rms_mode: false,
-            sc_hpf_hz: 20.0,
+            sc_hpf_hz: 60.0,
             sc_lpf_hz: 20000.0,
         }
     }
@@ -182,7 +182,7 @@ pub struct DeEsserParams {
 
 impl Default for DeEsserParams {
     fn default() -> Self {
-        Self { enabled: true, freq: 6500.0, threshold_db: -24.0, amount: 0.5, q: 2.0, listen: false }
+        Self { enabled: true, freq: 6500.0, threshold_db: -18.0, amount: 0.5, q: 2.0, listen: false }
     }
 }
 
@@ -218,7 +218,7 @@ pub struct AutoGainParams {
 
 impl Default for AutoGainParams {
     fn default() -> Self {
-        Self { enabled: true, target_lufs: -18.0, max_boost_db: 9.0, max_cut_db: 18.0, silence_db: -55.0, speed: 0.5 }
+        Self { enabled: true, target_lufs: -14.0, max_boost_db: 9.0, max_cut_db: 18.0, silence_db: -55.0, speed: 0.5 }
     }
 }
 
@@ -690,6 +690,9 @@ pub struct CrossState {
     lp: [BiquadState; 2],
     c_lp: Coeffs,
     t_lp: Coeffs,
+    comp_ls: [BiquadState; 2],
+    c_comp: Coeffs,
+    t_comp: Coeffs,
     gain: f64,
     t_gain: f64,
     sm: f64,
@@ -718,8 +721,10 @@ pub struct ExciterState {
     p: ExciterParams,
     hp_in: [BiquadState; 2],
     hp_out: [BiquadState; 2],
+    ceil_lp: [BiquadState; 2],
     c_hp: Coeffs,
     t_hp: Coeffs,
+    c_ceil: Coeffs,
     sm: f64,
     amount: f64,
     harmonics: f64,
@@ -758,12 +763,25 @@ pub struct LoudnessState {
 
 pub struct MagicBoostState {
     p: MagicBoostParams,
-    lp_low: [BiquadState; 2],
-    lp_mid: [BiquadState; 2],
-    c_low: Coeffs,
-    c_mid: Coeffs,
-    t_low: Coeffs,
-    t_mid: Coeffs,
+    lp_low_a: [BiquadState; 2],
+    lp_low_b: [BiquadState; 2],
+    hp_low_a: [BiquadState; 2],
+    hp_low_b: [BiquadState; 2],
+    lp_mid_a: [BiquadState; 2],
+    lp_mid_b: [BiquadState; 2],
+    hp_mid_a: [BiquadState; 2],
+    hp_mid_b: [BiquadState; 2],
+    ap_low: [BiquadState; 2],
+    c_lp_low: Coeffs,
+    c_hp_low: Coeffs,
+    c_lp_mid: Coeffs,
+    c_hp_mid: Coeffs,
+    c_ap_low: Coeffs,
+    t_lp_low: Coeffs,
+    t_hp_low: Coeffs,
+    t_lp_mid: Coeffs,
+    t_hp_mid: Coeffs,
+    t_ap_low: Coeffs,
     env: [f64; 3],
     att: f64,
     rel: f64,
@@ -966,6 +984,10 @@ fn ls(freq: f64, gain_db: f64, sr: f64) -> Coeffs {
     Coeffs::design(&BandParams::new(FilterType::LowShelf, freq, gain_db, 0.65), sr)
 }
 
+fn ap(freq: f64, sr: f64) -> Coeffs {
+    Coeffs::design(&BandParams::new(FilterType::AllPass, freq, 0.0, std::f64::consts::FRAC_1_SQRT_2), sr)
+}
+
 fn hs(freq: f64, gain_db: f64, sr: f64) -> Coeffs {
     Coeffs::design(&BandParams::new(FilterType::HighShelf, freq, gain_db, std::f64::consts::FRAC_1_SQRT_2), sr)
 }
@@ -1022,11 +1044,11 @@ impl EffectState {
                 ceil_lp: Default::default(),
                 floor_hp: Default::default(),
                 c_lp: lp(c.freq, sr),
-                c_hp: hp(c.freq * 1.8, sr),
+                c_hp: hp(c.freq * 1.5, sr),
                 c_ceil: lp(c.ceiling_hz, sr),
                 c_floor: hp(c.floor_hz, sr),
                 t_lp: lp(c.freq, sr),
-                t_hp: hp(c.freq * 1.8, sr),
+                t_hp: hp(c.freq * 1.5, sr),
                 t_ceil: lp(c.ceiling_hz, sr),
                 t_floor: hp(c.floor_hz, sr),
                 sm,
@@ -1036,19 +1058,26 @@ impl EffectState {
                 floor_mix: if c.floor_active { 1.0 } else { 0.0 },
                 listen_mix: if c.listen { 1.0 } else { 0.0 },
             }),
-            EffectSpec::Crossfeed(c) => EffectState::Crossfeed(CrossState {
-                p: *c,
-                lp: Default::default(),
-                c_lp: lp(c.cutoff, sr),
-                t_lp: lp(c.cutoff, sr),
-                gain: 10f64.powf(c.level_db / 20.0),
-                t_gain: 10f64.powf(c.level_db / 20.0),
-                sm,
-                delay_l: [0.0; 256],
-                delay_r: [0.0; 256],
-                pos: 0,
-                delay_len: ((c.delay_ms * 0.001 * sr).round() as usize).clamp(0, 255),
-            }),
+            EffectSpec::Crossfeed(c) => {
+                let g = 10f64.powf(c.level_db / 20.0);
+                let comp_db = -10.0 * (1.0 + g * g).log10();
+                EffectState::Crossfeed(CrossState {
+                    p: *c,
+                    lp: Default::default(),
+                    c_lp: lp(c.cutoff, sr),
+                    t_lp: lp(c.cutoff, sr),
+                    comp_ls: Default::default(),
+                    c_comp: ls(c.cutoff, comp_db, sr),
+                    t_comp: ls(c.cutoff, comp_db, sr),
+                    gain: g,
+                    t_gain: g,
+                    sm,
+                    delay_l: [0.0; 256],
+                    delay_r: [0.0; 256],
+                    pos: 0,
+                    delay_len: ((c.delay_ms * 0.001 * sr).round() as usize).clamp(0, 255),
+                })
+            }
             EffectSpec::Widener(c) => EffectState::Widener(WideState {
                 p: *c,
                 sm,
@@ -1067,8 +1096,10 @@ impl EffectState {
                 p: *c,
                 hp_in: Default::default(),
                 hp_out: Default::default(),
+                ceil_lp: Default::default(),
                 c_hp: hp(c.freq, sr),
                 t_hp: hp(c.freq, sr),
+                c_ceil: lp(16_000.0_f64.min(sr * 0.45), sr),
                 sm,
                 amount: c.amount,
                 harmonics: c.harmonics,
@@ -1082,8 +1113,8 @@ impl EffectState {
                 dc_x: [0.0; 2],
                 dc_y: [0.0; 2],
                 tone_lp: Default::default(),
-                c_tone: lp(2200.0 + c.tone * 14_000.0, sr),
-                t_tone: lp(2200.0 + c.tone * 14_000.0, sr),
+                c_tone: hs(6500.0, (c.tone - 1.0) * 6.0, sr),
+                t_tone: hs(6500.0, (c.tone - 1.0) * 6.0, sr),
                 tone_mix: if c.tone >= 0.99 { 0.0 } else { 1.0 },
                 sm,
                 drive: c.drive,
@@ -1091,7 +1122,7 @@ impl EffectState {
                 bias: c.bias,
             }),
             EffectSpec::Loudness(c) => {
-                let lg = 9.0 * c.amount * (c.bass_bias * 2.0);
+                let lg = 6.5 * c.amount * (c.bass_bias * 2.0);
                 let hg = 4.5 * c.amount * (c.treble_bias * 2.0);
                 let g = 10f64.powf(c.output_db / 20.0);
                 EffectState::Loudness(LoudnessState {
@@ -1099,9 +1130,9 @@ impl EffectState {
                     low: Default::default(),
                     high: Default::default(),
                     c_low: ls(c.bass_freq, lg, sr),
-                    c_high: hs(10_000.0, hg, sr),
+                    c_high: hs(6_000.0, hg, sr),
                     t_low: ls(c.bass_freq, lg, sr),
-                    t_high: hs(10_000.0, hg, sr),
+                    t_high: hs(6_000.0, hg, sr),
                     gain: g,
                     t_gain: g,
                     sm,
@@ -1109,15 +1140,28 @@ impl EffectState {
             }
             EffectSpec::MagicBoost(c) => EffectState::MagicBoost(MagicBoostState {
                 p: *c,
-                lp_low: Default::default(),
-                lp_mid: Default::default(),
-                c_low: lp(c.low_xover, sr),
-                c_mid: lp(c.high_xover, sr),
-                t_low: lp(c.low_xover, sr),
-                t_mid: lp(c.high_xover, sr),
+                lp_low_a: Default::default(),
+                lp_low_b: Default::default(),
+                hp_low_a: Default::default(),
+                hp_low_b: Default::default(),
+                lp_mid_a: Default::default(),
+                lp_mid_b: Default::default(),
+                hp_mid_a: Default::default(),
+                hp_mid_b: Default::default(),
+                ap_low: Default::default(),
+                c_lp_low: lp(c.low_xover, sr),
+                c_hp_low: hp(c.low_xover, sr),
+                c_lp_mid: lp(c.high_xover, sr),
+                c_hp_mid: hp(c.high_xover, sr),
+                c_ap_low: ap(c.high_xover, sr),
+                t_lp_low: lp(c.low_xover, sr),
+                t_hp_low: hp(c.low_xover, sr),
+                t_lp_mid: lp(c.high_xover, sr),
+                t_hp_mid: hp(c.high_xover, sr),
+                t_ap_low: ap(c.high_xover, sr),
                 env: [0.0; 3],
-                att: coef(8.0, sr),
-                rel: coef(140.0, sr),
+                att: coef(12.0, sr),
+                rel: coef(160.0, sr),
                 sm,
                 amount: c.amount,
                 clarity: c.clarity,
@@ -1187,7 +1231,7 @@ impl EffectState {
             (EffectState::Bass(s), EffectSpec::BassEnhancer(c)) => {
                 s.p = *c;
                 s.t_lp = lp(c.freq, sr);
-                s.t_hp = hp(c.freq * 1.8, sr);
+                s.t_hp = hp(c.freq * 1.5, sr);
                 s.t_ceil = lp(c.ceiling_hz, sr);
                 s.t_floor = hp(c.floor_hz, sr);
                 true
@@ -1195,7 +1239,9 @@ impl EffectState {
             (EffectState::Crossfeed(s), EffectSpec::Crossfeed(c)) => {
                 s.p = *c;
                 s.t_lp = lp(c.cutoff, sr);
-                s.t_gain = 10f64.powf(c.level_db / 20.0);
+                let g = 10f64.powf(c.level_db / 20.0);
+                s.t_gain = g;
+                s.t_comp = ls(c.cutoff, -10.0 * (1.0 + g * g).log10(), sr);
                 s.delay_len = ((c.delay_ms * 0.001 * sr).round() as usize).clamp(0, 255);
                 true
             }
@@ -1212,20 +1258,23 @@ impl EffectState {
             }
             (EffectState::Tube(s), EffectSpec::Tube(c)) => {
                 s.p = *c;
-                s.t_tone = lp(2200.0 + c.tone * 14_000.0, sr);
+                s.t_tone = hs(6500.0, (c.tone - 1.0) * 6.0, sr);
                 true
             }
             (EffectState::Loudness(s), EffectSpec::Loudness(c)) => {
                 s.p = *c;
-                s.t_low = ls(c.bass_freq, 9.0 * c.amount * (c.bass_bias * 2.0), sr);
-                s.t_high = hs(10_000.0, 4.5 * c.amount * (c.treble_bias * 2.0), sr);
+                s.t_low = ls(c.bass_freq, 6.5 * c.amount * (c.bass_bias * 2.0), sr);
+                s.t_high = hs(6_000.0, 4.5 * c.amount * (c.treble_bias * 2.0), sr);
                 s.t_gain = 10f64.powf(c.output_db / 20.0);
                 true
             }
             (EffectState::MagicBoost(s), EffectSpec::MagicBoost(c)) => {
                 s.p = *c;
-                s.t_low = lp(c.low_xover, sr);
-                s.t_mid = lp(c.high_xover, sr);
+                s.t_lp_low = lp(c.low_xover, sr);
+                s.t_hp_low = hp(c.low_xover, sr);
+                s.t_lp_mid = lp(c.high_xover, sr);
+                s.t_hp_mid = hp(c.high_xover, sr);
+                s.t_ap_low = ap(c.high_xover, sr);
                 true
             }
             (EffectState::DeEsser(s), EffectSpec::DeEsser(c)) => {
@@ -1386,10 +1435,10 @@ impl EffectState {
                 approach(&mut s.character, s.p.character, s.sm);
                 approach(&mut s.floor_mix, if s.p.floor_active { 1.0 } else { 0.0 }, s.sm);
                 approach(&mut s.listen_mix, if s.p.listen { 1.0 } else { 0.0 }, s.sm);
-                let drive = (1.5 + s.harmonics * 6.5) as f32;
+                let drive = (1.5 + s.harmonics * 5.0) as f32;
                 let ch_odd = s.character as f32;
                 let ch_even = 1.0 - ch_odd;
-                let wet_g = (s.amount as f32) * 4.0;
+                let wet_g = (s.amount as f32) * 1.8;
                 let floor_m = s.floor_mix as f32;
                 let dry_m = 1.0 - (s.listen_mix as f32);
                 let mut out = [l, r];
@@ -1400,7 +1449,7 @@ impl EffectState {
                     let low = s.lp[ch].process(&s.c_lp, x);
                     let d = low * drive;
                     let odd = d.tanh();
-                    let even = (d + 0.35 * d * d).tanh();
+                    let even = odd + 0.25 * (d * d) / (1.0 + d * d);
                     let sat = (even * ch_even + odd * ch_odd) * 0.25;
                     let h = s.hp_a[ch].process(&s.c_hp, sat);
                     let h = s.hp_b[ch].process(&s.c_hp, h);
@@ -1411,6 +1460,7 @@ impl EffectState {
             }
             EffectState::Crossfeed(s) => {
                 s.c_lp.glide_to(&s.t_lp, s.sm, EPS);
+                s.c_comp.glide_to(&s.t_comp, s.sm, EPS);
                 approach(&mut s.gain, s.t_gain, s.sm);
                 let fl = s.lp[0].process(&s.c_lp, l);
                 let fr = s.lp[1].process(&s.c_lp, r);
@@ -1421,8 +1471,7 @@ impl EffectState {
                 s.delay_r[s.pos] = fr;
                 s.pos = (s.pos + 1) & 255;
                 let g = s.gain as f32;
-                let norm = 1.0 / (1.0 + g);
-                ((l + g * dr) * norm, (r + g * dl) * norm)
+                (s.comp_ls[0].process(&s.c_comp, l + g * dr), s.comp_ls[1].process(&s.c_comp, r + g * dl))
             }
             EffectState::Widener(s) => {
                 approach(&mut s.width, s.p.width, s.sm);
@@ -1456,15 +1505,20 @@ impl EffectState {
                 approach(&mut s.harmonics, s.p.harmonics, s.sm);
                 approach(&mut s.blend, s.p.blend, s.sm);
                 approach(&mut s.listen_mix, if s.p.listen { 1.0 } else { 0.0 }, s.sm);
-                let drive = (1.0 + s.harmonics * 4.0) as f32;
-                let even = (s.blend * 0.48) as f32;
+                let pre = (3.0 + s.harmonics * 5.0) as f32;
+                let even_mix = s.blend as f32;
                 let dry_m = 1.0 - (s.listen_mix as f32);
+                let wet_g = (s.amount as f32) * 3.5;
                 let mut out = [l, r];
                 for ch in 0..2 {
                     let h = s.hp_in[ch].process(&s.c_hp, out[ch]);
-                    let (sat, x) = s.os[ch].process(h, out[ch], |h| (h * drive).tanh() + even * h * h);
-                    let clean = s.hp_out[ch].process(&s.c_hp, sat);
-                    out[ch] = x * dry_m + clean * (s.amount as f32) * 0.6;
+                    let (harm, x) = s.os[ch].process(h, out[ch], |h| {
+                        let odd = h - (h * pre).tanh() / pre;
+                        let even = (h * h * pre) / (1.0 + (h * pre).abs());
+                        odd * (1.0 - even_mix) + even * even_mix
+                    });
+                    let clean = s.ceil_lp[ch].process(&s.c_ceil, s.hp_out[ch].process(&s.c_hp, harm));
+                    out[ch] = x * dry_m + clean * wet_g;
                 }
                 (out[0], out[1])
             }
@@ -1477,12 +1531,13 @@ impl EffectState {
                 let g = (1.0 + s.drive * 4.0) as f32;
                 let bias = (0.2 * s.bias * s.drive) as f32;
                 let bias_off = bias.tanh();
+                let norm = 1.0 / (1.0 - bias_off * bias_off).max(0.5);
                 let mix = s.mix as f32;
                 let tm = s.tone_mix as f32;
                 let mut out = [l, r];
                 for ch in 0..2 {
-                    let (shaped, x) = s.os[ch].process(out[ch], out[ch], |x| ((x * g + bias).tanh() - bias_off) / g);
-                    let dc = shaped - s.dc_x[ch] + 0.995 * s.dc_y[ch];
+                    let (shaped, x) = s.os[ch].process(out[ch], out[ch], |x| ((x * g + bias).tanh() - bias_off) * norm / g);
+                    let dc = shaped - s.dc_x[ch] + 0.999 * s.dc_y[ch];
                     s.dc_x[ch] = shaped;
                     s.dc_y[ch] = dc;
                     let toned = s.tone_lp[ch].process(&s.c_tone, dc);
@@ -1506,30 +1561,36 @@ impl EffectState {
             EffectState::MagicBoost(s) => {
                 approach(&mut s.amount, s.p.amount, s.sm);
                 approach(&mut s.clarity, s.p.clarity, s.sm);
-                s.c_low.glide_to(&s.t_low, s.sm, EPS);
-                s.c_mid.glide_to(&s.t_mid, s.sm, EPS);
-                let low_l = s.lp_low[0].process(&s.c_low, l);
-                let low_r = s.lp_low[1].process(&s.c_low, r);
-                let rem_l = l - low_l;
-                let rem_r = r - low_r;
-                let mid_l = s.lp_mid[0].process(&s.c_mid, rem_l);
-                let mid_r = s.lp_mid[1].process(&s.c_mid, rem_r);
-                let high_l = rem_l - mid_l;
-                let high_r = rem_r - mid_r;
+                s.c_lp_low.glide_to(&s.t_lp_low, s.sm, EPS);
+                s.c_hp_low.glide_to(&s.t_hp_low, s.sm, EPS);
+                s.c_lp_mid.glide_to(&s.t_lp_mid, s.sm, EPS);
+                s.c_hp_mid.glide_to(&s.t_hp_mid, s.sm, EPS);
+                s.c_ap_low.glide_to(&s.t_ap_low, s.sm, EPS);
+
+                let low_l = s.ap_low[0].process(&s.c_ap_low, s.lp_low_b[0].process(&s.c_lp_low, s.lp_low_a[0].process(&s.c_lp_low, l)));
+                let low_r = s.ap_low[1].process(&s.c_ap_low, s.lp_low_b[1].process(&s.c_lp_low, s.lp_low_a[1].process(&s.c_lp_low, r)));
+                let rem_l = s.hp_low_b[0].process(&s.c_hp_low, s.hp_low_a[0].process(&s.c_hp_low, l));
+                let rem_r = s.hp_low_b[1].process(&s.c_hp_low, s.hp_low_a[1].process(&s.c_hp_low, r));
+                let mid_l = s.lp_mid_b[0].process(&s.c_lp_mid, s.lp_mid_a[0].process(&s.c_lp_mid, rem_l));
+                let mid_r = s.lp_mid_b[1].process(&s.c_lp_mid, s.lp_mid_a[1].process(&s.c_lp_mid, rem_r));
+                let high_l = s.hp_mid_b[0].process(&s.c_hp_mid, s.hp_mid_a[0].process(&s.c_hp_mid, rem_l));
+                let high_r = s.hp_mid_b[1].process(&s.c_hp_mid, s.hp_mid_a[1].process(&s.c_hp_mid, rem_r));
 
                 let bands = [(low_l, low_r), (mid_l, mid_r), (high_l, high_r)];
-                let max_boost = [2.2 * s.amount, 1.5 * s.amount, 1.4 * (s.amount + s.clarity * 0.5)];
+                let targets = [0.18, 0.14, 0.08];
+                let max_boost = [0.65 * s.amount, 0.55 * s.amount + 0.35 * s.clarity, 0.85 * s.amount + 0.75 * s.clarity];
                 let mut gains = [1.0f32; 3];
                 for i in 0..3 {
-                    let lvl = (bands[i].0.abs().max(bands[i].1.abs()) as f64).max(1e-5);
-                    s.env[i] = if lvl > s.env[i] { s.env[i] + (lvl - s.env[i]) * (1.0 - s.att) } else { s.env[i] * s.rel + lvl * (1.0 - s.rel) };
-                    let target = 0.25;
-                    let g = (target / s.env[i].max(0.03)).powf(0.45 * s.amount);
-                    gains[i] = g.clamp(0.75, 1.0 + max_boost[i]) as f32;
+                    let sq = 0.5 * ((bands[i].0 as f64).powi(2) + (bands[i].1 as f64).powi(2));
+                    s.env[i] = if sq > s.env[i] { s.env[i] + (sq - s.env[i]) * (1.0 - s.att) } else { s.env[i] * s.rel + sq * (1.0 - s.rel) };
+                    let rms = s.env[i].sqrt().max(0.015);
+                    let g = (targets[i] / rms).powf(0.38 * s.amount);
+                    gains[i] = g.clamp(0.85, 1.0 + max_boost[i]) as f32;
                 }
-                let clarity = 1.0 + (s.clarity as f32) * 0.45;
-                let ol = low_l * gains[0] + mid_l * gains[1] + high_l * gains[2] * clarity;
-                let or = low_r * gains[0] + mid_r * gains[1] + high_r * gains[2] * clarity;
+                let clarity = 1.0 + (s.clarity as f32) * 0.35;
+                let norm = 1.0 / (1.0 + 0.25 * (s.amount as f32));
+                let ol = (low_l * gains[0] + mid_l * gains[1] + high_l * gains[2] * clarity) * norm;
+                let or = (low_r * gains[0] + mid_r * gains[1] + high_r * gains[2] * clarity) * norm;
                 (ol, or)
             }
             EffectState::DeEsser(s) => {
@@ -1565,16 +1626,17 @@ impl EffectState {
                 s.pre_r[s.pre_pos] = r;
                 s.pre_pos = (s.pre_pos + 1) % cap;
 
-                let mono_in = (pl + pr) * 0.015;
+                let in_l = pl * 0.015 + pr * 0.005;
+                let in_r = pr * 0.015 + pl * 0.005;
                 let feedback = (0.7 + s.room_size * 0.28) as f32;
                 let damp = (s.damping * 0.4) as f32;
                 let mut out_l = 0.0f32;
                 let mut out_r = 0.0f32;
                 for c in s.combs_l.iter_mut() {
-                    out_l += c.process(mono_in, feedback, damp);
+                    out_l += c.process(in_l, feedback, damp);
                 }
                 for c in s.combs_r.iter_mut() {
-                    out_r += c.process(mono_in, feedback, damp);
+                    out_r += c.process(in_r, feedback, damp);
                 }
                 for ap in s.allpass_l.iter_mut() {
                     out_l = ap.process(out_l);
@@ -1595,7 +1657,8 @@ impl EffectState {
                     wr = s.wet_lp[1].process(&s.c_lp, wr);
                 }
                 let mix = s.mix as f32;
-                (l * (1.0 - mix) + wl * mix, r * (1.0 - mix) + wr * mix)
+                let dry_g = 1.0 - 0.35 * mix;
+                (l * dry_g + wl * mix, r * dry_g + wr * mix)
             }
             EffectState::AutoGain(s) => {
                 let kl = s.k_hp[0].process(&s.c_hp, s.k_hs[0].process(&s.c_hs, l));

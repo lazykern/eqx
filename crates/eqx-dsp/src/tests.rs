@@ -1474,3 +1474,125 @@ fn aiff_irs_and_render_eq_ir_roundtrip() {
     assert!((dc - 0.5012).abs() < 0.02, "dc={dc}");
 }
 
+#[test]
+fn magic_boost_zero_amount_is_flat_across_crossovers() {
+    for freq in [100.0, 250.0, 1000.0, 3500.0, 10_000.0] {
+        let mut buf = sine_stereo(freq, 0.2, 0.2, 1.0);
+        let before = tail_rms(&buf, 0);
+        run_effect(EffectSpec::MagicBoost(MagicBoostParams { amount: 0.0, clarity: 0.0, ..Default::default() }), &mut buf);
+        let diff_db = 20.0 * (tail_rms(&buf, 0) / before).log10();
+        assert!(diff_db.abs() < 0.05, "MagicBoost @ {freq} Hz moved {diff_db:.3} dB");
+    }
+}
+
+#[test]
+fn crossfeed_preserves_high_frequency_level() {
+    let mut buf = sine_stereo(8000.0, 0.3, -0.3, 1.0);
+    let before = tail_rms(&buf, 0);
+    run_effect(EffectSpec::Crossfeed(CrossfeedParams::default()), &mut buf);
+    let diff_db = 20.0 * (tail_rms(&buf, 0) / before).log10();
+    assert!(diff_db.abs() < 0.25, "Crossfeed @ 8 kHz moved {diff_db:.3} dB");
+}
+
+#[test]
+fn tube_tone_preserves_treble_air() {
+    let mut buf = sine_stereo(10_000.0, 0.05, 0.05, 1.0);
+    let before = tail_rms(&buf, 0);
+    run_effect(EffectSpec::Tube(TubeParams { drive: 0.38, mix: 0.55, bias: 0.68, tone: 0.65, ..Default::default() }), &mut buf);
+    let diff_db = 20.0 * (tail_rms(&buf, 0) / before).log10();
+    assert!(diff_db > -2.5, "Tube tone=0.65 rolled off 10 kHz by {diff_db:.2} dB");
+}
+
+#[test]
+#[ignore]
+fn measure_effects_pink_noise_spectrum_and_loudness() {
+    use crate::loudness::LoudnessMeter;
+    // Generate 3 seconds of stereo pink-ish noise (~-14 LUFS)
+    let n = (SR * 3.0) as usize;
+    let mut seed: u64 = 0x1234_5678_9abc_def0;
+    let mut next_white = || -> f64 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        ((seed >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+    };
+    let mut b0 = [0.0f64; 2];
+    let mut b1 = [0.0f64; 2];
+    let mut b2 = [0.0f64; 2];
+    let mut pink = vec![0.0f32; n * 2];
+    for i in 0..n {
+        for ch in 0..2 {
+            let w = next_white();
+            b0[ch] = 0.99765 * b0[ch] + w * 0.0990460;
+            b1[ch] = 0.96300 * b1[ch] + w * 0.2965164;
+            b2[ch] = 0.57000 * b2[ch] + w * 1.0526913;
+            let p = (b0[ch] + b1[ch] + b2[ch] + w * 0.1848) * 0.055;
+            pink[i * 2 + ch] = p as f32;
+        }
+    }
+
+    let band_energies = |buf: &[f32]| -> (Vec<f64>, f32) {
+        let freqs = [63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+        let mut meter = LoudnessMeter::new(SR);
+        meter.push_interleaved(&buf[buf.len() / 3..]);
+        let lufs = meter.reading().integrated_lufs;
+        let out = freqs
+            .iter()
+            .map(|&f| {
+                let c = Coeffs::design(&BandParams::new(FilterType::BandPass, f, 0.0, 1.41), SR);
+                let mut st = BiquadState::default();
+                let mut sum = 0.0f64;
+                let start = buf.len() / 3;
+                for frame in buf[start..].as_chunks::<2>().0 {
+                    let y = st.process(&c, frame[0]) as f64;
+                    sum += y * y;
+                }
+                10.0 * (sum / ((buf.len() - start) / 2) as f64).max(1e-18).log10()
+            })
+            .collect();
+        (out, lufs)
+    };
+
+    let (base_bands, base_lufs) = band_energies(&pink);
+    let cases: Vec<(&str, Vec<EffectSpec>)> = vec![
+        ("MagicBoost (default)", vec![EffectSpec::MagicBoost(MagicBoostParams::default())]),
+        ("BassEnhancer (default)", vec![EffectSpec::BassEnhancer(BassParams::default())]),
+        ("Exciter (default)", vec![EffectSpec::Exciter(ExciterParams::default())]),
+        ("Tube (Warm analog)", vec![EffectSpec::Tube(TubeParams { drive: 0.38, mix: 0.55, bias: 0.68, tone: 0.65, ..Default::default() })]),
+        ("Crossfeed (default)", vec![EffectSpec::Crossfeed(CrossfeedParams::default())]),
+        ("Loudness (default)", vec![EffectSpec::Loudness(LoudnessParams::default())]),
+        (
+            "Small speakers (combo)",
+            vec![
+                EffectSpec::MagicBoost(MagicBoostParams { amount: 0.55, clarity: 0.40, low_xover: 280.0, high_xover: 3500.0, ..Default::default() }),
+                EffectSpec::BassEnhancer(BassParams { freq: 120.0, amount: 0.60, harmonics: 0.65, character: 0.70, floor_hz: 75.0, floor_active: true, ceiling_hz: 550.0, ..Default::default() }),
+            ],
+        ),
+        (
+            "Punch & sparkle (combo)",
+            vec![
+                EffectSpec::BassEnhancer(BassParams { freq: 65.0, amount: 0.50, harmonics: 0.50, character: 0.78, floor_hz: 28.0, floor_active: true, ceiling_hz: 360.0, ..Default::default() }),
+                EffectSpec::Exciter(ExciterParams { freq: 8000.0, amount: 0.25, harmonics: 0.35, blend: 0.80, ..Default::default() }),
+            ],
+        ),
+    ];
+
+    eprintln!("\nBand delta (dB) vs dry pink noise ({base_lufs:.1} LUFS):");
+    eprintln!("{:<25} | {:>5} | {:>5} | {:>5} | {:>5} | {:>5} | {:>5} | {:>5} | {:>5} | {:>5} | {:>6} | {:>5}", "Effect", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k", "dLUFS", "GR");
+    for (name, fx) in cases {
+        let mut chain = Chain::new(SR);
+        chain.apply(&EqSettings { effects: fx, ..Default::default() });
+        let mut buf = pink.clone();
+        chain.process_interleaved(&mut buf);
+        let gr = chain.take_limiter_gr_db();
+        let (bands, lufs) = band_energies(&buf);
+        let d: Vec<f64> = bands.iter().zip(&base_bands).map(|(a, b)| a - b).collect();
+        eprintln!(
+            "{:<25} | {:+5.1} | {:+5.1} | {:+5.1} | {:+5.1} | {:+5.1} | {:+5.1} | {:+5.1} | {:+5.1} | {:+5.1} | {:+6.1} | {:5.1}",
+            name, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], lufs - base_lufs, gr
+        );
+    }
+}
+
+
+

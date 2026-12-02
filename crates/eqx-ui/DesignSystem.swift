@@ -44,42 +44,6 @@ extension Font {
     }
 }
 
-enum UiStyle: String, CaseIterable, Sendable {
-    case normal, native
-
-    var displayName: String {
-        switch self {
-        case .normal: return "Normal"
-        case .native: return "Native macOS"
-        }
-    }
-
-    var shortName: String {
-        switch self {
-        case .normal: return "Normal"
-        case .native: return "Native"
-        }
-    }
-
-    var summary: String {
-        switch self {
-        case .normal: return "Dark hardware console with crisp pixel type."
-        case .native: return "Standard macOS controls and light/dark appearance."
-        }
-    }
-
-    static func parse(_ raw: String) -> UiStyle? {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "normal", "default", "console", "te":
-            return .normal
-        case "native":
-            return .native
-        default:
-            return nil
-        }
-    }
-}
-
 enum ColourCoding: String, CaseIterable, Sendable {
     case param, accent
 
@@ -96,9 +60,7 @@ final class UiPrefs: @unchecked Sendable {
     static let shared = UiPrefs()
 
     private(set) var accent = "system"
-    private(set) var uiStyle: UiStyle = .normal
     private(set) var colourCoding: ColourCoding = .param
-    private var uiOverride: UiStyle? = ProcessInfo.processInfo.environment["EQX_UI"].flatMap { UiStyle.parse($0) }
 
     private var dir: URL {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
@@ -114,18 +76,10 @@ final class UiPrefs: @unchecked Sendable {
 
     var isCustom: Bool { Color(hexString: accent) != nil }
 
-    func overrideUiStyle(_ style: UiStyle) {
-        uiOverride = style
-        uiStyle = style
-    }
-
     func reload() {
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         let nextAccent = (Self.readValue("accent", in: text) ?? "system").lowercased()
         if nextAccent != accent { accent = nextAccent }
-
-        let nextUi = uiOverride ?? Self.readValue("ui", in: text).flatMap { UiStyle.parse($0) } ?? .normal
-        if nextUi != uiStyle { uiStyle = nextUi }
 
         let nextCoding = Self.readValue("colour_coding", in: text).flatMap { ColourCoding(rawValue: $0.lowercased()) } ?? .param
         if nextCoding != colourCoding { colourCoding = nextCoding }
@@ -134,12 +88,6 @@ final class UiPrefs: @unchecked Sendable {
     func setAccent(_ value: String) {
         accent = value.lowercased()
         setPref(key: "accent", value: accent)
-    }
-
-    func setUiStyle(_ value: UiStyle) {
-        uiOverride = nil
-        uiStyle = value
-        setPref(key: "ui", value: value.rawValue)
     }
 
     func setColourCoding(_ value: ColourCoding) {

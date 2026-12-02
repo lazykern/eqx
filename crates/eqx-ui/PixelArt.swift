@@ -28,20 +28,28 @@ enum PixelFont {
 }
 
 enum PixelArt {
-    /// Menu bar icon: four pixel EQ bars on a 2 pt grid, centred in an 18 pt square like system icons.
+    /// Menu bar icon: six EQ bands matching the app icon (without the wordmark), centred in a 19×18 pt template image.
     static func menuBarIcon() -> NSImage {
-        let unit: CGFloat = 2
-        let heights = [4, 7, 3, 5]
-        let canvas: CGFloat = 18
-        let artW = CGFloat(heights.count * 2 - 1) * unit
-        let artH = CGFloat(heights.max() ?? 0) * unit
-        let x0 = ((canvas - artW) / 2).rounded()
-        let y0 = ((canvas - artH) / 2).rounded()
-        let img = NSImage(size: NSSize(width: canvas, height: canvas), flipped: false) { _ in
+        let heights = [3, 6, 8, 5, 7, 4]
+        let maxUnits = 9
+        let barW: CGFloat = 2
+        let gap: CGFloat = 1
+        let unitY: CGFloat = 1.5
+        let canvasW: CGFloat = 19
+        let canvasH: CGFloat = 18
+        let artW = CGFloat(heights.count) * barW + CGFloat(heights.count - 1) * gap
+        let artH = CGFloat(maxUnits) * unitY
+        let x0 = ((canvasW - artW) / 2).rounded()
+        let y0 = ((canvasH - artH) / 2).rounded()
+        let img = NSImage(size: NSSize(width: canvasW, height: canvasH), flipped: false) { _ in
             NSGraphicsContext.current?.shouldAntialias = false
-            NSColor.black.setFill()
             for (i, h) in heights.enumerated() {
-                NSRect(x: x0 + CGFloat(i * 2) * unit, y: y0, width: unit, height: CGFloat(h) * unit).fill()
+                let x = x0 + CGFloat(i) * (barW + gap)
+                let litH = CGFloat(h + 1) * unitY
+                NSColor.black.withAlphaComponent(0.28).setFill()
+                NSRect(x: x, y: y0, width: barW, height: artH).fill()
+                NSColor.black.setFill()
+                NSRect(x: x, y: y0, width: barW, height: litH).fill()
             }
             return true
         }

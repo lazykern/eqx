@@ -87,13 +87,6 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         }
         let isAgent = CommandLine.arguments.contains("--agent")
         acquireSingleInstanceLock(isAgent: isAgent)
-        if let i = CommandLine.arguments.firstIndex(of: "--ui"), i + 1 < CommandLine.arguments.count,
-           let style = UiStyle.parse(CommandLine.arguments[i + 1]) {
-            UiPrefs.shared.overrideUiStyle(style)
-        } else if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--ui=") }),
-                  let style = UiStyle.parse(String(arg.dropFirst("--ui=".count))) {
-            UiPrefs.shared.overrideUiStyle(style)
-        }
         let app = NSApplication.shared
         let delegate = EqxUiApp()
         delegate.isAgent = isAgent
@@ -117,9 +110,6 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             UiPrefs.shared.reload()
-            MainActor.assumeIsolated { self?.syncAppearance() }
-        }
-        NotificationCenter.default.addObserver(forName: .eqxUiStyleChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncAppearance() }
         }
         installMainMenu()
@@ -482,11 +472,10 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
 
     private func syncAppearance() {
-        let isNative = UiPrefs.shared.uiStyle == .native
-        NSApp.appearance = isNative ? nil : NSAppearance(named: .darkAqua)
-        window?.backgroundColor = isNative ? .windowBackgroundColor : .black
-        window?.titlebarAppearsTransparent = !isNative
-        window?.titleVisibility = isNative ? .visible : .hidden
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        window?.backgroundColor = .black
+        window?.titlebarAppearsTransparent = true
+        window?.titleVisibility = .hidden
         layoutTrafficLightsSoon()
     }
 
@@ -497,9 +486,8 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
 
     private func layoutTrafficLights() {
-        guard let w = window, !w.styleMask.contains(.fullScreen), UiPrefs.shared.uiStyle != .native else { return }
-        let style = UiPrefs.shared.uiStyle
-        let headerH: CGFloat = style == .native ? 52 : 44
+        guard let w = window, !w.styleMask.contains(.fullScreen) else { return }
+        let headerH: CGFloat = 44
         guard let close = w.standardWindowButton(.closeButton),
               let mini = w.standardWindowButton(.miniaturizeButton),
               let zoom = w.standardWindowButton(.zoomButton),
@@ -511,7 +499,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             container.frame = cf
             titlebarView.frame = container.bounds
         }
-        let xs: [CGFloat] = style == .native ? [18, 38, 58] : [16, 36, 56]
+        let xs: [CGFloat] = [16, 36, 56]
         for (idx, btn) in [close, mini, zoom].enumerated() {
             let y = ((headerH - btn.frame.height) / 2.0).rounded()
             btn.setFrameOrigin(NSPoint(x: xs[idx], y: y))
@@ -532,14 +520,13 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             activateWindow(w)
             return
         }
-        let host = NSHostingController(rootView: EqxRootView(store: store))
+        let host = NSHostingController(rootView: NormalRootView(store: store))
         host.sceneBridgingOptions = []
         let w = NSWindow(contentViewController: host)
-        let isNative = UiPrefs.shared.uiStyle == .native
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        w.titlebarAppearsTransparent = !isNative
-        w.titleVisibility = isNative ? .visible : .hidden
-        w.backgroundColor = isNative ? .windowBackgroundColor : .black
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.backgroundColor = .black
         w.setContentSize(NSSize(width: 1120, height: 760))
         w.minSize = NSSize(width: 820, height: 560)
         w.title = "eqx"
@@ -582,7 +569,6 @@ extension Notification.Name {
     static let eqxImportBackup = Notification.Name("eqxImportBackup")
     static let eqxCopyParametric = Notification.Name("eqxCopyParametric")
     static let eqxOpenSettings = Notification.Name("eqxOpenSettings")
-    static let eqxUiStyleChanged = Notification.Name("eqxUiStyleChanged")
     static let eqxShowOnboarding = Notification.Name("eqxShowOnboarding")
     static let eqxSavePreset = Notification.Name("eqxSavePreset")
     static let eqxOpenTypePicker = Notification.Name("eqxOpenTypePicker")

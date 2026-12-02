@@ -66,25 +66,7 @@ struct NormalSettingsPage: View {
 
     private var leftColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
-            NormalSectionHeader("Interface")
-
-            NormalMenuButton(width: 220) {
-                NormalMenuOption(title: "Normal", isSelected: prefs.uiStyle == .normal) {
-                    prefs.setUiStyle(.normal)
-                }
-                NormalMenuOption(title: "Native macOS", isSelected: prefs.uiStyle == .native) {
-                    prefs.setUiStyle(.native)
-                }
-            } label: {
-                Text(prefs.uiStyle.displayName)
-                    .font(NormalFont.body).foregroundStyle(NormalColor.text)
-                Spacer()
-            }
-            Text("\(prefs.uiStyle.summary) Stored in ~/.config/eqx/ui.toml.")
-                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
-
             NormalSectionHeader("Accent color")
-                .padding(.top, 6)
 
             NormalMenuButton(width: 220) {
                 NormalMenuOption(title: "Use the macOS accent", isSelected: !prefs.isCustom) {

@@ -193,26 +193,26 @@ struct NormalEffectVisualView: View {
         switch effect {
         case .Compressor(let p):
             let det = p.rms_mode ? "RMS" : "Peak"
-            return String(format: "%.0f dB · %.1f:1 · %@", p.threshold_db, p.ratio, det)
+            return String(format: "%.0f dB, %.1f:1, %@", p.threshold_db, p.ratio, det)
         case .BassEnhancer(let p):
             return p.listen ? "SOLO HARMONICS" : "\(formatHz(p.freq)) → \(formatHz(p.ceiling_hz))"
         case .Loudness(let p):
-            return "\(formatHz(p.bass_freq)) · \(Int((p.amount * 100).rounded()))%"
+            return "\(formatHz(p.bass_freq)), \(Int((p.amount * 100).rounded()))%"
         case .MagicBoost(let p):
             return "\(formatHz(p.low_xover)) / \(formatHz(p.high_xover))"
         case .DeEsser(let p):
-            return p.listen ? "SOLO SIBILANCE" : String(format: "%@ · %.0f dB · Q %.1f", formatHz(p.freq), p.threshold_db, p.q)
+            return p.listen ? "SOLO SIBILANCE" : String(format: "%@, %.0f dB, Q %.1f", formatHz(p.freq), p.threshold_db, p.q)
         case .Exciter(let p):
             return p.listen ? "SOLO HARMONICS" : "> \(formatHz(p.freq))"
         case .Tube(let p):
-            return "Drive \(Int((p.drive * 100).rounded()))% · Mix \(Int((p.mix * 100).rounded()))%"
+            return "Drive \(Int((p.drive * 100).rounded()))%, Mix \(Int((p.mix * 100).rounded()))%"
         case .Crossfeed(let p):
-            return String(format: "%.1f dB @ %@ · %.2f ms", p.level_db, formatHz(p.cutoff), p.delay_ms)
+            return String(format: "%.1f dB @ %@, %.2f ms", p.level_db, formatHz(p.cutoff), p.delay_ms)
         case .Widener(let p):
-            let bm = p.bass_mono_hz > 20 ? " · Mono < \(formatHz(p.bass_mono_hz))" : ""
+            let bm = p.bass_mono_hz > 20 ? ", Mono < \(formatHz(p.bass_mono_hz))" : ""
             return "\(Int((p.width * 100).rounded()))%\(bm)"
         case .Reverb(let p):
-            return String(format: "Pre %.0f ms · Mix %d%%", p.pre_delay_ms, Int((p.mix * 100).rounded()))
+            return String(format: "Pre %.0f ms, Mix %d%%", p.pre_delay_ms, Int((p.mix * 100).rounded()))
         case .AutoGain(let p):
             return String(format: "%.1f LUFS (+%.0f / -%.0f dB)", p.target_lufs, p.max_boost_db, p.max_cut_db)
         case .StereoUtil(let p):
@@ -221,10 +221,10 @@ struct NormalEffectVisualView: View {
             if p.swap_lr { tags.append("SWAP") }
             if p.invert_l { tags.append("ØL") }
             if p.invert_r { tags.append("ØR") }
-            return tags.isEmpty ? NormalFormat.balance(p.balance, compact: true) : tags.joined(separator: " · ")
+            return tags.isEmpty ? NormalFormat.balance(p.balance, compact: true) : tags.joined(separator: " ")
         case .Convolver(let p):
             let name = p.ir_path.isEmpty ? "No IR" : URL(fileURLWithPath: p.ir_path).lastPathComponent
-            return String(format: "%@ · %+.1f dB", name, p.gain_db)
+            return String(format: "%@, %+.1f dB", name, p.gain_db)
         case .AudioUnit(let a):
             return "\(a.params.count) params"
         }

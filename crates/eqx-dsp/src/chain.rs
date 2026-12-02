@@ -480,6 +480,12 @@ pub struct Chain {
     wet: f32,
     wet_power: f64,
     dry_power: f64,
+    ab_c_hs: Coeffs,
+    ab_c_hp: Coeffs,
+    ab_dry_hs: [BiquadState; 2],
+    ab_dry_hp: [BiquadState; 2],
+    ab_wet_hs: [BiquadState; 2],
+    ab_wet_hp: [BiquadState; 2],
     rms_alpha: f64,
     ab_gain: f32,
     tick: usize,
@@ -493,6 +499,7 @@ impl Chain {
         let smooth_alpha = (1.0 - (-1.0 / (0.005 * sr)).exp()) as f32;
         let block_alpha = 1.0 - (-16.0 / (0.005 * sr)).exp();
         let rms_alpha = 1.0 - (-1.0 / (0.3 * sr)).exp();
+        let (ab_c_hs, ab_c_hp) = crate::loudness::k_weighting_coeffs(sr);
         let mut c = Self {
             sample_rate,
             grid: response_grid(sample_rate),
@@ -522,6 +529,12 @@ impl Chain {
             wet: 1.0,
             wet_power: 0.0,
             dry_power: 0.0,
+            ab_c_hs,
+            ab_c_hp,
+            ab_dry_hs: Default::default(),
+            ab_dry_hp: Default::default(),
+            ab_wet_hs: Default::default(),
+            ab_wet_hp: Default::default(),
             rms_alpha,
             ab_gain: 1.0,
             tick: 0,
@@ -879,9 +892,13 @@ impl Chain {
             let (d0, d1) = self.bypass_dry.process(d[0], d[1], FX_LATENCY);
             let (oa, ob, da, db) = self.limiter.process_frame_with_dry(f[0] * self.gain_l, f[1] * self.gain_r, d0, d1);
             if !self.bypass {
-                let dp = 0.5 * ((da as f64) * (da as f64) + (db as f64) * (db as f64));
+                let kda = self.ab_dry_hp[0].process(&self.ab_c_hp, self.ab_dry_hs[0].process(&self.ab_c_hs, da)) as f64;
+                let kdb = self.ab_dry_hp[1].process(&self.ab_c_hp, self.ab_dry_hs[1].process(&self.ab_c_hs, db)) as f64;
+                let dp = 0.5 * (kda * kda + kdb * kdb);
                 if dp > 1e-8 {
-                    let wp = 0.5 * ((oa as f64) * (oa as f64) + (ob as f64) * (ob as f64));
+                    let koa = self.ab_wet_hp[0].process(&self.ab_c_hp, self.ab_wet_hs[0].process(&self.ab_c_hs, oa)) as f64;
+                    let kob = self.ab_wet_hp[1].process(&self.ab_c_hp, self.ab_wet_hs[1].process(&self.ab_c_hs, ob)) as f64;
+                    let wp = 0.5 * (koa * koa + kob * kob);
                     self.dry_power += (dp - self.dry_power) * self.rms_alpha;
                     self.wet_power += (wp - self.wet_power) * self.rms_alpha;
                 }
@@ -922,6 +939,10 @@ impl Chain {
         self.fx_pad = Delay::new();
         self.fx_dry = Delay::new();
         self.bypass_dry = Delay::new();
+        self.ab_dry_hs = Default::default();
+        self.ab_dry_hp = Default::default();
+        self.ab_wet_hs = Default::default();
+        self.ab_wet_hp = Default::default();
         self.limiter.reset();
     }
 }
@@ -946,6 +967,8 @@ pub struct Limiter {
     delay_r: Vec<f32>,
     dry_l: Vec<f32>,
     dry_r: Vec<f32>,
+    hist_l: [f32; 3],
+    hist_r: [f32; 3],
     cursor: usize,
     lookahead: usize,
     hold_gain: f32,
@@ -953,12 +976,17 @@ pub struct Limiter {
     min_gain: f32,
 }
 
+#[inline]
+fn catmull_rom_mid(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    0.5625 * (b + c) - 0.0625 * (a + d)
+}
+
 impl Limiter {
     pub fn new(sample_rate: f64, ceiling_db: f64) -> Self {
         let sr = sample_rate.max(1000.0);
         let lookahead = ((0.003 * sr).round() as usize).clamp(1, 256);
-        let attack = (1.0 - (-3.0 / lookahead as f64).exp()) as f32;
-        let release_s = 0.080;
+        let attack = (1.0 - (-6.9 / lookahead as f64).exp()) as f32;
+        let release_s = 0.040;
         Self {
             ceiling: db_to_lin(ceiling_db) as f32,
             gain: 1.0,
@@ -968,6 +996,8 @@ impl Limiter {
             delay_r: vec![0.0; lookahead],
             dry_l: vec![0.0; lookahead],
             dry_r: vec![0.0; lookahead],
+            hist_l: [0.0; 3],
+            hist_r: [0.0; 3],
             cursor: 0,
             lookahead,
             hold_gain: 1.0,
@@ -996,7 +1026,11 @@ impl Limiter {
         let dr = std::mem::replace(&mut self.dry_r[self.cursor], if dry_r.is_finite() { dry_r } else { 0.0 });
         let in_l = if l.is_finite() { l } else { 0.0 };
         let in_r = if r.is_finite() { r } else { 0.0 };
-        let in_peak = in_l.abs().max(in_r.abs());
+        let mid_l = catmull_rom_mid(self.hist_l[0], self.hist_l[1], self.hist_l[2], in_l).abs();
+        let mid_r = catmull_rom_mid(self.hist_r[0], self.hist_r[1], self.hist_r[2], in_r).abs();
+        self.hist_l = [self.hist_l[1], self.hist_l[2], in_l];
+        self.hist_r = [self.hist_r[1], self.hist_r[2], in_r];
+        let in_peak = in_l.abs().max(in_r.abs()).max(mid_l).max(mid_r);
         let needed_in = if in_peak > self.ceiling { self.ceiling / in_peak } else { 1.0 };
         if needed_in <= self.hold_gain || self.hold_rem == 0 {
             self.hold_gain = needed_in;
@@ -1019,9 +1053,8 @@ impl Limiter {
         self.delay_r[self.cursor] = in_r;
         self.cursor = (self.cursor + 1) % self.lookahead;
         let out_peak = out_l.abs().max(out_r.abs());
-        let needed_out = if out_peak > self.ceiling { self.ceiling / out_peak } else { 1.0 };
-        if needed_out < self.gain {
-            self.gain = needed_out;
+        if out_peak * self.gain > self.ceiling {
+            self.gain = self.ceiling / out_peak;
         }
         if self.gain < self.min_gain {
             self.min_gain = self.gain;
@@ -1041,6 +1074,8 @@ impl Limiter {
         self.hold_rem = 0;
         self.min_gain = 1.0;
         self.cursor = 0;
+        self.hist_l = [0.0; 3];
+        self.hist_r = [0.0; 3];
         self.delay_l.fill(0.0);
         self.delay_r.fill(0.0);
         self.dry_l.fill(0.0);
