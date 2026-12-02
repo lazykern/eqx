@@ -12,8 +12,6 @@ struct EqxRootView: View {
                 NormalRootView(store: store)
             case .native:
                 NativeRootView(store: store)
-            case .classic:
-                StudioView(store: store)
             }
         }
         .onAppear { UiPrefs.shared.reload() }

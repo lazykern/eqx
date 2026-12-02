@@ -7,47 +7,43 @@ struct NativeRootView: View {
     @AppStorage("page") private var pageRaw = Page.sound.rawValue
     @AppStorage("onboarded") private var onboarded = false
     @Environment(\.colorScheme) private var colorScheme
-    @State private var windowWidth: CGFloat = 1120
-    @State private var isFullScreen = false
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var keyMonitor: Any? = nil
     @State private var spaceKeyDown = false
 
     private var page: Page { Page(rawValue: pageRaw) ?? .sound }
     private func setPage(_ p: Page) { pageRaw = p.rawValue }
 
-    private var showInspector: Bool {
-        page == .sound && store.eqType == .parametric && ui.inspectorOpen && store.connected && windowWidth >= 1000
+    private var pageBinding: Binding<Page?> {
+        Binding(
+            get: { page },
+            set: { if let next = $0 { setPage(next) } }
+        )
+    }
+
+    private var inspectorBinding: Binding<Bool> {
+        Binding(
+            get: { page == .sound && store.eqType == .parametric && ui.inspectorOpen && store.connected },
+            set: { ui.inspectorOpen = $0 }
+        )
     }
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color(nsColor: .windowBackgroundColor).ignoresSafeArea()
-
-            HStack(spacing: 0) {
-                if !ui.sidebarCollapsed {
-                    sidebar
-                        .padding(8)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
-                }
-
-                VStack(spacing: 0) {
-                    toolbar
-                    Divider()
-
-                    HStack(spacing: 0) {
-                        detailArea
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        if showInspector {
-                            Divider()
-                            NativeBandInspector(store: store, ui: ui)
-                                .frame(width: 262)
-                                .frame(maxHeight: .infinity)
-                                .background(.regularMaterial)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                sidebar
+                    .navigationSplitViewColumnWidth(min: 185, ideal: 210, max: 250)
+            } detail: {
+                detailArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .navigationTitle(page == .headphones ? "Headphones" : page.short)
+                    .navigationSubtitle(store.deviceBypass && store.connected ? "Off for this output" : "")
+                    .toolbar { toolbarContent }
+            }
+            .inspector(isPresented: inspectorBinding) {
+                NativeBandInspector(store: store, ui: ui)
+                    .inspectorColumnWidth(min: 240, ideal: 262, max: 320)
             }
 
             if let hud = ui.hudText {
@@ -58,26 +54,19 @@ struct NativeRootView: View {
                         .font(.system(size: 12, weight: .medium))
                 }
                 .padding(.horizontal, 14)
-                .frame(height: 32)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
-                .padding(.top, 60)
+                .frame(height: 30)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+                .padding(.top, 12)
                 .transition(.opacity)
                 .allowsHitTesting(false)
             }
         }
-        .background(GeometryReader { g in
-            Color.clear
-                .onAppear { windowWidth = g.size.width }
-                .onChange(of: g.size.width) { _, w in windowWidth = w }
-        })
-        .background(WindowFullScreenReader(isFullScreen: $isFullScreen))
+        .tint(NativeColors.accent())
         .sheet(item: $ui.sheet) { sheet in
             NativeSheetHost(store: store, ui: ui, sheet: sheet)
         }
-        .ignoresSafeArea(.container, edges: .top)
-        .toolbar(.hidden, for: .windowToolbar)
         .onAppear {
             if !onboarded {
                 onboarded = true
@@ -124,89 +113,44 @@ struct NativeRootView: View {
         }
     }
 
-    // MARK: - Sidebar (220px)
+    // MARK: - Sidebar
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { ui.sidebarCollapsed = true }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 24)
-                }
-                .buttonStyle(.borderless)
-                .help("Hide Sidebar")
-            }
-            .padding(.trailing, 10)
-            .frame(height: 52)
-            .background(WindowDragArea())
-
-            VStack(spacing: 2) {
-                ForEach(Page.allCases) { p in
-                    let active = page == p
-                    Button { setPage(p) } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: p.symbol)
-                                .font(.system(size: 14))
-                                .foregroundStyle(NativeColors.accent())
-                                .frame(width: 18)
-                            Text(p == .headphones ? "Headphones" : p.short)
-                                .font(.system(size: 13))
-                                .foregroundStyle(.primary)
-                            Spacer()
+        List(Page.allCases, selection: pageBinding) { p in
+            Label(p == .headphones ? "Headphones" : p.short, systemImage: p.symbol)
+                .tag(p)
+        }
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    if store.callsBypass && store.connected, let callApp = store.calls.first {
+                        HStack(spacing: 6) {
+                            Image(systemName: "phone.fill").font(.system(size: 11))
+                            Text("\(callApp.name.isEmpty ? callApp.key : callApp.name) is in a call")
+                                .lineLimit(1)
                         }
-                        .padding(.horizontal, 9)
-                        .frame(height: 30)
-                        .background(active ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 12)
-
-            Spacer()
-
-            VStack(alignment: .leading, spacing: 6) {
-                if store.callsBypass && store.connected, let callApp = store.calls.first {
                     HStack(spacing: 6) {
-                        Image(systemName: "phone.fill").font(.system(size: 11))
-                        Text("\(callApp.name.isEmpty ? callApp.key : callApp.name) is in a call")
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 7, height: 7)
+                        Text(statusDotLabel)
+                            .lineLimit(1)
+                    }
+                    if store.connected {
+                        Text(store.currentOutputName)
+                            .padding(.leading, 13)
                             .lineLimit(1)
                     }
                 }
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(statusDotColor)
-                        .frame(width: 7, height: 7)
-                    Text(statusDotLabel)
-                        .lineLimit(1)
-                }
-                if store.connected {
-                    Text(store.currentOutputName)
-                        .padding(.leading, 13)
-                        .lineLimit(1)
-                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.bottom, 14)
         }
-        .frame(width: 220)
-        .frame(maxHeight: .infinity)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5)
-        )
     }
 
     private var statusDotColor: Color {
@@ -222,250 +166,143 @@ struct NativeRootView: View {
         return store.settings.bypass ? "Off" : "Running"
     }
 
-    // MARK: - Toolbar (52px)
+    // MARK: - Native Toolbar
 
-    private var toolbar: some View {
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
         let offline = !store.connected
         let pkind: PresetKind = page == .effects ? .fx : .eq
         let activeName = pkind == .fx ? store.fxPresetLabel : store.eqPresetLabel
 
-        return HStack(spacing: 8) {
-            if ui.sidebarCollapsed {
-                if !isFullScreen {
-                    Color.clear.frame(width: 74, height: 1)
-                }
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { ui.sidebarCollapsed = false }
-                } label: {
-                    Image(systemName: "sidebar.left")
-                        .font(.system(size: 14))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 24)
-                }
-                .buttonStyle(.borderless)
-                .help("Show Sidebar")
-            }
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(page == .headphones ? "Headphones" : page.short)
-                    .font(.system(size: 15, weight: .bold))
-                if store.deviceBypass && !offline {
-                    Text("Off for this output")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize()
-
-            Spacer(minLength: 8)
-
-            // Preset pill group (editable on EQ / Effects; read-only active summary on other tabs)
+        ToolbarItemGroup(placement: .principal) {
             if page == .sound || page == .effects {
                 HStack(spacing: 2) {
                     Button { store.stepPreset(delta: -1, kind: pkind) } label: {
-                        Image(systemName: "chevron.left").font(.system(size: 12))
-                            .frame(width: 28, height: 30)
+                        Image(systemName: "chevron.left")
                     }
-                    .buttonStyle(.plain)
                     .disabled(offline || store.nextPresetName(delta: -1, kind: pkind) == nil)
                     .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
 
-                    HStack(spacing: 4) {
-                        Text(pkind == .fx ? "Effects" : "EQ preset")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Menu {
-                            let cur = store.currentPresetName(for: pkind)
-                            ForEach(store.presetLoadGroups(for: pkind)) { group in
-                                Section(group.id) {
-                                    ForEach(group.names, id: \.self) { p in
-                                        Button {
-                                            store.loadPreset(p, kind: pkind)
-                                        } label: {
-                                            HStack {
-                                                if let note = store.presetLoadNote(p, kind: pkind) {
-                                                    Text(p) + Text(" — \(note)").foregroundColor(.secondary)
-                                                } else {
-                                                    Text(p)
-                                                }
-                                                if cur == p { Image(systemName: "checkmark") }
+                    Menu {
+                        let cur = store.currentPresetName(for: pkind)
+                        ForEach(store.presetLoadGroups(for: pkind)) { group in
+                            Section(group.id) {
+                                ForEach(group.names, id: \.self) { p in
+                                    Button {
+                                        store.loadPreset(p, kind: pkind)
+                                    } label: {
+                                        HStack {
+                                            if let note = store.presetLoadNote(p, kind: pkind) {
+                                                Text(p) + Text(" — \(note)").foregroundColor(.secondary)
+                                            } else {
+                                                Text(p)
                                             }
+                                            if cur == p { Image(systemName: "checkmark") }
                                         }
-                                        .help(pkind == .eq ? "Replaces that mode’s working EQ. You can undo the load." : "Loads this effect preset.")
                                     }
+                                    .help(pkind == .eq ? "Replaces that mode’s working EQ. You can undo the load." : "Loads this effect preset.")
                                 }
                             }
-                            Divider()
-                            Button(pkind == .fx ? "Manage Effect Presets…" : "Manage EQ Presets…") {
-                                ui.sheet = .manage(pkind)
-                            }
-                            if pkind == .eq {
-                                Button(store.resetActiveEqLabel) { store.resetActiveEq() }
-                                Button("Import EQ Preset…") { openImportPicker() }
-                            }
-                        } label: {
+                        }
+                        Divider()
+                        Button(pkind == .fx ? "Manage Effect Presets…" : "Manage EQ Presets…") {
+                            ui.sheet = .manage(pkind)
+                        }
+                        if pkind == .eq {
+                            Button(store.resetActiveEqLabel) { store.resetActiveEq() }
+                            Button("Import EQ Preset…") { openImportPicker() }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
                             Text(activeName)
-                                .font(.system(size: 13))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                        }
-                        .menuStyle(.borderlessButton)
-                        .frame(maxWidth: 145)
-                        if pkind == .eq && !offline {
-                            Text(store.eqType.label)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(NativeColors.fillBg(for: colorScheme), in: RoundedRectangle(cornerRadius: 4))
-                                .fixedSize(horizontal: true, vertical: false)
+                            if pkind == .eq && !offline {
+                                Text(store.eqType.label)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 30)
+                    .frame(maxWidth: 210)
+                    .disabled(offline)
 
                     Button { store.stepPreset(delta: 1, kind: pkind) } label: {
-                        Image(systemName: "chevron.right").font(.system(size: 12))
-                            .frame(width: 28, height: 30)
+                        Image(systemName: "chevron.right")
                     }
-                    .buttonStyle(.plain)
                     .disabled(offline || store.nextPresetName(delta: 1, kind: pkind) == nil)
                     .help("Next \(pkind == .fx ? "effect" : "EQ") preset")
 
-                    Divider().frame(height: 18)
-
-                    Button {
+                    Button("Save…") {
                         ui.sheet = .save(pkind)
-                    } label: {
-                        Text("Save…")
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .frame(height: 30)
-                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .disabled(offline)
                     .help("Save preset (⌘S)")
                 }
-                .padding(.horizontal, 4)
-                .frame(height: 36)
-                .fixedSize(horizontal: true, vertical: false)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
-                .disabled(offline)
-                .opacity(offline ? 0.4 : 1)
             } else {
                 HStack(spacing: 8) {
                     Button { setPage(.sound) } label: {
-                        HStack(spacing: 4) {
-                            Text("EQ").font(.system(size: 12)).foregroundStyle(.secondary)
-                            Text(offline ? "None" : store.eqPresetLabel)
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
-                        }
+                        Text("EQ: \(offline ? "None" : store.eqPresetLabel)")
+                            .font(.system(size: 12))
                     }
-                    .buttonStyle(.plain)
                     .help("Open EQ")
 
-                    Divider().frame(height: 16)
-
                     Button { setPage(.effects) } label: {
-                        HStack(spacing: 4) {
-                            Text("FX").font(.system(size: 12)).foregroundStyle(.secondary)
-                            Text(offline ? "None" : store.fxPresetLabel)
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
-                        }
+                        Text("FX: \(offline ? "None" : store.fxPresetLabel)")
+                            .font(.system(size: 12))
                     }
-                    .buttonStyle(.plain)
                     .help("Open Effects")
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .fixedSize(horizontal: true, vertical: false)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
                 .disabled(offline)
-                .opacity(offline ? 0.4 : 1)
             }
+        }
 
-            // Power button
-            Button { store.toggleEnabled() } label: {
-                Image(systemName: "power")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(!store.settings.bypass ? NativeColors.accent() : .secondary)
-                    .frame(width: 32, height: 30)
-            }
-            .buttonStyle(.plain)
-            .frame(height: 36)
-            .padding(.horizontal, 3)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
-            .disabled(offline)
-            .opacity(offline ? 0.4 : 1)
-            .help(!store.settings.bypass ? "Turn eqx Off" : "Turn eqx On")
-
+        ToolbarItemGroup(placement: .primaryAction) {
             if store.comparing {
-                HStack(spacing: 2) {
-                    Button { store.selectCompareSlot(b: false) } label: {
-                        Text("A").font(.system(size: 12, weight: !store.compareIsB ? .semibold : .regular))
-                            .padding(.horizontal, 10).frame(height: 30)
-                            .background(!store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                            .clipShape(Capsule())
-                    }.buttonStyle(.plain)
-
-                    Button { store.selectCompareSlot(b: true) } label: {
-                        Text("B").font(.system(size: 12, weight: store.compareIsB ? .semibold : .regular))
-                            .padding(.horizontal, 10).frame(height: 30)
-                            .background(store.compareIsB ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                            .clipShape(Capsule())
-                    }.buttonStyle(.plain)
-
-                    Button { store.setLevelMatch(!store.levelMatch) } label: {
-                        Image(systemName: "equal.circle")
-                            .foregroundStyle(store.levelMatch ? NativeColors.accent() : .secondary)
-                            .frame(width: 28, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Match loudness")
-
-                    Menu {
-                        let slot = store.compareIsB ? "B" : "A"
-                        let other = store.compareIsB ? "A" : "B"
-                        Button("Copy \(slot) to \(other)") {
-                            store.copyCurrentToOtherSlot()
-                            ui.showHud("Copied \(slot) to \(other)")
-                        }
-                        Divider()
-                        Button("Keep A and Stop Comparing") {
-                            store.stopComparing(keepB: false)
-                        }
-                        Button("Keep B and Stop Comparing") {
-                            store.stopComparing(keepB: true)
-                        }
-                    } label: {
-                        Image(systemName: "chevron.down").font(.system(size: 10))
-                            .frame(width: 22, height: 30)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                Picker("Compare", selection: Binding(
+                    get: { store.compareIsB },
+                    set: { store.selectCompareSlot(b: $0) }
+                )) {
+                    Text("A").tag(false)
+                    Text("B").tag(true)
                 }
-                .padding(.horizontal, 4)
-                .frame(height: 36)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .pickerStyle(.segmented)
+                .frame(width: 72)
                 .disabled(offline)
+
+                Button { store.setLevelMatch(!store.levelMatch) } label: {
+                    Image(systemName: "equal.circle")
+                        .symbolVariant(store.levelMatch ? .fill : .none)
+                        .foregroundStyle(store.levelMatch ? NativeColors.accent() : .secondary)
+                }
+                .disabled(offline)
+                .help("Match loudness")
+
+                Menu {
+                    let slot = store.compareIsB ? "B" : "A"
+                    let other = store.compareIsB ? "A" : "B"
+                    Button("Copy \(slot) to \(other)") {
+                        store.copyCurrentToOtherSlot()
+                        ui.showHud("Copied \(slot) to \(other)")
+                    }
+                    Divider()
+                    Button("Keep A and Stop Comparing") {
+                        store.stopComparing(keepB: false)
+                    }
+                    Button("Keep B and Stop Comparing") {
+                        store.stopComparing(keepB: true)
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                }
+                .disabled(offline)
+                .help("Compare options")
             }
 
-            // Global Hold-for-original pill
             let holdDisabled = offline || store.settings.bypass || store.deviceBypass
             Image(systemName: store.holdBypass ? "ear.fill" : "ear")
-                .font(.system(size: 14))
-                .foregroundStyle(store.holdBypass ? NativeColors.accent() : .primary)
-                .frame(width: 34, height: 30)
-                .background(store.holdBypass ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                .clipShape(Capsule())
+                .foregroundStyle(store.holdBypass ? NativeColors.accent() : (holdDisabled ? Color.secondary.opacity(0.4) : Color.primary))
+                .frame(width: 28, height: 24)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
@@ -475,133 +312,132 @@ struct NativeRootView: View {
                         }
                         .onEnded { _ in store.setHoldBypass(false) }
                 )
-                .padding(.horizontal, 3)
-                .frame(height: 36)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
-                .opacity(holdDisabled ? 0.4 : 1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Hold for original")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction {
+                    guard !holdDisabled else { return }
+                    store.setHoldBypass(!store.holdBypass)
+                }
                 .help(holdDisabled ? "eqx is off" : "Hold for original (Space)")
 
-            if page == .sound {
-                // Inspector / More pill
-                HStack(spacing: 2) {
-                    if store.eqType == .parametric {
-                        Button { ui.inspectorOpen.toggle() } label: {
-                            Image(systemName: "sidebar.right")
-                                .font(.system(size: 14))
-                                .foregroundStyle(ui.inspectorOpen ? NativeColors.accent() : .primary)
-                                .frame(width: 32, height: 30)
-                        }
-                        .buttonStyle(.plain)
-                        .help(ui.inspectorOpen ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
-                    }
+            Button { store.toggleEnabled() } label: {
+                Image(systemName: "power")
+                    .foregroundStyle(!store.settings.bypass && !offline ? NativeColors.accent() : .secondary)
+            }
+            .disabled(offline)
+            .help(!store.settings.bypass ? "Turn eqx Off" : "Turn eqx On")
 
-                    Menu {
-                        Picker("Graph Range", selection: $ui.dbRange) {
-                            Text("±6 dB").tag(6.0)
-                            Text("±12 dB").tag(12.0)
-                            Text("±24 dB").tag(24.0)
-                        }
-                        Divider()
-                        Button(store.comparing ? "Stop Comparing A/B" : "Compare A/B") {
-                            if store.comparing { store.stopComparing() } else { store.setComparing(true) }
-                        }
-                        if store.eqType != .parametric {
-                            Button("Copy to Parametric") {
-                                store.copyToParametric()
-                                ui.showHud("Copied to Parametric")
-                            }
-                        }
-                        Button(store.resetActiveEqLabel) {
-                            store.resetActiveEq()
-                            ui.showHud("\(store.eqType.label) reset")
-                        }
-                        Divider()
-                        Button("Import Preset…") { openImportPicker() }
-                        Button("Import from Clipboard…") {
-                            NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
-                        }
-                        Button("Copy as ParametricEQ.txt") {
-                            let n = store.copyParametricToClipboard()
-                            ui.showHud("Copied \(n) filters as ParametricEQ.txt", icon: "doc.on.doc")
-                        }
-                        Menu("Export…") {
-                            Button("Export EQ Preset (.txt)…") {
-                                NotificationCenter.default.post(name: .eqxExportEq, object: nil)
-                            }
-                            Button("Export EQ as FIR (.wav)…") {
-                                NotificationCenter.default.post(name: .eqxExportFir, object: nil)
-                            }
-                            Button("Export Effects Preset (.json)…") {
-                                NotificationCenter.default.post(name: .eqxExportFx, object: nil)
-                            }
-                            if store.settings.correction != nil {
-                                Button("Export Headphone Correction…") {
-                                    NotificationCenter.default.post(name: .eqxExportCorrection, object: nil)
-                                }
-                            }
-                        }
-                        Button("Manage Presets…") { ui.sheet = .manage(page == .effects ? .fx : .eq) }
-                        Divider()
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 15))
-                            .frame(width: 32, height: 30)
+            if page == .sound {
+                Menu {
+                    Picker("Graph Range", selection: $ui.dbRange) {
+                        Text("±6 dB").tag(6.0)
+                        Text("±12 dB").tag(12.0)
+                        Text("±24 dB").tag(24.0)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("More")
+                    Divider()
+                    Button(store.comparing ? "Stop Comparing A/B" : "Compare A/B") {
+                        if store.comparing { store.stopComparing() } else { store.setComparing(true) }
+                    }
+                    if store.eqType != .parametric {
+                        Button("Copy to Parametric") {
+                            store.copyToParametric()
+                            ui.showHud("Copied to Parametric")
+                        }
+                    }
+                    Button(store.resetActiveEqLabel) {
+                        store.resetActiveEq()
+                        ui.showHud("\(store.eqType.label) reset")
+                    }
+                    Divider()
+                    Button("Import Preset…") { openImportPicker() }
+                    Button("Import from Clipboard…") {
+                        NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
+                    }
+                    Button("Copy as ParametricEQ.txt") {
+                        let n = store.copyParametricToClipboard()
+                        ui.showHud("Copied \(n) filters as ParametricEQ.txt", icon: "doc.on.doc")
+                    }
+                    Menu("Export…") {
+                        Button("Export EQ Preset (.txt)…") {
+                            NotificationCenter.default.post(name: .eqxExportEq, object: nil)
+                        }
+                        Button("Export EQ as FIR (.wav)…") {
+                            NotificationCenter.default.post(name: .eqxExportFir, object: nil)
+                        }
+                        Button("Export Effects Preset (.json)…") {
+                            NotificationCenter.default.post(name: .eqxExportFx, object: nil)
+                        }
+                        if store.settings.correction != nil {
+                            Button("Export Headphone Correction…") {
+                                NotificationCenter.default.post(name: .eqxExportCorrection, object: nil)
+                            }
+                        }
+                    }
+                    Button("Manage Presets…") { ui.sheet = .manage(page == .effects ? .fx : .eq) }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
-                .padding(.horizontal, 4)
-                .frame(height: 36)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
                 .disabled(offline)
-                .opacity(offline ? 0.4 : 1)
+                .help("More EQ options")
+
+                if store.eqType == .parametric {
+                    Button { ui.inspectorOpen.toggle() } label: {
+                        Image(systemName: "sidebar.right")
+                            .foregroundStyle(ui.inspectorOpen ? NativeColors.accent() : .primary)
+                    }
+                    .disabled(offline)
+                    .help(ui.inspectorOpen ? "Hide Inspector (⌥⌘I)" : "Show Inspector (⌥⌘I)")
+                }
             }
         }
-        .padding(.leading, ui.sidebarCollapsed ? 14 : 14)
-        .padding(.trailing, 12)
-        .frame(height: 52)
-        .background(WindowDragArea())
     }
 
     @ViewBuilder
     private var detailArea: some View {
         if !store.connected && page != .settings {
-            VStack(spacing: 10) {
-                Image(systemName: "power").font(.system(size: 38)).foregroundStyle(.tertiary)
-                Text("eqx isn't running").font(.system(size: 20, weight: .bold))
+            ContentUnavailableView {
+                Label("eqx isn't running", systemImage: "power")
+            } description: {
                 Text("The audio engine is stopped, so sound goes straight to your output with no EQ or effects.")
-                    .font(.system(size: 13)).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 380)
+            } actions: {
                 Button("Start eqx") { store.perform(.startDaemon) }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .padding(.top, 6)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    switch page {
-                    case .sound:
-                        NativeSoundPage(store: store, ui: ui)
-                    case .effects:
-                        NativeEffectsPage(store: store, ui: ui)
-                    case .headphones:
-                        NativeHeadphonesPage(store: store, ui: ui)
-                    case .apps:
-                        NativeAppsPage(store: store, ui: ui)
-                    case .settings:
-                        NativeSettingsPage(store: store, ui: ui)
-                    }
+            switch page {
+            case .sound:
+                NativeSoundPage(store: store, ui: ui)
+            case .effects:
+                ScrollView {
+                    NativeEffectsPage(store: store, ui: ui)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 14)
+                        .padding(.bottom, 24)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 24)
+            case .headphones:
+                ScrollView {
+                    NativeHeadphonesPage(store: store, ui: ui)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 14)
+                        .padding(.bottom, 24)
+                }
+            case .apps:
+                ScrollView {
+                    NativeAppsPage(store: store, ui: ui)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 14)
+                        .padding(.bottom, 24)
+                }
+            case .settings:
+                ScrollView {
+                    NativeSettingsPage(store: store, ui: ui)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 14)
+                        .padding(.bottom, 24)
+                }
             }
         }
     }
@@ -786,7 +622,7 @@ struct NativeBandInspector: View {
                                 }
                             } label: {
                                 HStack {
-                                    Text(b.channel == .Stereo ? "Stereo" : b.channel.rawValue)
+                                    Text(b.channel == .Stereo ? "Both" : b.channel.rawValue)
                                     Spacer()
                                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
                                 }
@@ -1109,7 +945,7 @@ private struct NativeManagePresetsSheet: View {
                     }
                 }
             }
-            .frame(height: 360)
+            .frame(minHeight: 340, idealHeight: 440)
 
             HStack {
                 Button("Import…") {
@@ -1129,7 +965,7 @@ private struct NativeManagePresetsSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 540)
+        .frame(minWidth: 520, idealWidth: 580)
         .onAppear { installKeyboardMonitor() }
         .onDisappear {
             if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
@@ -1238,114 +1074,5 @@ private struct NativeManagePresetsSheet: View {
                 .priority: NSAccessibilityPriorityLevel.high.rawValue,
             ]
         )
-    }
-}
-
-private struct NativeCommandPalette: View {
-    @Bindable var store: EqxStore
-    @Bindable var ui: NativeUiState
-    var onClose: () -> Void
-    @State private var q = ""
-
-    private struct Item: Identifiable {
-        var id: String { "\(cat):\(label)" }
-        var cat: String
-        var label: String
-        var run: () -> Void
-    }
-
-    private var allItems: [Item] {
-        var items: [Item] = []
-        for p in Page.allCases {
-            items.append(Item(cat: "Go to", label: p == .headphones ? "Headphones" : p.short) {
-                NotificationCenter.default.post(name: .eqxSelectPage, object: p)
-            })
-        }
-        if store.connected {
-            items.append(Item(cat: "EQ", label: "Change EQ type… (Now \(store.eqType.label))") {
-                NotificationCenter.default.post(name: .eqxOpenTypePicker, object: nil)
-            })
-        }
-        items.append(Item(cat: "eqx", label: store.settings.bypass ? "Turn eqx on" : "Turn eqx off") { store.toggleEnabled() })
-        items.append(Item(cat: "Preset", label: "Import preset from file…") {
-            NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
-        })
-        items.append(Item(cat: "Preset", label: "Import preset from clipboard…") {
-            NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
-        })
-        items.append(Item(cat: "Export", label: "Export EQ preset (.txt)…") {
-            NotificationCenter.default.post(name: .eqxExportEq, object: nil)
-        })
-        items.append(Item(cat: "Export", label: "Export EQ as FIR impulse (.wav)…") {
-            NotificationCenter.default.post(name: .eqxExportFir, object: nil)
-        })
-        items.append(Item(cat: "Export", label: "Export effects preset (.json)…") {
-            NotificationCenter.default.post(name: .eqxExportFx, object: nil)
-        })
-        if store.settings.correction != nil {
-            items.append(Item(cat: "Export", label: "Export headphone correction…") {
-                NotificationCenter.default.post(name: .eqxExportCorrection, object: nil)
-            })
-        }
-        items.append(Item(cat: "Backup", label: "Export configuration backup…") {
-            NotificationCenter.default.post(name: .eqxExportBackup, object: nil)
-        })
-        items.append(Item(cat: "Backup", label: "Import configuration backup…") {
-            NotificationCenter.default.post(name: .eqxImportBackup, object: nil)
-        })
-        for p in (store.userPresetsList(for: .eq) + store.builtinPresetsList(for: .eq)) {
-            items.append(Item(cat: "EQ preset", label: "Load EQ preset \(p)") { store.loadPreset(p, kind: .eq) })
-            let inMb = store.isInMenubar(p, kind: .eq)
-            items.append(Item(cat: "EQ preset", label: inMb ? "Remove EQ preset \(p) from the menu bar" : "Show EQ preset \(p) in the menu bar") {
-                store.toggleMenubarPreset(p, kind: .eq)
-            })
-        }
-        for p in (store.userPresetsList(for: .fx) + store.builtinPresetsList(for: .fx)) {
-            items.append(Item(cat: "Effect preset", label: "Load effect preset \(p)") { store.loadPreset(p, kind: .fx) })
-            let inMb = store.isInMenubar(p, kind: .fx)
-            items.append(Item(cat: "Effect preset", label: inMb ? "Remove effect preset \(p) from the menu bar" : "Show effect preset \(p) in the menu bar") {
-                store.toggleMenubarPreset(p, kind: .fx)
-            })
-        }
-        for o in store.outputs {
-            items.append(Item(cat: "Output", label: "Play through \(o.name)") { store.setOutput(o.uid) })
-        }
-        return items
-    }
-
-    var body: some View {
-        let query = q.trimmingCharacters(in: .whitespaces).lowercased()
-        let hits = query.isEmpty ? allItems : allItems.filter {
-            $0.label.lowercased().contains(query) || $0.cat.lowercased().contains(query)
-        }
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search actions, presets, outputs…", text: $q)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 16))
-                    .onSubmit {
-                        if let first = hits.first { onClose(); first.run() }
-                    }
-                Button("Close", action: onClose).controlSize(.small)
-            }
-            .padding(14)
-            Divider()
-            List(hits.prefix(40)) { item in
-                Button {
-                    onClose()
-                    item.run()
-                } label: {
-                    HStack {
-                        Text(item.cat).font(.caption).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
-                        Text(item.label)
-                        Spacer()
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            .frame(height: 320)
-        }
-        .frame(width: 560)
     }
 }

@@ -477,6 +477,8 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         let isNative = UiPrefs.shared.uiStyle == .native
         NSApp.appearance = isNative ? nil : NSAppearance(named: .darkAqua)
         window?.backgroundColor = isNative ? .windowBackgroundColor : .black
+        window?.titlebarAppearsTransparent = !isNative
+        window?.titleVisibility = isNative ? .visible : .hidden
         layoutTrafficLightsSoon()
     }
 
@@ -487,9 +489,8 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
 
     private func layoutTrafficLights() {
-        guard let w = window, !w.styleMask.contains(.fullScreen) else { return }
+        guard let w = window, !w.styleMask.contains(.fullScreen), UiPrefs.shared.uiStyle != .native else { return }
         let style = UiPrefs.shared.uiStyle
-        guard style != .classic else { return }
         let headerH: CGFloat = style == .native ? 52 : 44
         guard let close = w.standardWindowButton(.closeButton),
               let mini = w.standardWindowButton(.miniaturizeButton),
@@ -526,10 +527,11 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         let host = NSHostingController(rootView: EqxRootView(store: store))
         host.sceneBridgingOptions = []
         let w = NSWindow(contentViewController: host)
+        let isNative = UiPrefs.shared.uiStyle == .native
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        w.titlebarAppearsTransparent = true
-        w.titleVisibility = .hidden
-        w.backgroundColor = (UiPrefs.shared.uiStyle == .native) ? .windowBackgroundColor : .black
+        w.titlebarAppearsTransparent = !isNative
+        w.titleVisibility = isNative ? .visible : .hidden
+        w.backgroundColor = isNative ? .windowBackgroundColor : .black
         w.setContentSize(NSSize(width: 1120, height: 760))
         w.minSize = NSSize(width: 820, height: 560)
         w.title = "eqx"
@@ -573,6 +575,8 @@ extension Notification.Name {
     static let eqxCopyParametric = Notification.Name("eqxCopyParametric")
     static let eqxOpenSettings = Notification.Name("eqxOpenSettings")
     static let eqxUiStyleChanged = Notification.Name("eqxUiStyleChanged")
+    static let eqxShowOnboarding = Notification.Name("eqxShowOnboarding")
+    static let eqxSavePreset = Notification.Name("eqxSavePreset")
     static let eqxOpenTypePicker = Notification.Name("eqxOpenTypePicker")
     static let eqxOpenWindowDistributed = Notification.Name("com.eqx.openWindow")
 }

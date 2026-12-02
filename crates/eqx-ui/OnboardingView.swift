@@ -32,6 +32,7 @@ struct OnboardingView: View {
             .padding(16)
         }
         .frame(width: 560, height: 460)
+        .tint(UiPrefs.shared.accentColor)
         .onAppear { query = HeadphoneNames.queries(for: store.currentOutputName).first ?? "" }
     }
 
@@ -48,14 +49,14 @@ struct OnboardingView: View {
             .padding(.top, 8)
             if !store.connected {
                 Label("eqx isn't running yet. Start it from the menu bar, then continue.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Palette.warning)
+                    .foregroundStyle(.orange)
             }
         }
     }
 
     private func point(_ symbol: String, _ title: String, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).font(.title2).frame(width: 30).foregroundStyle(Palette.accent)
+            Image(systemName: symbol).font(.title2).frame(width: 30).foregroundStyle(UiPrefs.shared.accentColor)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -88,18 +89,18 @@ struct OnboardingView: View {
                             Spacer()
                             if selected {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(Palette.accent)
+                                    .foregroundStyle(UiPrefs.shared.accentColor)
                             }
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
-                                .fill(selected ? Palette.accent.opacity(0.12) : Color.secondary.opacity(0.08))
+                                .fill(selected ? UiPrefs.shared.accentColor.opacity(0.12) : Color.secondary.opacity(0.08))
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(selected ? Palette.accent : Color.secondary.opacity(0.25), lineWidth: selected ? 1.5 : 1)
+                                .strokeBorder(selected ? UiPrefs.shared.accentColor : Color.secondary.opacity(0.25), lineWidth: selected ? 1.5 : 1)
                         )
                     }
                     .buttonStyle(.plain)
@@ -117,7 +118,7 @@ struct OnboardingView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text("Right now: **\(store.currentOutputName)**")
             if let c = store.settings.correction {
-                Label("Using correction “\(c.name)”", systemImage: "checkmark.circle.fill").foregroundStyle(Palette.accent)
+                Label("Using correction “\(c.name)”", systemImage: "checkmark.circle.fill").foregroundStyle(UiPrefs.shared.accentColor)
             }
             if store.currentOutputUid.contains("BuiltIn") && store.settings.correction == nil {
                 Text("Wired headphones can't be identified automatically. Type the model to search.")
@@ -137,8 +138,8 @@ struct OnboardingView: View {
                         Text("Measured by \(hit.source)").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if store.settings.correction?.name == hit.name {
-                        Image(systemName: "checkmark").foregroundStyle(Palette.accent)
+                        if store.settings.correction?.name == hit.name {
+                        Image(systemName: "checkmark").foregroundStyle(UiPrefs.shared.accentColor)
                     } else {
                         Button("Use") { store.applyAutoEq(hit) }.disabled(store.autoEqApplying != nil)
                     }
@@ -156,6 +157,40 @@ struct OnboardingView: View {
             Text("You can change this any time from the menu bar.").foregroundStyle(.secondary)
             let picks = Array((store.eqPresets.isEmpty ? BuiltinPresets.eqBuiltins : store.eqPresets).prefix(12))
             PresetTiles(store: store, names: picks)
+        }
+    }
+}
+
+private struct PresetTiles: View {
+    @Bindable var store: EqxStore
+    var names: [String]
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], alignment: .leading, spacing: 8) {
+            ForEach(names, id: \.self) { name in
+                let active = store.activePreset == name
+                Button {
+                    store.loadPreset(name)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(name)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(active ? Palette.accent : Palette.ink)
+                            .lineLimit(1)
+                        Text(store.presetLoadNote(name, kind: .eq) ?? store.presetDescription(name) ?? "Your preset")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .panel(selected: active)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
         }
     }
 }

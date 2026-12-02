@@ -74,11 +74,8 @@ struct NormalSettingsPage: View {
                 NormalMenuOption(title: "Native macOS", isSelected: prefs.uiStyle == .native) {
                     prefs.setUiStyle(.native)
                 }
-                NormalMenuOption(title: "Classic", isSelected: prefs.uiStyle == .classic) {
-                    prefs.setUiStyle(.classic)
-                }
             } label: {
-                Text(prefs.uiStyle == .native ? "Native macOS" : (prefs.uiStyle == .classic ? "Classic" : "Normal"))
+                Text(prefs.uiStyle.displayName)
                     .font(NormalFont.body).foregroundStyle(NormalColor.text)
                 Spacer()
             }

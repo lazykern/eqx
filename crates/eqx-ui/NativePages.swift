@@ -7,10 +7,10 @@ import UniformTypeIdentifiers
 struct NativeEffectsPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
-    @State private var showAdvanced: Set<Int> = []
+    @State private var showAdvanced: Set<String> = []
     @State private var showAddEffect = false
     @State private var addSearch = ""
-    @State private var auParamSearch: [Int: String] = [:]
+    @State private var auParamSearch: [String: String] = [:]
 
     var body: some View {
         let chain = store.settings.effects
@@ -36,33 +36,38 @@ struct NativeEffectsPage: View {
                     }
                 }
             } else {
-                ForEach(Array(chain.enumerated()), id: \.offset) { idx, fx in
-                    NativeSectionHeader(fx.title)
-                    NativeCard {
-                        NativeRow {
-                            Text(fx.kind.blurb)
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                VStack(spacing: 10) {
+                    ForEach(Array(chain.enumerated()), id: \.offset) { idx, fx in
+                        let fxKey = "\(fx.id)-\(idx)"
+                        NativeCard {
+                            NativeRow {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(fx.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(fx.kind.blurb)
+                                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                                }
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                            Toggle("", isOn: Binding(get: { fx.isEnabled }, set: { store.setEffectEnabled(at: idx, on: $0) }))
-                                .labelsHidden()
-                                .toggleStyle(.switch)
+                                Toggle("", isOn: Binding(get: { fx.isEnabled }, set: { store.setEffectEnabled(at: idx, on: $0) }))
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
 
-                            Menu {
-                                Button("Move Earlier") { store.moveEffect(from: idx, by: -1) }
-                                    .disabled(idx == 0)
-                                Button("Move Later") { store.moveEffect(from: idx, by: 1) }
-                                    .disabled(idx == chain.count - 1)
-                                Divider()
-                                Button("Remove", role: .destructive) { store.removeEffect(at: idx) }
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .frame(width: 24, height: 24)
+                                Menu {
+                                    Button("Move Earlier") { store.moveEffect(from: idx, by: -1) }
+                                        .disabled(idx == 0)
+                                    Button("Move Later") { store.moveEffect(from: idx, by: 1) }
+                                        .disabled(idx == chain.count - 1)
+                                    Divider()
+                                    Button("Remove", role: .destructive) { store.removeEffect(at: idx) }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .frame(width: 24, height: 24)
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
                             }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .fixedSize()
-                        }
 
                         if case .Convolver(let conv) = fx {
                             NativeRowDivider()
@@ -106,8 +111,8 @@ struct NativeEffectsPage: View {
                         let defaults = fx.kind == .audioUnit ? allParams : fx.kind.makeDefault().params
                         let advCount = allParams.filter(\.advanced).count
                         let hasAdv = advCount > 0
-                        let isAdvOpen = showAdvanced.contains(idx)
-                        let auQ = (auParamSearch[idx] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let isAdvOpen = showAdvanced.contains(fx.id)
+                        let auQ = (auParamSearch[fxKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                         let visible = allParams.enumerated().filter {
                             let advOk = !$0.element.advanced || isAdvOpen
                             let searchOk = fx.kind != .audioUnit || auQ.isEmpty || $0.element.label.lowercased().contains(auQ)
@@ -118,12 +123,12 @@ struct NativeEffectsPage: View {
                             NativeRow {
                                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                                 TextField("Search \(allParams.count) parameters…", text: Binding(
-                                    get: { auParamSearch[idx] ?? "" },
-                                    set: { auParamSearch[idx] = $0 }
+                                    get: { auParamSearch[fxKey] ?? "" },
+                                    set: { auParamSearch[fxKey] = $0 }
                                 ))
                                 .textFieldStyle(.plain)
                                 if !auQ.isEmpty {
-                                    Button("Clear") { auParamSearch[idx] = "" }
+                                    Button("Clear") { auParamSearch[fxKey] = "" }
                                         .buttonStyle(.borderless)
                                         .controlSize(.small)
                                 }
@@ -164,12 +169,16 @@ struct NativeEffectsPage: View {
                                     .disabled(!fx.isEnabled)
 
                                     let defVal = pIdx < defaults.count ? defaults[pIdx].value : param.value
+                                    let shown = param.display(param.value)
+                                    let isPct = shown.contains("%") && param.range.upperBound <= 2.0
+                                    let initText = isPct ? String(format: "%.0f", param.value * 100) : String(format: "%.1f", param.value)
                                     NativeEditableValue(
-                                        displayText: param.display(param.value),
-                                        editInitialText: String(format: "%.1f", param.value),
+                                        displayText: shown,
+                                        editInitialText: initText,
                                         width: 72,
+                                        disabled: !fx.isEnabled,
                                         onCommitNumber: { raw in
-                                            let mapped = (param.range.upperBound <= 2.0 && raw > 2.0) ? (raw / 100.0) : raw
+                                            let mapped = (param.range.upperBound <= 2.0 && (isPct || raw > 2.0)) ? (raw / 100.0) : raw
                                             store.mutate { s in
                                                 guard idx < s.effects.count else { return }
                                                 param.apply(&s.effects[idx], mapped.clamped(to: param.range))
@@ -190,15 +199,17 @@ struct NativeEffectsPage: View {
                             NativeRowDivider()
                             NativeRow {
                                 Button(isAdvOpen ? "Hide Advanced" : "Show Advanced (\(advCount))") {
-                                    if isAdvOpen { showAdvanced.remove(idx) } else { showAdvanced.insert(idx) }
+                                    if isAdvOpen { showAdvanced.remove(fx.id) } else { showAdvanced.insert(fx.id) }
                                 }
                                 .buttonStyle(.link)
                                 .font(.system(size: 11))
                                 Spacer()
                             }
                         }
+                        }
                     }
                 }
+                .padding(.top, 6)
             }
 
             HStack(spacing: 10) {
@@ -655,26 +666,25 @@ struct NativeHeadphonesPage: View {
     }
 
     private func presetConnectMenu(kind: PresetKind, current: String?, disabled: Bool, onSelect: @escaping (String?) -> Void) -> some View {
-        Menu {
-            Button("Keep Current") { onSelect(nil) }
-            let yours = store.userPresetsList(for: kind)
-            let builtins = store.builtinPresetsList(for: kind)
+        let yours = store.userPresetsList(for: kind)
+        let builtins = store.builtinPresetsList(for: kind)
+        return Picker("", selection: Binding<String>(
+            get: { current ?? "" },
+            set: { onSelect($0.isEmpty ? nil : $0) }
+        )) {
+            Text("Keep Current").tag("")
             if !yours.isEmpty {
                 Section("Yours") {
-                    ForEach(yours, id: \.self) { p in Button(p) { onSelect(p) } }
+                    ForEach(yours, id: \.self) { p in Text(p).tag(p) }
                 }
             }
             Section("Built In") {
-                ForEach(builtins, id: \.self) { p in Button(p) { onSelect(p) } }
+                ForEach(builtins, id: \.self) { p in Text(p).tag(p) }
             }
-        } label: {
-            HStack {
-                Text(current ?? "Keep Current").lineLimit(1)
-                Spacer()
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
-            }
-            .frame(width: 170)
         }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .frame(width: 170)
         .disabled(disabled)
     }
 
@@ -844,13 +854,12 @@ struct NativeSettingsPage: View {
                 NativeRow {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Interface")
-                        Text("Stored in ~/.config/eqx/ui.toml").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(prefs.uiStyle.summary).font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Picker("", selection: Binding(get: { prefs.uiStyle }, set: { prefs.setUiStyle($0) })) {
                         Text("Normal").tag(UiStyle.normal)
                         Text("Native macOS").tag(UiStyle.native)
-                        Text("Classic").tag(UiStyle.classic)
                     }
                     .labelsHidden()
                     .frame(width: 170)
@@ -862,32 +871,26 @@ struct NativeSettingsPage: View {
                         Text("Marks what is live. The terminal UI uses it too.").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    VStack(alignment: .leading, spacing: 6) {
-                        Button { prefs.setAccent("system") } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: !prefs.isCustom ? "largecircle.fill.circle" : "circle")
-                                    .foregroundStyle(!prefs.isCustom ? NativeColors.accent() : .secondary)
-                                Text("Use macOS accent")
-                            }
-                        }
-                        .buttonStyle(.plain)
-
-                        HStack(spacing: 8) {
-                            Button {
-                                prefs.setAccent(customColor.hexString)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: prefs.isCustom ? "largecircle.fill.circle" : "circle")
-                                        .foregroundStyle(prefs.isCustom ? NativeColors.accent() : .secondary)
-                                    Text("Custom")
+                    HStack(alignment: .bottom, spacing: 10) {
+                        Picker("", selection: Binding(
+                            get: { prefs.isCustom },
+                            set: { isCustom in
+                                if isCustom {
+                                    prefs.setAccent(customColor.hexString)
+                                } else {
+                                    prefs.setAccent("system")
                                 }
                             }
-                            .buttonStyle(.plain)
-
-                            ColorPicker("", selection: $customColor, supportsOpacity: false)
-                                .labelsHidden()
-                                .onChange(of: customColor) { _, c in prefs.setAccent(c.hexString) }
+                        )) {
+                            Text("Use macOS accent").tag(false)
+                            Text("Custom").tag(true)
                         }
+                        .labelsHidden()
+                        .pickerStyle(.radioGroup)
+
+                        ColorPicker("", selection: $customColor, supportsOpacity: false)
+                            .labelsHidden()
+                            .onChange(of: customColor) { _, c in prefs.setAccent(c.hexString) }
                     }
                 }
             }
@@ -974,15 +977,25 @@ struct NativeSettingsPage: View {
 
             NativeSectionHeader("Keyboard")
             NativeCard {
-                ForEach(Array(keys.enumerated()), id: \.offset) { idx, row in
-                    if idx > 0 { NativeRowDivider() }
-                    NativeRow {
-                        Text(row.0)
-                        Spacer()
-                        Text(row.1).font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                DisclosureGroup("Keyboard Shortcuts") {
+                    VStack(spacing: 0) {
+                        ForEach(Array(keys.enumerated()), id: \.offset) { idx, row in
+                            if idx > 0 { NativeRowDivider() }
+                            HStack {
+                                Text(row.0)
+                                    .font(.system(size: 12))
+                                Spacer()
+                                Text(row.1)
+                                    .font(.system(size: 12).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 6)
+                        }
                     }
-                    .frame(minHeight: 34)
+                    .padding(.top, 6)
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
             }
         }
         .frame(maxWidth: 760)

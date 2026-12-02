@@ -13,98 +13,106 @@ struct NativeSoundPage: View {
     private var mode: SoundMode { store.eqType.soundMode }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if store.engine.state == .error {
-                nativeProblemBanner(title: "eqx stopped with an error", detail: store.engine.message ?? "Sound plays unprocessed.", actionTitle: "Restart eqx") {
-                    store.perform(.restartDaemon)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if store.engine.state == .error {
+                    nativeProblemBanner(title: "eqx stopped with an error", detail: store.engine.message ?? "Sound plays unprocessed.", actionTitle: "Restart eqx") {
+                        store.perform(.restartDaemon)
+                    }
+                } else if store.engine.state == .no_permission {
+                    nativeProblemBanner(title: "eqx can't hear your Mac's audio yet", detail: "Allow eqx in System Settings › Privacy & Security › Screen & System Audio Recording.", actionTitle: "Open System Settings") {
+                        store.perform(.openPrivacySettings)
+                    }
                 }
-            } else if store.engine.state == .no_permission {
-                nativeProblemBanner(title: "eqx can't hear your Mac's audio yet", detail: "Allow eqx in System Settings › Privacy & Security › Screen & System Audio Recording.", actionTitle: "Open System Settings") {
-                    store.perform(.openPrivacySettings)
-                }
-            }
 
-            HStack(spacing: 8) {
-                Text("EQ type")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 62, alignment: .leading)
-                Text(store.eqType.label)
-                    .font(.system(size: 13, weight: .semibold))
-                if !store.isEqPlaying {
-                    Text("(\(store.eqOffReason))")
+                HStack(spacing: 8) {
+                    Text("EQ type")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
-                }
-                Button("Change…") {
-                    showTypePicker = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(!store.connected)
-                .padding(.leading, 4)
-                .popover(isPresented: $showTypePicker, arrowEdge: .bottom) {
-                    NativeEqTypePickerPopover(store: store, isPresented: $showTypePicker)
-                }
-                Spacer(minLength: 0)
-                Toggle("EQ", isOn: Binding(get: { !store.settings.eq_bypass }, set: store.setEqEnabled))
-                    .toggleStyle(.switch)
+                        .frame(width: 62, alignment: .leading)
+                    Text(store.eqType.label)
+                        .font(.system(size: 13, weight: .semibold))
+                    if !store.isEqPlaying {
+                        Text("(\(store.eqOffReason))")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Change…") {
+                        showTypePicker = true
+                    }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(!store.canToggleProcessingStages)
-                    .help("Bypass only the EQ, keeping its settings")
-            }
-            .frame(minHeight: 26)
+                    .disabled(!store.connected)
+                    .padding(.leading, 4)
+                    .popover(isPresented: $showTypePicker, arrowEdge: .bottom) {
+                        NativeEqTypePickerPopover(store: store, isPresented: $showTypePicker)
+                    }
+                    Spacer(minLength: 0)
+                    Toggle("EQ", isOn: Binding(get: { !store.settings.eq_bypass }, set: store.setEqEnabled))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(!store.canToggleProcessingStages)
+                        .help("Bypass only the EQ, keeping its settings")
+                }
+                .frame(minHeight: 26)
 
-            let activeFeedback = (store.typeFeedback != nil && fadedFeedbackId != store.typeFeedback?.id) ? store.typeFeedback : nil
-            HStack(spacing: 4) {
-                if let fb = activeFeedback {
-                    Text(fb.nativeMessage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    if fb.canUndo {
-                        Button {
-                            store.undo()
-                        } label: {
-                            Text("Undo")
-                                .font(.system(size: 12))
-                                .underline()
-                                .foregroundStyle(.primary)
+                let activeFeedback = (store.typeFeedback != nil && fadedFeedbackId != store.typeFeedback?.id) ? store.typeFeedback : nil
+                HStack(spacing: 4) {
+                    if let fb = activeFeedback {
+                        Text(fb.nativeMessage)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        if fb.canUndo {
+                            Button {
+                                store.undo()
+                            } label: {
+                                Text("Undo")
+                                    .font(.system(size: 12))
+                                    .underline()
+                                    .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 70)
+                .frame(minHeight: 22)
+                .opacity(activeFeedback == nil ? 0 : 1)
+                .animation(.easeOut(duration: 0.3), value: fadedFeedbackId)
+                .onHover { tstatHovering = $0 }
+                .padding(.bottom, 4)
+
+                NativeEqGraphView(store: store, ui: ui)
+                    .frame(height: 256)
+
+                modeArea
+
+                VStack(alignment: .leading, spacing: 0) {
+                    NativeSectionHeader("Output")
+                    outputCard
+
+                    NativeSectionHeader("Effects") {
+                        if store.settings.effects_bypass {
+                            Text("Bypassed").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        Button("Edit Effects…") {
+                            NotificationCenter.default.post(name: .eqxSelectPage, object: Page.effects)
                         }
                         .buttonStyle(.borderless)
+                        .font(.system(size: 12))
                     }
+                    effectsSummaryCard
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
-            .padding(.leading, 70)
-            .frame(minHeight: 22)
-            .opacity(activeFeedback == nil ? 0 : 1)
-            .animation(.easeOut(duration: 0.3), value: fadedFeedbackId)
-            .onHover { tstatHovering = $0 }
-            .padding(.bottom, 4)
-
-            NativeEqGraphView(store: store, ui: ui)
-                .frame(height: 256)
-
-            modeArea
-
-            VStack(alignment: .leading, spacing: 0) {
-                NativeSectionHeader("Output")
-                outputCard
-
-                NativeSectionHeader("Effects") {
-                    if store.settings.effects_bypass {
-                        Text("Bypassed").font(.system(size: 12)).foregroundStyle(.secondary)
-                    }
-                    Button("Edit Effects…") {
-                        NotificationCenter.default.post(name: .eqxSelectPage, object: Page.effects)
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 12))
-                }
-                effectsSummaryCard
-            }
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 20)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            liveOutputBar
         }
         .onChange(of: ui.openTypePickerTrigger) { _, _ in
             if store.connected { showTypePicker = true }
@@ -274,7 +282,7 @@ struct NativeSoundPage: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        ForEach(Array(bands.enumerated()), id: \.offset) { idx, b in
+                        ForEach(Array(bands.enumerated()), id: \.element.id) { idx, b in
                             let sel = store.selectedBandIndex == idx
                             HStack(spacing: 6) {
                                 Toggle("", isOn: Binding(get: { b.enabled }, set: { v in
@@ -434,39 +442,91 @@ struct NativeSoundPage: View {
         .padding(.bottom, 6)
     }
 
+    // MARK: - Live Output Bar (always visible)
+
+    private var liveOutputBar: some View {
+        let eqOff = store.settings.eq_bypass
+        let clipped = store.clipL || store.clipR
+        return VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 16) {
+                // Preamp
+                HStack(spacing: 6) {
+                    Text("Preamp")
+                        .font(.system(size: 12))
+                        .foregroundStyle(eqOff ? .secondary : .primary)
+                    Toggle("Auto", isOn: Binding(get: { store.settings.auto_preamp }, set: { v in
+                        store.mutate { $0.auto_preamp = v }
+                    }))
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .disabled(eqOff)
+                    NativeEditableValue(
+                        displayText: eqOff ? "Off" : String(format: "%.1f dB", store.displayedPreampDb),
+                        editInitialText: String(format: "%.1f", store.displayedPreampDb),
+                        color: (eqOff || store.settings.auto_preamp) ? .secondary : .primary,
+                        width: 66,
+                        disabled: eqOff,
+                        onCommitNumber: { v in store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...24) } },
+                        onReset: { store.mutate { $0.auto_preamp = true; $0.preamp_db = 0 } }
+                    )
+                }
+
+                Divider().frame(height: 18)
+
+                // L/R Level + Clip
+                HStack(spacing: 8) {
+                    VStack(spacing: 4) {
+                        nativeLevelBar("L", db: store.peakOutL)
+                        nativeLevelBar("R", db: store.peakOutR)
+                    }
+                    .frame(width: 150)
+
+                    Button { store.clearClip() } label: {
+                        Text("Clip")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(clipped ? Color.black.opacity(0.86) : Color.secondary)
+                            .padding(.horizontal, 8)
+                            .frame(height: 20)
+                            .background(clipped ? NativeColors.amberFill : NativeColors.fillBg(for: colorScheme))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(clipped ? "Output clipped. Click to reset." : "Clip indicator")
+                }
+
+                Spacer(minLength: 8)
+
+                // Master volume
+                HStack(spacing: 8) {
+                    Image(systemName: store.masterVolumeDb <= -59.5 ? "speaker.slash" : "speaker.wave.2")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Slider(value: Binding(
+                        get: { store.masterVolumeDb },
+                        set: { store.setMasterVolume(db: $0) }
+                    ), in: -60...6, step: 0.5)
+                    .frame(width: 120)
+                    .help(store.hwVolume ? "Hardware volume active (software trim)" : "Master volume (⌃⌥⌘↑/↓)")
+                    NativeEditableValue(
+                        displayText: store.masterVolumeDb <= -59.5 ? "Mute" : String(format: "%+.1f dB", store.masterVolumeDb),
+                        editInitialText: String(format: "%.1f", store.masterVolumeDb),
+                        width: 64,
+                        onCommitNumber: { v in store.setMasterVolume(db: v.clamped(to: -60...6)) },
+                        onReset: { store.setMasterVolume(db: 0) }
+                    )
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+            .background(.regularMaterial)
+        }
+    }
+
     // MARK: - Output Card
 
     private var outputCard: some View {
         NativeCard {
-            NativeRow {
-                let eqOff = store.settings.eq_bypass
-                Text("Preamp")
-                    .foregroundStyle(eqOff ? .secondary : .primary)
-                Spacer()
-                Toggle("Auto", isOn: Binding(get: { store.settings.auto_preamp }, set: { v in
-                    store.mutate { $0.auto_preamp = v }
-                }))
-                .toggleStyle(.checkbox)
-                .disabled(eqOff)
-
-                NativeEditableValue(
-                    displayText: eqOff ? "Off" : String(format: "%.1f dB", store.displayedPreampDb),
-                    editInitialText: String(format: "%.1f", store.displayedPreampDb),
-                    color: (eqOff || store.settings.auto_preamp) ? .secondary : .primary,
-                    width: 72,
-                    onCommitNumber: { v in store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...24) } },
-                    onReset: { store.mutate { $0.auto_preamp = true; $0.preamp_db = 0 } }
-                )
-                .disabled(eqOff)
-
-                Stepper("", value: Binding(get: { store.settings.preamp_db }, set: { v in
-                    store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...24) }
-                }), in: -24...24, step: 0.5)
-                .labelsHidden()
-                .disabled(eqOff || store.settings.auto_preamp)
-            }
-            NativeRowDivider()
-
             NativeRow {
                 Text("Balance")
                 Spacer()
@@ -491,38 +551,12 @@ struct NativeSoundPage: View {
 
             NativeRow {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Level")
+                    Text("Limiter ceiling")
                     if let l = store.loudness, l.momentary_lufs > -110 {
-                        Text(String(format: "M %.1f  I %.1f LUFS  TP %.1f dBTP", l.momentary_lufs, l.integrated_lufs, max(l.true_peak_l_dbtp, l.true_peak_r_dbtp)))
+                        Text(String(format: "Loudness: M %.1f  I %.1f LUFS  TP %.1f dBTP", l.momentary_lufs, l.integrated_lufs, max(l.true_peak_l_dbtp, l.true_peak_r_dbtp)))
                             .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
-                    } else {
-                        Text("Limiter ceiling \(String(format: "%.1f dB", store.settings.limiter_ceiling_db))")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }
-                Spacer()
-                VStack(spacing: 6) {
-                    nativeLevelBar("L", db: store.peakOutL)
-                    nativeLevelBar("R", db: store.peakOutR)
-                }
-                .frame(width: 210)
-
-                let clipped = store.clipL || store.clipR
-                Button { store.clearClip() } label: {
-                    Text("Clip")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(clipped ? Color.black.opacity(0.86) : Color.secondary)
-                        .frame(width: 68, height: 20)
-                        .background(clipped ? NativeColors.amberFill : NativeColors.fillBg(for: colorScheme))
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("Clip indicator. Click to reset.")
-            }
-            NativeRowDivider()
-
-            NativeRow {
-                Text("Limiter ceiling")
                 Spacer()
                 Slider(value: Binding(
                     get: { store.settings.limiter_ceiling_db },
@@ -537,24 +571,6 @@ struct NativeSoundPage: View {
                     onCommitNumber: { v in store.mutate { $0.limiter_ceiling_db = v.clamped(to: -12...6) } },
                     onReset: { store.mutate { $0.limiter_ceiling_db = -0.3 } }
                 )
-            }
-            NativeRowDivider()
-
-            NativeRow {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Master volume")
-                    Text(store.hwVolume ? "Hardware volume active (software trim)" : "Software volume for fixed-level output (⌃⌥⌘↑/↓)")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Slider(value: Binding(
-                    get: { store.masterVolumeDb },
-                    set: { store.setMasterVolume(db: $0) }
-                ), in: -60...6, step: 0.5)
-                .frame(width: 150)
-                Text(store.masterVolumeDb <= -59.5 ? "Mute" : String(format: "%+.1f dB", store.masterVolumeDb))
-                    .font(.system(size: 11).monospacedDigit())
-                    .frame(width: 58, alignment: .trailing)
             }
             NativeRowDivider()
 
@@ -625,7 +641,11 @@ struct NativeSoundPage: View {
                                         .labelsHidden()
                                         .toggleStyle(.switch)
                                         .controlSize(.mini)
-                                    Text(fx.title).font(.system(size: 12))
+                                    Button(fx.title) {
+                                        NotificationCenter.default.post(name: .eqxSelectPage, object: Page.effects)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 12))
                                 }
                             }
                         }
@@ -650,6 +670,7 @@ struct NativeEqGraphView: View {
     @Bindable var ui: NativeUiState
     @Environment(\.colorScheme) private var colorScheme
     @State private var dragIdx: Int? = nil
+    @State private var hoveredIdx: Int? = nil
 
     private let gutterL: CGFloat = 36
     private let gutterR: CGFloat = 12
@@ -715,11 +736,12 @@ struct NativeEqGraphView: View {
 
                 // Draggable nodes
                 let bands = store.settings.bands
-                ForEach(Array(bands.enumerated()), id: \.offset) { idx, b in
+                ForEach(Array(bands.enumerated()), id: \.element.id) { idx, b in
                     let nx = xOf(b.freq, w)
                     let ny = yOf(b.kind.hasGain ? b.gain_db.clamped(to: -ui.dbRange...ui.dbRange) : 0, h)
                     let isSel = store.eqType == .parametric && store.selectedBandIndex == idx
-                    let radius: CGFloat = store.eqType.graphicCount != nil ? 3 : (isSel ? 7 : 5.5)
+                    let isHot = dragIdx == idx || hoveredIdx == idx
+                    let radius: CGFloat = store.eqType.graphicCount != nil ? 3 : (isSel || isHot ? 7 : 5.5)
 
                     ZStack {
                         if isSel {
@@ -741,6 +763,19 @@ struct NativeEqGraphView: View {
                     .frame(width: 28, height: 28)
                     .contentShape(Circle())
                     .position(x: nx, y: ny)
+                    .onHover { inside in
+                        hoveredIdx = inside ? idx : (hoveredIdx == idx ? nil : hoveredIdx)
+                        if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                    }
+                    .onScrollWheel { dy in
+                        guard store.eqType == .parametric else { return }
+                        store.selectedBandIndex = idx
+                        store.mutate { s in
+                            guard idx < s.bands.count else { return }
+                            let factor = pow(1.06, dy)
+                            s.bands[idx].q = (s.bands[idx].q * factor).clamped(to: 0.1...18)
+                        }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .named("nativePlot"))
                             .onChanged { v in
@@ -773,6 +808,52 @@ struct NativeEqGraphView: View {
                             }
                         }
                     )
+                    .contextMenu {
+                        Button(b.enabled ? "Disable Band" : "Enable Band") {
+                            store.mutate { s in if idx < s.bands.count { s.bands[idx].enabled.toggle() } }
+                        }
+                        Button(store.settings.solo_band == idx ? "Unsolo Band" : "Solo Band") {
+                            store.mutate { s in s.solo_band = (s.solo_band == idx) ? nil : idx }
+                        }
+                        if b.role == .none && store.eqType == .parametric {
+                            Menu("Filter Type") {
+                                ForEach(FilterType.common + FilterType.advanced, id: \.self) { t in
+                                    Button(t.shortLabel) {
+                                        store.mutate { s in if idx < s.bands.count { s.bands[idx].setKind(t) } }
+                                    }
+                                }
+                            }
+                        }
+                        if b.kind.hasGain {
+                            Button("Reset Gain to 0 dB") {
+                                store.mutate { s in if idx < s.bands.count { s.bands[idx].gain_db = 0 } }
+                            }
+                        }
+                        if b.role == .none && store.eqType == .parametric {
+                            Divider()
+                            Button("Delete Band", role: .destructive) {
+                                store.removeBand(at: idx)
+                            }
+                        }
+                    }
+                }
+
+                // Floating readout for hovered/dragged band
+                if let activeIdx = dragIdx ?? hoveredIdx, activeIdx < bands.count {
+                    let b = bands[activeIdx]
+                    let nx = xOf(b.freq, w)
+                    let ny = yOf(b.kind.hasGain ? b.gain_db.clamped(to: -ui.dbRange...ui.dbRange) : 0, h)
+                    let readout = b.kind.hasGain
+                        ? "\(NormalFormat.hz(b.freq))  \(NormalFormat.db(b.gain_db))  Q \(String(format: "%.2f", b.q))"
+                        : "\(NormalFormat.hz(b.freq))  Q \(String(format: "%.2f", b.q))"
+                    Text(readout)
+                        .font(.system(size: 11).monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                        .position(x: nx.clamped(to: 90...max(90, w - 90)), y: max(18, ny - 26))
+                        .allowsHitTesting(false)
                 }
 
                 // Legend top-left
@@ -911,7 +992,7 @@ private struct NativeGraphicSliders: View {
         let showActual = !store.settings.graphic_compensation
 
         HStack(spacing: dense ? 2 : 6) {
-            ForEach(Array(bands.enumerated()), id: \.offset) { idx, b in
+            ForEach(Array(bands.enumerated()), id: \.element.id) { idx, b in
                 let actualCurve: Double = showActual
                     ? bands.filter(\.enabled).reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: b.freq, sampleRate: store.sampleRate) }
                     : b.gain_db
@@ -921,7 +1002,7 @@ private struct NativeGraphicSliders: View {
 
                 VStack(spacing: 4) {
                     Text(NormalFormat.db(b.gain_db, unit: false))
-                        .font(.system(size: 11).monospacedDigit())
+                        .font(.system(size: dense ? 9.5 : 11).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(height: 14)
                         .opacity(!dense || isHover ? 1 : 0)
@@ -938,11 +1019,20 @@ private struct NativeGraphicSliders: View {
                                 .fill(NativeColors.accent())
                                 .frame(width: 4, height: abs(yThumb - yZero))
                                 .offset(y: min(yZero, yThumb))
-                            Capsule()
-                                .fill(Color.white)
-                                .frame(width: 16, height: 22)
-                                .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
-                                .offset(y: yThumb - 11)
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color(nsColor: .controlColor))
+                                .frame(width: dense ? 14 : 18, height: 14)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5)
+                                )
+                                .overlay(
+                                    Rectangle()
+                                        .fill(Color.secondary.opacity(0.5))
+                                        .frame(width: dense ? 8 : 10, height: 1)
+                                )
+                                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 1.5, y: 1)
+                                .offset(y: yThumb - 7)
                         }
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
@@ -960,13 +1050,33 @@ private struct NativeGraphicSliders: View {
                                 store.mutate { s in if idx < s.bands.count { s.bands[idx].gain_db = 0 } }
                             }
                         )
+                        .onScrollWheel { dy in
+                            let step = dy > 0 ? 0.5 : -0.5
+                            store.mutate { s in
+                                if idx < s.bands.count {
+                                    s.bands[idx].gain_db = (s.bands[idx].gain_db + step).clamped(to: -12...12)
+                                }
+                            }
+                        }
                     }
                     .frame(height: 132)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(NormalFormat.hzShort(b.freq)) band")
+                    .accessibilityValue(NormalFormat.db(b.gain_db))
+                    .accessibilityAdjustableAction { dir in
+                        let step = dir == .increment ? 0.5 : -0.5
+                        store.mutate { s in
+                            if idx < s.bands.count {
+                                s.bands[idx].gain_db = (s.bands[idx].gain_db + step).clamped(to: -12...12)
+                            }
+                        }
+                    }
 
                     Text(NormalFormat.hzShort(b.freq))
-                        .font(.system(size: dense ? 10 : 11))
-                        .foregroundStyle(.primary)
-                        .opacity(!dense || idx % 3 == 0 ? 1 : 0)
+                        .font(.system(size: dense ? 8.5 : 11))
+                        .foregroundStyle(dense && idx % 2 != 0 && !isHover ? .secondary : .primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
 
                     if showActual {
                         Text(showDelta ? "actual \(NormalFormat.db(actualCurve, unit: false))" : "")

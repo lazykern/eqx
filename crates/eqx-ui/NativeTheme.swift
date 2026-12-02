@@ -11,19 +11,19 @@ enum NativeColors {
     static func accent() -> Color { UiPrefs.shared.accentColor }
 
     static func cardBg(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.black.opacity(0.035) : Color.white.opacity(0.05)
+        Color(nsColor: .controlBackgroundColor)
     }
 
     static func fillBg(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.black.opacity(0.05) : Color.white.opacity(0.06)
+        Color(nsColor: .quaternarySystemFill)
     }
 
     static func selectedBg(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.black.opacity(0.09) : Color.white.opacity(0.11)
+        Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
     }
 
     static func separator(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.black.opacity(0.10) : Color.white.opacity(0.10)
+        Color(nsColor: .separatorColor)
     }
 }
 
@@ -120,7 +120,11 @@ struct NativeCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NativeColors.cardBg(for: colorScheme))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(NativeColors.separator(for: colorScheme).opacity(0.6), lineWidth: 0.5)
+        )
     }
 }
 
@@ -196,20 +200,37 @@ struct NativeEditableValue: View {
                     .background(hovering && !disabled ? Color.primary.opacity(0.06) : Color.clear)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .contentShape(Rectangle())
-                    .onHover { hovering = $0 }
+                    .onHover { inside in
+                        hovering = inside
+                        if !disabled {
+                            if inside { NSCursor.iBeam.push() } else { NSCursor.pop() }
+                        }
+                    }
                     .onTapGesture(count: 2) {
                         guard !disabled else { return }
                         onReset()
                     }
                     .onTapGesture(count: 1) {
                         guard !disabled else { return }
-                        draft = editInitialText
-                        editing = true
-                        Task { focused = true }
+                        beginEditing()
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(displayText)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Activate to type a value, or double-click to reset.")
+                    .accessibilityAction {
+                        guard !disabled else { return }
+                        beginEditing()
                     }
                     .help("Click to type. Double-click to reset.")
             }
         }
+    }
+
+    private func beginEditing() {
+        draft = editInitialText
+        editing = true
+        Task { focused = true }
     }
 
     private func commit() {

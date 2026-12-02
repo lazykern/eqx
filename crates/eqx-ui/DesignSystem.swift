@@ -45,13 +45,12 @@ extension Font {
 }
 
 enum UiStyle: String, CaseIterable, Sendable {
-    case normal, native, classic
+    case normal, native
 
     var displayName: String {
         switch self {
         case .normal: return "Normal"
         case .native: return "Native macOS"
-        case .classic: return "Classic"
         }
     }
 
@@ -59,7 +58,6 @@ enum UiStyle: String, CaseIterable, Sendable {
         switch self {
         case .normal: return "Normal"
         case .native: return "Native"
-        case .classic: return "Classic"
         }
     }
 
@@ -67,7 +65,6 @@ enum UiStyle: String, CaseIterable, Sendable {
         switch self {
         case .normal: return "Dark hardware console with crisp pixel type."
         case .native: return "Standard macOS controls and light/dark appearance."
-        case .classic: return "Original sidebar studio layout."
         }
     }
 
@@ -77,8 +74,6 @@ enum UiStyle: String, CaseIterable, Sendable {
             return .normal
         case "native":
             return .native
-        case "classic":
-            return .classic
         default:
             return nil
         }
@@ -212,7 +207,7 @@ enum Page: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .sound: return "slider.vertical.3"
-        case .effects: return "wand.and.stars"
+        case .effects: return "dial.medium"
         case .headphones: return "headphones"
         case .apps: return "speaker.wave.2"
         case .settings: return "gearshape"
