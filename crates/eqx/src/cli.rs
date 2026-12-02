@@ -64,7 +64,7 @@ pub enum Cmd {
     /// Headphone correction (AutoEq, ParametricEQ.txt or Equalizer APO config)
     #[command(subcommand)]
     Correction(CorrectionCmd),
-    /// Speaker correction from Spinorama
+    /// Speaker correction from Spinorama (same as `correction … --speaker`)
     #[command(subcommand)]
     Speaker(SpeakerCmd),
     /// Manage convolution impulse response (.wav, .aiff, .irs) files
@@ -455,18 +455,24 @@ pub enum CorrectionCmd {
     /// Remove the correction from the current output
     #[command(alias = "clear")]
     Off,
-    /// Search AutoEq headphone profiles
+    /// Search AutoEq headphone profiles (or Spinorama speakers with --speaker)
     Search {
         #[arg(required = true)]
         query: Vec<String>,
-        /// Force-refresh the cached AutoEq index
+        /// Force-refresh the cached index
         #[arg(long)]
         refresh: bool,
+        /// Use Spinorama speaker measurements instead of AutoEq headphones
+        #[arg(long)]
+        speaker: bool,
     },
-    /// Apply the n-th AutoEq search hit (default 1) to the current output
+    /// Apply the n-th search hit (default 1) to the current output
     Apply {
         #[arg(required = true)]
         args: Vec<String>,
+        /// Use Spinorama speaker measurements instead of AutoEq headphones
+        #[arg(long)]
+        speaker: bool,
     },
     /// Download an AutoEq convolution impulse response (.wav) into ~/.config/eqx/irs
     DownloadIr {
@@ -489,13 +495,16 @@ pub enum CorrectionCmd {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Save the n-th AutoEq search hit as a sound preset
+    /// Save the n-th search hit as a sound preset
     Save {
         #[arg(required = true)]
         args: Vec<String>,
-        /// Preset name (default: the headphone model)
+        /// Preset name (default: the model)
         #[arg(long = "as")]
         preset: Option<String>,
+        /// Use Spinorama speaker measurements instead of AutoEq headphones
+        #[arg(long)]
+        speaker: bool,
     },
     /// Delete a saved correction
     Forget {
@@ -1628,6 +1637,9 @@ fn output_off(ctx: &mut Ctx, output: Option<String>, off: bool) -> Res {
 
 fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
     match c {
+        CorrectionCmd::Search { query, refresh, speaker: true } => speaker(ctx, SpeakerCmd::Search { query, refresh }),
+        CorrectionCmd::Apply { args, speaker: true } => speaker(ctx, SpeakerCmd::Apply { args }),
+        CorrectionCmd::Save { args, preset, speaker: true } => speaker(ctx, SpeakerCmd::Save { args, preset }),
         CorrectionCmd::List => {
             let r = ctx.call(&Request::ListCorrections)?;
             if ctx.json {
@@ -1680,7 +1692,7 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             ctx.show(&r, |_| println!("removed the correction from the current output"));
             Ok(())
         }
-        CorrectionCmd::Search { query, refresh } => {
+        CorrectionCmd::Search { query, refresh, .. } => {
             let hits = ctx.autoeq_hits(&query.join(" "), refresh)?;
             if ctx.json { print_json(&hits); } else {
                 for (i, h) in hits.iter().take(15).enumerate() { println!("{:>2}. {}  (by {})", i + 1, h.name, h.source); }
@@ -1688,7 +1700,7 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             }
             Ok(())
         }
-        CorrectionCmd::Apply { args } => {
+        CorrectionCmd::Apply { args, .. } => {
             let (query, n) = split_query_and_index(args)?;
             let hits = ctx.autoeq_hits(&query, false)?;
             let hit = pick(&hits, n)?.clone();
@@ -1737,7 +1749,7 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             });
             Ok(())
         }
-        CorrectionCmd::Save { args, preset } => {
+        CorrectionCmd::Save { args, preset, .. } => {
             let (query, n) = split_query_and_index(args)?;
             let entries = local(autoeq::fetch_index_cached())?;
             let hits = autoeq::search(&entries, &query);
@@ -2396,19 +2408,19 @@ mod tests {
     #[test]
     fn correction_apply_and_save_join_words_and_pick_index() {
         match cmd(&["correction", "apply", "AirPods", "Pro"]) {
-            Cmd::Correction(CorrectionCmd::Apply { args }) => assert_eq!(split_query_and_index(args).ok(), Some(("AirPods Pro".into(), None))),
+            Cmd::Correction(CorrectionCmd::Apply { args, .. }) => assert_eq!(split_query_and_index(args).ok(), Some(("AirPods Pro".into(), None))),
             c => panic!("{c:?}"),
         }
         match cmd(&["correction", "apply", "AirPods", "Pro", "2"]) {
-            Cmd::Correction(CorrectionCmd::Apply { args }) => assert_eq!(split_query_and_index(args).ok(), Some(("AirPods Pro".into(), Some(2)))),
+            Cmd::Correction(CorrectionCmd::Apply { args, .. }) => assert_eq!(split_query_and_index(args).ok(), Some(("AirPods Pro".into(), Some(2)))),
             c => panic!("{c:?}"),
         }
         match cmd(&["correction", "apply", "990"]) {
-            Cmd::Correction(CorrectionCmd::Apply { args }) => assert_eq!(split_query_and_index(args).ok(), Some(("990".into(), None))),
+            Cmd::Correction(CorrectionCmd::Apply { args, .. }) => assert_eq!(split_query_and_index(args).ok(), Some(("990".into(), None))),
             c => panic!("{c:?}"),
         }
         match cmd(&["correction", "save", "HD", "650", "3", "--as", "Sennheiser"]) {
-            Cmd::Correction(CorrectionCmd::Save { args, preset }) => {
+            Cmd::Correction(CorrectionCmd::Save { args, preset, .. }) => {
                 assert_eq!(split_query_and_index(args).ok(), Some(("HD 650".into(), Some(3))));
                 assert_eq!(preset.as_deref(), Some("Sennheiser"));
             }
@@ -2437,6 +2449,8 @@ mod tests {
         assert!(matches!(cmd(&["correction", "export-ir", "corr.wav"]), Cmd::Correction(CorrectionCmd::ExportIr { .. })));
         assert!(matches!(cmd(&["eq", "export-ir", "eq.wav", "--with-correction"]), Cmd::Eq(EqCmd::ExportIr { with_correction: true, .. })));
         assert!(matches!(cmd(&["speaker", "search", "genelec", "--refresh"]), Cmd::Speaker(SpeakerCmd::Search { refresh: true, .. })));
+        assert!(matches!(cmd(&["correction", "search", "genelec", "--speaker"]), Cmd::Correction(CorrectionCmd::Search { speaker: true, .. })));
+        assert!(matches!(cmd(&["correction", "apply", "kef", "2", "--speaker"]), Cmd::Correction(CorrectionCmd::Apply { speaker: true, .. })));
         assert!(matches!(cmd(&["speaker", "apply", "kef", "2"]), Cmd::Speaker(SpeakerCmd::Apply { .. })));
         assert!(matches!(cmd(&["ir", "list"]), Cmd::Ir(IrCmd::List)));
         assert!(matches!(cmd(&["ir", "import", "room.aiff", "--force"]), Cmd::Ir(IrCmd::Import { force: true, .. })));

@@ -90,9 +90,9 @@ eqx ir          list | import <file> [--name <name>] [-f] | rm <name> | export-e
 eqx output      list | use <name> | bind <preset> [--kind eq|fx] [--output <name>] | unbind [--kind eq|fx] [--output <name>] | off|on [--output <name>] | fallback <preset>|none [--kind eq|fx] | profiles
 eqx correction  list | show [--output <name>] | use <saved> | off | forget <saved>
                 | adjust [--strength %] [--bass DB] [--tilt DB] [--keep-bass on|off] [--reset]
-                | search <model> | apply <model> [n] | save <model> [n] [--as <preset>]
+                | search <model> | apply <model> [n] | save <model> [n] [--as <preset>]   (add --speaker for Spinorama speakers)
                 | import <ParametricEQ.txt|config.txt> [--name <name>] | export [--output <name>]
-eqx speaker     search <model> | apply <model> [n] | save <model> [n] [--as <preset>]
+eqx speaker     search | apply | save   (alias for eqx correction … --speaker)
 eqx app         list | vol <app> <50%|0.5> | reset <app>
 eqx rules       list | add <bundle_id> [--eq <preset>] [--fx <preset>] [--trigger playing|frontmost] | rm <bundle_id>
 eqx backup      export <file.json> [--no-irs] | import <file.json> [-f]
