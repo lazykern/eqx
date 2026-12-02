@@ -249,13 +249,13 @@ struct NativeHeadphonesPage: View {
                         store.adjustCorrection(strength: 100, bassDb: corr.bass_db, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
                     }
                     NativeRowDivider()
-                    adjSliderRow("Bass", value: corr.bass_db, range: Correction.bassRange, display: TeFormat.db(corr.bass_db), enabled: corr.enabled && !corr.keep_bass) { v in
+                    adjSliderRow("Bass", value: corr.bass_db, range: Correction.bassRange, display: NormalFormat.db(corr.bass_db), enabled: corr.enabled && !corr.keep_bass) { v in
                         store.adjustCorrection(strength: corr.strength, bassDb: (v * 2).rounded() / 2, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
                     } onReset: {
                         store.adjustCorrection(strength: corr.strength, bassDb: 0, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
                     }
                     NativeRowDivider()
-                    adjSliderRow("Tilt", value: corr.tilt_db, range: Correction.tiltRange, display: TeFormat.db(corr.tilt_db), enabled: corr.enabled) { v in
+                    adjSliderRow("Tilt", value: corr.tilt_db, range: Correction.tiltRange, display: NormalFormat.db(corr.tilt_db), enabled: corr.enabled) { v in
                         store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: (v * 2).rounded() / 2, keepBass: corr.keep_bass)
                     } onReset: {
                         store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: 0, keepBass: corr.keep_bass)
@@ -616,7 +616,7 @@ struct NativeSettingsPage: View {
                     }
                     Spacer()
                     Picker("", selection: Binding(get: { prefs.uiStyle }, set: { prefs.setUiStyle($0) })) {
-                        Text("Console").tag(UiStyle.te)
+                        Text("Normal").tag(UiStyle.normal)
                         Text("Native macOS").tag(UiStyle.native)
                         Text("Classic").tag(UiStyle.classic)
                     }

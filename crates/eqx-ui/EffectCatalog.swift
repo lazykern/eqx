@@ -187,7 +187,7 @@ extension EffectSpec {
             var tags: [String] = []
             if p.mono { tags.append("Mono") }
             if p.swap_lr { tags.append("Swap L/R") }
-            return tags.isEmpty ? TeFormat.balance(p.balance, compact: true) : tags.joined(separator: " · ")
+            return tags.isEmpty ? NormalFormat.balance(p.balance, compact: true) : tags.joined(separator: " · ")
         case .Convolver(let p):
             let name = p.ir_path.isEmpty ? "No IR" : URL(fileURLWithPath: p.ir_path).lastPathComponent
             return "\(name) · \(pct(p.mix))"
@@ -300,7 +300,7 @@ extension EffectSpec {
             return [
                 EffectParam(label: "Mono sum", value: p.mono ? 1 : 0, range: 0...1, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.mono = v >= 0.5; s = .StereoUtil(c) } },
                 EffectParam(label: "Swap L/R", value: p.swap_lr ? 1 : 0, range: 0...1, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.swap_lr = v >= 0.5; s = .StereoUtil(c) } },
-                EffectParam(label: "Balance", value: p.balance, range: -1...1, display: { TeFormat.balance($0, compact: true) }) { s, v in if case .StereoUtil(var c) = s { c.balance = v; s = .StereoUtil(c) } },
+                EffectParam(label: "Balance", value: p.balance, range: -1...1, display: { NormalFormat.balance($0, compact: true) }) { s, v in if case .StereoUtil(var c) = s { c.balance = v; s = .StereoUtil(c) } },
                 EffectParam(label: "Mid gain", value: p.mid_db, range: -12...12, advanced: true, display: db) { s, v in if case .StereoUtil(var c) = s { c.mid_db = v; s = .StereoUtil(c) } },
                 EffectParam(label: "Side gain", value: p.side_db, range: -12...12, advanced: true, display: db) { s, v in if case .StereoUtil(var c) = s { c.side_db = v; s = .StereoUtil(c) } },
                 EffectParam(label: "Invert L", value: p.invert_l ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.invert_l = v >= 0.5; s = .StereoUtil(c) } },

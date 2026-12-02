@@ -75,15 +75,15 @@ private final class IrWaveformCache {
     }
 }
 
-struct TeEffectVisualView: View {
+struct NormalEffectVisualView: View {
     @Bindable var store: EqxStore
     let effect: EffectSpec
     let bypassed: Bool
 
     private var active: Bool { !bypassed && effect.isEnabled }
-    private var primaryColor: Color { active ? TeColor.param(.blue) : TeColor.dim }
-    private var secondaryColor: Color { active ? TeColor.param(.green) : TeColor.dim }
-    private var warnColor: Color { active ? TeColor.param(.orange) : TeColor.dim }
+    private var primaryColor: Color { active ? NormalColor.param(.blue) : NormalColor.dim }
+    private var secondaryColor: Color { active ? NormalColor.param(.green) : NormalColor.dim }
+    private var warnColor: Color { active ? NormalColor.param(.orange) : NormalColor.dim }
 
     private var spectrum: [Float] {
         store.holdBypass ? [] : store.spectrumPeaks
@@ -115,12 +115,12 @@ struct TeEffectVisualView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(headerTitle)
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.mid)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.mid)
                     Spacer()
                     Text(headerMeta)
-                        .font(TeFont.body)
-                        .foregroundStyle(active ? TeColor.text : TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(active ? NormalColor.text : NormalColor.dim)
                 }
 
                 Canvas { ctx, size in
@@ -143,8 +143,8 @@ struct TeEffectVisualView: View {
                     }
                 }
                 .frame(height: 92)
-                .background(TeColor.canvas)
-                .overlay(Rectangle().strokeBorder(TeColor.gridZero, lineWidth: 1))
+                .background(NormalColor.canvas)
+                .overlay(Rectangle().strokeBorder(NormalColor.gridZero, lineWidth: 1))
             }
         }
     }
@@ -200,7 +200,7 @@ struct TeEffectVisualView: View {
             if p.swap_lr { tags.append("SWAP") }
             if p.invert_l { tags.append("ØL") }
             if p.invert_r { tags.append("ØR") }
-            return tags.isEmpty ? TeFormat.balance(p.balance, compact: true) : tags.joined(separator: " · ")
+            return tags.isEmpty ? NormalFormat.balance(p.balance, compact: true) : tags.joined(separator: " · ")
         case .Convolver(let p):
             let name = p.ir_path.isEmpty ? "No IR" : URL(fileURLWithPath: p.ir_path).lastPathComponent
             return String(format: "%@ · %+.1f dB", name, p.gain_db)
@@ -221,7 +221,7 @@ struct TeEffectVisualView: View {
             g.move(to: CGPoint(x: x, y: 0))
             g.addLine(to: CGPoint(x: x, y: size.height))
         }
-        ctx.stroke(g, with: .color(TeColor.grid), lineWidth: 1)
+        ctx.stroke(g, with: .color(NormalColor.grid), lineWidth: 1)
     }
 
     private func logX(_ f: Double, minF: Double, maxF: Double, w: CGFloat) -> CGFloat {
@@ -264,8 +264,8 @@ struct TeEffectVisualView: View {
             fill.addLine(to: CGPoint(x: lastX, y: bottom))
             fill.addLine(to: CGPoint(x: firstX, y: bottom))
             fill.closeSubpath()
-            ctx.fill(fill, with: .color(TeColor.faint.opacity(0.28)))
-            ctx.stroke(path, with: .color(TeColor.faint.opacity(0.65)), lineWidth: 1)
+            ctx.fill(fill, with: .color(NormalColor.faint.opacity(0.28)))
+            ctx.stroke(path, with: .color(NormalColor.faint.opacity(0.65)), lineWidth: 1)
         }
     }
 
@@ -293,13 +293,13 @@ struct TeEffectVisualView: View {
         var unity = Path()
         unity.move(to: CGPoint(x: 0, y: h))
         unity.addLine(to: CGPoint(x: w, y: 0))
-        ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ctx.stroke(unity, with: .color(NormalColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         let tx = CGFloat((p.threshold_db + 60.0) / 60.0) * w
         var tLine = Path()
         tLine.move(to: CGPoint(x: tx, y: 0))
         tLine.addLine(to: CGPoint(x: tx, y: h))
-        ctx.stroke(tLine, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(tLine, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         var wetCurve = Path()
         var mixCurve = Path()
@@ -334,8 +334,8 @@ struct TeEffectVisualView: View {
             var guide = Path()
             guide.move(to: CGPoint(x: lx, y: h))
             guide.addLine(to: CGPoint(x: lx, y: ly))
-            ctx.stroke(guide, with: .color(TeColor.faint.opacity(0.6)), lineWidth: 1)
-            let dotColor = (active && gr > 0.3) ? warnColor : TeColor.text
+            ctx.stroke(guide, with: .color(NormalColor.faint.opacity(0.6)), lineWidth: 1)
+            let dotColor = (active && gr > 0.3) ? warnColor : NormalColor.text
             ctx.fill(Path(ellipseIn: CGRect(x: lx - 3.5, y: ly - 3.5, width: 7, height: 7)), with: .color(dotColor))
 
             if active && gr > 0.2 {
@@ -359,7 +359,7 @@ struct TeEffectVisualView: View {
         var ref = Path()
         ref.move(to: CGPoint(x: xFreq, y: 0))
         ref.addLine(to: CGPoint(x: xFreq, y: h))
-        ctx.stroke(ref, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(ref, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         if p.floor_active {
             var fl = Path()
@@ -377,7 +377,7 @@ struct TeEffectVisualView: View {
                     let pt = CGPoint(x: CGFloat(t) * w, y: y)
                     if i == 0 { dryPath.move(to: pt) } else { dryPath.addLine(to: pt) }
                 }
-                ctx.stroke(dryPath, with: .color(TeColor.faint), lineWidth: 1.2)
+                ctx.stroke(dryPath, with: .color(NormalColor.faint), lineWidth: 1.2)
             }
         }
 
@@ -414,7 +414,7 @@ struct TeEffectVisualView: View {
         var zero = Path()
         zero.move(to: CGPoint(x: 0, y: midY))
         zero.addLine(to: CGPoint(x: w, y: midY))
-        ctx.stroke(zero, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(zero, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         let lowGain = 9.0 * p.amount * (p.bass_bias * 2.0)
         let highGain = 4.5 * p.amount * (p.treble_bias * 2.0)
@@ -444,12 +444,12 @@ struct TeEffectVisualView: View {
         var zero = Path()
         zero.move(to: CGPoint(x: 0, y: baseY))
         zero.addLine(to: CGPoint(x: w, y: baseY))
-        ctx.stroke(zero, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(zero, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         var xovers = Path()
         xovers.move(to: CGPoint(x: xLow, y: 0)); xovers.addLine(to: CGPoint(x: xLow, y: h))
         xovers.move(to: CGPoint(x: xHigh, y: 0)); xovers.addLine(to: CGPoint(x: xHigh, y: h))
-        ctx.stroke(xovers, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ctx.stroke(xovers, with: .color(NormalColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         let lowGain = 1.0 + 2.2 * p.amount
         let midGain = 1.0 + 1.5 * p.amount
@@ -513,7 +513,7 @@ struct TeEffectVisualView: View {
             var zero = Path()
             zero.move(to: CGPoint(x: 0, y: topY))
             zero.addLine(to: CGPoint(x: w, y: topY))
-            ctx.stroke(zero, with: .color(TeColor.gridZero), lineWidth: 1)
+            ctx.stroke(zero, with: .color(NormalColor.gridZero), lineWidth: 1)
 
             let maxCutPx = CGFloat(p.amount.clamped(to: 0...1)) * (h - topY - 10)
             var path = Path()
@@ -549,7 +549,7 @@ struct TeEffectVisualView: View {
         var ref = Path()
         ref.move(to: CGPoint(x: xFreq, y: 0))
         ref.addLine(to: CGPoint(x: xFreq, y: h))
-        ctx.stroke(ref, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(ref, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         var path = Path()
         var fill = Path()
@@ -581,12 +581,12 @@ struct TeEffectVisualView: View {
         var axes = Path()
         axes.move(to: CGPoint(x: 0, y: h * 0.5)); axes.addLine(to: CGPoint(x: txW, y: h * 0.5))
         axes.move(to: CGPoint(x: txW * 0.5, y: 0)); axes.addLine(to: CGPoint(x: txW * 0.5, y: h))
-        ctx.stroke(axes, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(axes, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         var unity = Path()
         unity.move(to: CGPoint(x: 4, y: h - 4))
         unity.addLine(to: CGPoint(x: txW - 4, y: 4))
-        ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ctx.stroke(unity, with: .color(NormalColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         let g = 1.0 + p.drive * 4.0
         let b = 0.2 * p.bias * p.drive
@@ -611,12 +611,12 @@ struct TeEffectVisualView: View {
         // Divider
         var div = Path()
         div.move(to: CGPoint(x: w * 0.39, y: 6)); div.addLine(to: CGPoint(x: w * 0.39, y: h - 6))
-        ctx.stroke(div, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(div, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         // Right: Dry vs Saturated sine wave preview
         var wAxis = Path()
         wAxis.move(to: CGPoint(x: waveX0, y: h * 0.5)); wAxis.addLine(to: CGPoint(x: waveX0 + waveW, y: h * 0.5))
-        ctx.stroke(wAxis, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(wAxis, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         var dryWave = Path()
         var wetWave = Path()
@@ -635,7 +635,7 @@ struct TeEffectVisualView: View {
                 wetWave.addLine(to: CGPoint(x: px, y: yWet))
             }
         }
-        ctx.stroke(dryWave, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ctx.stroke(dryWave, with: .color(NormalColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
         ctx.stroke(wetWave, with: .color(warnColor), lineWidth: 2)
     }
 
@@ -678,7 +678,7 @@ struct TeEffectVisualView: View {
         let lpX0 = routeW + 8, lpW = w - lpX0 - 10
         var div = Path()
         div.move(to: CGPoint(x: routeW, y: 6)); div.addLine(to: CGPoint(x: routeW, y: h - 6))
-        ctx.stroke(div, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(div, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         let gainLin = pow(10.0, p.level_db / 20.0)
         var lpPath = Path()
@@ -707,12 +707,12 @@ struct TeEffectVisualView: View {
         var unity = Path()
         unity.move(to: apex); unity.addLine(to: CGPoint(x: cx - unityHalf, y: topY))
         unity.move(to: apex); unity.addLine(to: CGPoint(x: cx + unityHalf, y: topY))
-        ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ctx.stroke(unity, with: .color(NormalColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         // Center axis
         var center = Path()
         center.move(to: apex); center.addLine(to: CGPoint(x: cx, y: topY - 2))
-        ctx.stroke(center, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(center, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         // Stereo width fan
         let half = maxSpread * CGFloat((p.width / 2.0).clamped(to: 0...1))
@@ -792,7 +792,7 @@ struct TeEffectVisualView: View {
         let loX = logX(p.low_cut_hz, minF: 20, maxF: 20000, w: w)
         let hiX = logX(p.high_cut_hz, minF: 20, maxF: 20000, w: w)
         let barY = h * 0.87
-        ctx.fill(Path(CGRect(x: 0, y: barY, width: w, height: 4)), with: .color(TeColor.gridZero))
+        ctx.fill(Path(CGRect(x: 0, y: barY, width: w, height: 4)), with: .color(NormalColor.gridZero))
         if hiX > loX + 2 {
             ctx.fill(Path(CGRect(x: loX, y: barY, width: hiX - loX, height: 4)), with: .color(secondaryColor.opacity(0.75)))
         }
@@ -810,19 +810,19 @@ struct TeEffectVisualView: View {
         var unity = Path()
         unity.move(to: CGPoint(x: 0, y: h))
         unity.addLine(to: CGPoint(x: w, y: 0))
-        ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ctx.stroke(unity, with: .color(NormalColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         let targetY = pt(minDb, p.target_lufs).y
         var targetLine = Path()
         targetLine.move(to: CGPoint(x: 0, y: targetY))
         targetLine.addLine(to: CGPoint(x: w, y: targetY))
-        ctx.stroke(targetLine, with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(targetLine, with: .color(NormalColor.gridZero), lineWidth: 1)
 
         let silX = pt(p.silence_db, minDb).x
         var silLine = Path()
         silLine.move(to: CGPoint(x: silX, y: 0))
         silLine.addLine(to: CGPoint(x: silX, y: h))
-        ctx.stroke(silLine, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+        ctx.stroke(silLine, with: .color(NormalColor.faint), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
 
         func outFor(_ inDb: Double) -> Double {
             if inDb <= p.silence_db { return inDb }
@@ -887,13 +887,13 @@ struct TeEffectVisualView: View {
         ctx.stroke(curve, with: .color(primaryColor), lineWidth: 2)
 
         let tp = pt(p.target_lufs, p.target_lufs)
-        ctx.fill(Path(ellipseIn: CGRect(x: tp.x - 3, y: tp.y - 3, width: 6, height: 6)), with: .color(TeColor.text))
+        ctx.fill(Path(ellipseIn: CGRect(x: tp.x - 3, y: tp.y - 3, width: 6, height: 6)), with: .color(NormalColor.text))
 
         let inDb = liveInRmsDb
         if inDb > -79.5 {
             let outDb = outFor(inDb)
             let lp = pt(inDb, outDb)
-            let dotColor = outDb > inDb + 0.2 ? secondaryColor : (outDb < inDb - 0.2 ? warnColor : TeColor.text)
+            let dotColor = outDb > inDb + 0.2 ? secondaryColor : (outDb < inDb - 0.2 ? warnColor : NormalColor.text)
             ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 3.5, y: lp.y - 3.5, width: 7, height: 7)), with: .color(dotColor))
         }
     }
@@ -951,7 +951,7 @@ struct TeEffectVisualView: View {
         let cy = h * 0.5
         for (idx, db) in [p.mid_db, p.side_db].enumerated() {
             let x = msX + CGFloat(idx) * 18
-            ctx.stroke(Path(CGRect(x: x, y: 10, width: 10, height: barH)), with: .color(TeColor.gridZero), lineWidth: 1)
+            ctx.stroke(Path(CGRect(x: x, y: 10, width: 10, height: barH)), with: .color(NormalColor.gridZero), lineWidth: 1)
             let frac = CGFloat((db / 12.0).clamped(to: -1...1))
             let fh = abs(frac) * (barH * 0.5)
             let fy = frac >= 0 ? cy - fh : cy
@@ -970,7 +970,7 @@ struct TeEffectVisualView: View {
             let maxH = (h * 0.42) * ampScale.clamped(to: 0.15...1.0)
             var axis = Path()
             axis.move(to: CGPoint(x: 10, y: cy)); axis.addLine(to: CGPoint(x: 10 + waveW, y: cy))
-            ctx.stroke(axis, with: .color(TeColor.gridZero), lineWidth: 1)
+            ctx.stroke(axis, with: .color(NormalColor.gridZero), lineWidth: 1)
 
             let bw = waveW / CGFloat(peaks.count)
             for (i, pk) in peaks.enumerated() {
@@ -983,7 +983,7 @@ struct TeEffectVisualView: View {
             // Compact mix bar on the right
             let bx = w - 22
             let bh = h - 20
-            ctx.stroke(Path(CGRect(x: bx, y: 10, width: 10, height: bh)), with: .color(TeColor.gridZero), lineWidth: 1)
+            ctx.stroke(Path(CGRect(x: bx, y: 10, width: 10, height: bh)), with: .color(NormalColor.gridZero), lineWidth: 1)
             let mf = CGFloat(p.mix.clamped(to: 0...1)) * bh
             ctx.fill(Path(CGRect(x: bx + 1, y: 10 + bh - mf, width: 8, height: mf)), with: .color(secondaryColor))
             return
@@ -994,16 +994,16 @@ struct TeEffectVisualView: View {
         let barW = w - pad * 2
         let mixY = h * 0.36
         let gainY = h * 0.66
-        let fillColor = p.ir_path.isEmpty ? TeColor.dim : primaryColor
+        let fillColor = p.ir_path.isEmpty ? NormalColor.dim : primaryColor
 
-        ctx.stroke(Path(CGRect(x: pad, y: mixY - 6, width: barW, height: 12)), with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(Path(CGRect(x: pad, y: mixY - 6, width: barW, height: 12)), with: .color(NormalColor.gridZero), lineWidth: 1)
         ctx.fill(Path(CGRect(x: pad, y: mixY - 5, width: barW * CGFloat(p.mix.clamped(to: 0...1)), height: 10)), with: .color(fillColor))
 
         let cx = pad + barW * 0.5
-        ctx.stroke(Path(CGRect(x: pad, y: gainY - 6, width: barW, height: 12)), with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.stroke(Path(CGRect(x: pad, y: gainY - 6, width: barW, height: 12)), with: .color(NormalColor.gridZero), lineWidth: 1)
         var center = Path()
         center.move(to: CGPoint(x: cx, y: gainY - 8)); center.addLine(to: CGPoint(x: cx, y: gainY + 8))
-        ctx.stroke(center, with: .color(TeColor.faint), lineWidth: 1)
+        ctx.stroke(center, with: .color(NormalColor.faint), lineWidth: 1)
 
         let gFrac = CGFloat((p.gain_db / 24.0).clamped(to: -1...1))
         let gw = abs(gFrac) * (barW * 0.5)

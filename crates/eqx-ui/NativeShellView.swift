@@ -941,7 +941,7 @@ private struct NativeImportPresetSheet: View {
                     Text("Name:").frame(width: 50, alignment: .trailing)
                     TextField("Preset name", text: $name).textFieldStyle(.roundedBorder)
                 }
-                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(TeFormat.db(preview.preampDb))")
+                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(NormalFormat.db(preview.preampDb))")
                     .font(.callout).foregroundStyle(.secondary)
                 ForEach(preview.warnings, id: \.self) { w in
                     Label(w, systemImage: "exclamationmark.triangle.fill")

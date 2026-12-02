@@ -2,9 +2,9 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct TeHeadphonesPage: View {
+struct NormalHeadphonesPage: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var narrow: Bool
     var wide: Bool
 
@@ -25,23 +25,23 @@ struct TeHeadphonesPage: View {
         VStack(spacing: 0) {
             // Sub-bar (40px)
             HStack(spacing: 14) {
-                Text("Headphones").font(TeFont.body).foregroundStyle(TeColor.text)
+                Text("Headphones").font(NormalFont.body).foregroundStyle(NormalColor.text)
                 Text("Each output keeps its own correction. Presets don't change it.")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.mid)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.mid)
                     .lineLimit(1)
                 Spacer()
             }
             .padding(.horizontal, inset)
             .frame(height: 40)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     topCorrectionArea
                         .frame(minHeight: store.settings.correction != nil ? 250 : 180, alignment: .topLeading)
 
-                    TeSectionHeader("Outputs")
+                    NormalSectionHeader("Outputs")
                         .padding(.top, 4)
 
                     VStack(spacing: 2) {
@@ -65,19 +65,19 @@ struct TeHeadphonesPage: View {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Correction for \(store.currentOutputName)")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.dim)
-                        TeMarquee(text: corr.name, font: TeFont.big, color: TeColor.text)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.dim)
+                        NormalMarquee(text: corr.name, font: NormalFont.big, color: NormalColor.text)
                         Text(corr.source.isEmpty
                              ? "\(corr.bands.count) filters."
                              : "Measured by \(corr.source), \(corr.bands.count) filters.")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.mid)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.mid)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 8) {
-                        TeButton(
+                        NormalButton(
                             title: corr.enabled ? "Correction on" : "Correction off",
                             isOn: corr.enabled,
                             hasLed: true,
@@ -86,8 +86,8 @@ struct TeHeadphonesPage: View {
                         ) {
                             store.setCorrectionEnabled(!corr.enabled)
                         }
-                        TeButton(title: "Change") { ui.hpFindView = true }
-                        TeButton(title: "Remove") {
+                        NormalButton(title: "Change") { ui.hpFindView = true }
+                        NormalButton(title: "Remove") {
                             let outName = store.currentOutputName
                             store.setCorrection(nil)
                             ui.showToast("Correction removed from \(outName)")
@@ -105,16 +105,16 @@ struct TeHeadphonesPage: View {
                 || store.currentOutputName.lowercased().contains("built-in")
             VStack(alignment: .leading, spacing: 8) {
                 Text("Correction for \(store.currentOutputName)")
-                    .font(TeFont.body).foregroundStyle(TeColor.dim)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                 Text("No correction")
-                    .font(TeFont.big).foregroundStyle(TeColor.text)
+                    .font(NormalFont.big).foregroundStyle(NormalColor.text)
                 Text(isBuiltinSpeaker
                      ? "Built-in speakers don't need a headphone correction. Speaker boost in Effects can help them."
                      : "eqx can't tell which headphones these are. Pick a saved correction or import a ParametricEQ.txt file.")
-                    .font(TeFont.body).foregroundStyle(TeColor.mid)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     .frame(maxWidth: 640, alignment: .leading)
                 HStack(spacing: 8) {
-                    TeButton(title: "Manage corrections") { ui.hpFindView = true }
+                    NormalButton(title: "Manage corrections") { ui.hpFindView = true }
                 }
                 .padding(.top, 6)
             }
@@ -137,7 +137,7 @@ struct TeHeadphonesPage: View {
                 ZStack(alignment: .topTrailing) {
                     ForEach([6.0, 0.0, -6.0], id: \.self) { v in
                         Text("\(v > 0 ? "+" : (v < 0 ? "−" : ""))\(Int(abs(v))) dB")
-                            .font(TeFont.body)
+                            .font(NormalFont.body)
                             .foregroundStyle(Color(hex: 0x7E7E85))
                             .position(x: gutterW - 28, y: yOf(v))
                     }
@@ -149,17 +149,17 @@ struct TeHeadphonesPage: View {
                         let x = xOf(f)
                         var p = Path()
                         p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: size.height))
-                        ctx.stroke(p, with: .color(TeColor.grid), lineWidth: 1)
+                        ctx.stroke(p, with: .color(NormalColor.grid), lineWidth: 1)
                     }
                     for v in [6.0, -6.0] {
                         let y = yOf(v)
                         var p = Path()
                         p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: size.width, y: y))
-                        ctx.stroke(p, with: .color(TeColor.grid), lineWidth: 1)
+                        ctx.stroke(p, with: .color(NormalColor.grid), lineWidth: 1)
                     }
                     var p0 = Path()
                     p0.move(to: CGPoint(x: 0, y: yOf(0))); p0.addLine(to: CGPoint(x: size.width, y: yOf(0)))
-                    ctx.stroke(p0, with: .color(TeColor.gridZero), lineWidth: 1)
+                    ctx.stroke(p0, with: .color(NormalColor.gridZero), lineWidth: 1)
 
                     var curve = Path()
                     let pts = 200
@@ -169,17 +169,17 @@ struct TeHeadphonesPage: View {
                         let pt = CGPoint(x: CGFloat(i) / CGFloat(pts - 1) * size.width, y: yOf(db.clamped(to: -15...15)))
                         if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
                     }
-                    ctx.stroke(curve, with: .color(corr.enabled ? TeColor.text : Color(hex: 0x55555B)), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                    ctx.stroke(curve, with: .color(corr.enabled ? NormalColor.text : Color(hex: 0x55555B)), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                 }
                 .frame(width: pw, height: ph)
-                .background(TeColor.canvas)
-                .overlay(Rectangle().strokeBorder(TeColor.line, lineWidth: 1))
+                .background(NormalColor.canvas)
+                .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
                 .offset(x: gutterW)
 
                 ZStack(alignment: .topLeading) {
                     ForEach(freqs, id: \.self) { f in
-                        Text(TeFormat.hz(f))
-                            .font(TeFont.body)
+                        Text(NormalFormat.hz(f))
+                            .font(NormalFont.body)
                             .foregroundStyle(Color(hex: 0x7E7E85))
                             .position(x: xOf(f), y: 8)
                     }
@@ -212,7 +212,7 @@ struct TeHeadphonesPage: View {
                 range: Correction.bassRange,
                 step: 0.5,
                 role: .green,
-                display: TeFormat.db(corr.bass_db),
+                display: NormalFormat.db(corr.bass_db),
                 onReset: {
                     store.adjustCorrection(strength: corr.strength, bassDb: 0, tiltDb: corr.tilt_db, keepBass: corr.keep_bass)
                 }
@@ -226,7 +226,7 @@ struct TeHeadphonesPage: View {
                 range: Correction.tiltRange,
                 step: 0.5,
                 role: .white,
-                display: TeFormat.db(corr.tilt_db),
+                display: NormalFormat.db(corr.tilt_db),
                 onReset: {
                     store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: 0, keepBass: corr.keep_bass)
                 }
@@ -234,7 +234,7 @@ struct TeHeadphonesPage: View {
                 store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: (val * 2.0).rounded() / 2.0, keepBass: corr.keep_bass)
             }
 
-            TeButton(
+            NormalButton(
                 title: "Keep my bass",
                 isOn: corr.keep_bass,
                 hasLed: true,
@@ -244,7 +244,7 @@ struct TeHeadphonesPage: View {
                 store.adjustCorrection(strength: corr.strength, bassDb: corr.bass_db, tiltDb: corr.tilt_db, keepBass: !corr.keep_bass)
             }
 
-            TeButton(title: "Reset", disabled: !corr.isAdjusted) {
+            NormalButton(title: "Reset", disabled: !corr.isAdjusted) {
                 store.resetCorrectionAdjustments()
             }
         }
@@ -256,22 +256,22 @@ struct TeHeadphonesPage: View {
         value: Double,
         range: ClosedRange<Double>,
         step: Double,
-        role: TeColor.Role,
+        role: NormalColor.Role,
         display: String,
         onReset: @escaping () -> Void,
         onSet: @escaping (Double) -> Void
     ) -> some View {
-        let col = TeColor.param(role)
+        let col = NormalColor.param(role)
         let span = max(0.0001, range.upperBound - range.lowerBound)
         let frac = (value - range.lowerBound) / span
         return VStack(spacing: 2) {
             HStack {
-                Text(label).font(TeFont.body).foregroundStyle(TeColor.dim)
+                Text(label).font(NormalFont.body).foregroundStyle(NormalColor.dim)
                 Spacer()
-                TeValueControl(
+                NormalValueControl(
                     displayText: display,
                     editInitialText: String(format: "%.1f", value),
-                    font: TeFont.body,
+                    font: NormalFont.body,
                     color: col,
                     onBeginUndo: { },
                     onDeltaSteps: { steps in onSet((value + steps * step).clamped(to: range)) },
@@ -279,7 +279,7 @@ struct TeHeadphonesPage: View {
                     onReset: onReset
                 )
             }
-            TeSegmentedSlider(
+            NormalSegmentedSlider(
                 segments: 20,
                 fraction: frac,
                 color: col,
@@ -304,15 +304,15 @@ struct TeHeadphonesPage: View {
 
         return VStack(spacing: 8) {
             HStack(spacing: 12) {
-                TePictogram(kind: outputIconKind(output.name), color: cur ? TeColor.text : TeColor.dim)
+                NormalPictogram(kind: outputIconKind(output.name), color: cur ? NormalColor.text : NormalColor.dim)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    TeMarquee(text: output.name, font: TeFont.body, color: cur ? TeColor.text : TeColor.mid)
-                    Text(status).font(TeFont.body).foregroundStyle(TeColor.dim).lineLimit(1)
+                    NormalMarquee(text: output.name, font: NormalFont.body, color: cur ? NormalColor.text : NormalColor.mid)
+                    Text(status).font(NormalFont.body).foregroundStyle(NormalColor.dim).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                TeButton(
+                NormalButton(
                     title: "Process this output",
                     isOn: !isOff,
                     hasLed: true,
@@ -328,12 +328,12 @@ struct TeHeadphonesPage: View {
                 Group {
                     if cur {
                         HStack(spacing: 8) {
-                            TeLed(on: true)
-                            Text("Playing here").font(TeFont.body).foregroundStyle(TeColor.text)
+                            NormalLed(on: true)
+                            Text("Playing here").font(NormalFont.body).foregroundStyle(NormalColor.text)
                             Spacer()
                         }
                     } else {
-                        TeButton(title: "Play through this", small: true) {
+                        NormalButton(title: "Play through this", small: true) {
                             store.setOutput(output.uid)
                             ui.showToast("Playing through \(output.name)")
                         }
@@ -357,7 +357,7 @@ struct TeHeadphonesPage: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(minHeight: 50)
-        .background(cur ? TeColor.sel : Color.clear)
+        .background(cur ? NormalColor.sel : Color.clear)
     }
 
     private func presetBindingsPair(uid: String?, name: String, eqVal: String?, fxVal: String?, width: CGFloat, disabled: Bool) -> some View {
@@ -389,37 +389,40 @@ struct TeHeadphonesPage: View {
     private func presetBindingDropdown(kind: PresetKind, current: String?, title: String, width: CGFloat, disabled: Bool, onSelect: @escaping (String) -> Void) -> some View {
         HStack(spacing: 8) {
             Text(kind == .fx ? "Effects" : "EQ")
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.dim)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
                 .fixedSize(horizontal: true, vertical: false)
-            TeDropdownButton(
-                title: title,
-                items: {
-                    let yours = store.userPresetsList(for: kind)
-                    let builtIn = store.builtinPresetsList(for: kind)
-                    var items = [TeDropdownItem(label: "Keep current", value: "", isSelected: current == nil)]
-                    if !yours.isEmpty {
-                        items.append(.group(kind == .fx ? "Your effect presets" : "Your EQ presets"))
-                        items.append(contentsOf: yours.map {
-                            TeDropdownItem(label: $0, value: $0, note: store.presetNote($0, kind: kind), isSelected: $0 == current)
-                        })
-                    }
-                    if !builtIn.isEmpty {
-                        items.append(.group("Built in"))
-                        items.append(contentsOf: builtIn.map {
-                            TeDropdownItem(label: $0, value: $0, note: store.presetNote($0, kind: kind), isSelected: $0 == current)
-                        })
-                    }
-                    return items
-                },
+            NormalMenuButton(
                 width: width,
                 small: true,
-                menuWidth: 280,
                 disabled: disabled,
-                helpText: disabled ? "eqx is off for this output" : title,
-                onSelect: onSelect
+                helpText: disabled ? "eqx is off for this output" : title
             ) {
-                TeMarquee(text: current ?? "Keep current", font: TeFont.body, color: TeColor.text)
+                let yours = store.userPresetsList(for: kind)
+                let builtIn = store.builtinPresetsList(for: kind)
+                NormalMenuOption(title: "Keep current", isSelected: current == nil) {
+                    onSelect("")
+                }
+                if !yours.isEmpty {
+                    Section(kind == .fx ? "Your effect presets" : "Your EQ presets") {
+                        ForEach(yours, id: \.self) { name in
+                            NormalMenuOption(title: name, note: store.presetNote(name, kind: kind), isSelected: name == current) {
+                                onSelect(name)
+                            }
+                        }
+                    }
+                }
+                if !builtIn.isEmpty {
+                    Section("Built in") {
+                        ForEach(builtIn, id: \.self) { name in
+                            NormalMenuOption(title: name, note: store.presetNote(name, kind: kind), isSelected: name == current) {
+                                onSelect(name)
+                            }
+                        }
+                    }
+                }
+            } label: {
+                NormalMarquee(text: current ?? "Keep current", font: NormalFont.body, color: NormalColor.text)
             }
         }
     }
@@ -428,7 +431,7 @@ struct TeHeadphonesPage: View {
         HStack(spacing: 12) {
             Color.clear.frame(width: 16, height: 1)
             Text("Outputs without their own presets use")
-                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                 .frame(maxWidth: .infinity, alignment: .leading)
             presetBindingsPair(uid: nil, name: "", eqVal: store.fallbackPreset, fxVal: store.fallbackFxPreset, width: 170, disabled: false)
         }
@@ -441,25 +444,25 @@ struct TeHeadphonesPage: View {
     private func findView(inset: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
-                TeButton(title: "← Back") {
+                NormalButton(title: "← Back") {
                     ui.hpFindView = false
                 }
                 Text("Find a correction for \(store.currentOutputName)")
-                    .font(TeFont.body).foregroundStyle(TeColor.text)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.text)
                 Spacer()
             }
             .padding(.horizontal, inset)
             .frame(height: 40)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             ScrollView {
                 HStack(alignment: .top, spacing: 40) {
                     // Left: Saved + Import
                     VStack(alignment: .leading, spacing: 6) {
-                        TeSectionHeader("Saved headphones")
+                        NormalSectionHeader("Saved headphones")
                         if store.savedCorrections.isEmpty {
                             Text("None saved yet.")
-                                .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                                 .padding(.vertical, 8)
                         } else {
                             ForEach(store.savedCorrections, id: \.name) { item in
@@ -470,32 +473,32 @@ struct TeHeadphonesPage: View {
                                     ui.showToast("Correcting for \(item.name)")
                                 } label: {
                                     HStack(spacing: 12) {
-                                        Circle().fill(isCurrent ? TeColor.text : Color.clear).frame(width: 7, height: 7)
-                                        TeMarquee(text: item.name, font: TeFont.body, color: isCurrent ? TeColor.text : TeColor.mid)
+                                        Circle().fill(isCurrent ? NormalColor.text : Color.clear).frame(width: 7, height: 7)
+                                        NormalMarquee(text: item.name, font: NormalFont.body, color: isCurrent ? NormalColor.text : NormalColor.mid)
                                         if !item.source.isEmpty {
-                                            Text("From \(item.source)").font(TeFont.body).foregroundStyle(TeColor.dim)
+                                            Text("From \(item.source)").font(NormalFont.body).foregroundStyle(NormalColor.dim)
                                         }
                                     }
                                     .padding(.horizontal, 10)
                                     .frame(height: 34)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(isCurrent ? TeColor.sel : Color.clear)
+                                    .background(isCurrent ? NormalColor.sel : Color.clear)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
 
-                        TeSectionHeader("Import a file")
+                        NormalSectionHeader("Import a file")
                             .padding(.top, 16)
 
                         Button {
                             pickCorrectionFile()
                         } label: {
                             HStack(spacing: 12) {
-                                TePictogram(kind: .doc, color: TeColor.mid)
+                                NormalPictogram(kind: .doc, color: NormalColor.mid)
                                 Text("Drop a ParametricEQ.txt file here, or click to choose one.")
-                                    .font(TeFont.body).foregroundStyle(TeColor.mid)
+                                    .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                                     .multilineTextAlignment(.leading)
                                 Spacer()
                             }
@@ -504,7 +507,7 @@ struct TeHeadphonesPage: View {
                             .frame(maxWidth: .infinity)
                             .overlay(
                                 Rectangle().strokeBorder(
-                                    dropTargeted ? TeColor.accent() : Color(hex: 0x55555B),
+                                    dropTargeted ? NormalColor.accent() : Color(hex: 0x55555B),
                                     style: StrokeStyle(lineWidth: 1, dash: [5, 4])
                                 )
                             )
@@ -553,7 +556,7 @@ struct TeHeadphonesPage: View {
         ui.showToast("Imported \(name)")
     }
 
-    private func outputIconKind(_ name: String) -> TeIconKind {
+    private func outputIconKind(_ name: String) -> NormalIconKind {
         let n = name.lowercased()
         if n.contains("macbook") || n.contains("built-in") || n.contains("speaker") { return .laptop }
         if n.contains("external") || n.contains("jack") || n.contains("line") { return .jack }

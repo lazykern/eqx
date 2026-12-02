@@ -3,9 +3,9 @@ import SwiftUI
 
 // MARK: - Presets Manager Page
 
-struct TePresetsManagePage: View {
+struct NormalPresetsManagePage: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var kind: PresetKind
     var onClose: () -> Void
 
@@ -23,39 +23,39 @@ struct TePresetsManagePage: View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 Text(fx ? "Effect presets" : "EQ presets")
-                    .font(TeFont.body).foregroundStyle(TeColor.text)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.text)
                 Text(fx
                      ? "An effect preset sets the effects chain. Loading one never changes the EQ."
                      : "An EQ preset sets one EQ type and its bands. Loading one plays that type. The other types keep their settings.")
-                    .font(TeFont.body).foregroundStyle(TeColor.mid).lineLimit(1)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.mid).lineLimit(1)
                 Spacer()
                 if !fx {
-                    TeButton(title: "Import preset…") {
+                    NormalButton(title: "Import preset…") {
                         NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
                     }
                 }
-                TeButton(title: "+ Save current as…") {
+                NormalButton(title: "+ Save current as…") {
                     ui.overlay = .save(kind)
                 }
-                TeButton(title: "Done", action: onClose)
+                NormalButton(title: "Done", action: onClose)
             }
             .padding(.horizontal, 24)
             .frame(height: 40)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 4) {
-                        TeSectionHeader("In the menu bar")
+                        NormalSectionHeader("In the menu bar")
                         if menubar.isEmpty {
                             Text("Presets you show in the menu bar appear here. Drag to change their order.")
-                                .font(TeFont.body)
-                                .foregroundStyle(TeColor.dim)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.dim)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 12)
                                 .overlay(
-                                    Rectangle().strokeBorder(TeColor.faint, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                                    Rectangle().strokeBorder(NormalColor.faint, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
                                 )
                         } else {
                             reorderableSection(
@@ -71,10 +71,10 @@ struct TePresetsManagePage: View {
 
                     HStack(alignment: .top, spacing: 40) {
                         VStack(alignment: .leading, spacing: 2) {
-                            TeSectionHeader(fx ? "Your effect presets" : "Your EQ presets")
+                            NormalSectionHeader(fx ? "Your effect presets" : "Your EQ presets")
                             if own.isEmpty {
                                 Text("None yet. Save the current \(fx ? "effects" : "EQ") to make one.")
-                                    .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                    .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                                     .padding(10)
                             } else {
                                 reorderableSection(
@@ -90,12 +90,12 @@ struct TePresetsManagePage: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            TeSectionHeader("Built in")
+                            NormalSectionHeader("Built in")
                             ForEach(builtIn, id: \.self) { name in
                                 presetRow(name, isOwn: false, isPlaying: cur == name, showGrip: false, scope: "bi")
                             }
                             Text("Built-in presets can be shown in the menu bar but not deleted.")
-                                .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                                 .padding(10)
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -119,7 +119,7 @@ struct TePresetsManagePage: View {
         allowDelete: Bool,
         onMove: @escaping (Int, Int) -> Void
     ) -> some View {
-        TeReorderablePresetList(
+        NormalReorderablePresetList(
             names: names,
             onMove: { from, to in
                 onMove(from, to)
@@ -146,7 +146,7 @@ struct TePresetsManagePage: View {
                 Button {
                     focusedRowId = rowKey
                 } label: {
-                    TePictogram(kind: .grip, color: isDragging || isFocused ? TeColor.text : TeColor.dim)
+                    NormalPictogram(kind: .grip, color: isDragging || isFocused ? NormalColor.text : NormalColor.dim)
                         .frame(width: 20, height: 22)
                         .contentShape(Rectangle())
                 }
@@ -155,7 +155,7 @@ struct TePresetsManagePage: View {
                 .accessibilityLabel("Reorder \(name). Press Option+Up or Option+Down.")
             }
 
-            Circle().fill(isPlaying ? TeColor.text : Color.clear).frame(width: 7, height: 7)
+            Circle().fill(isPlaying ? NormalColor.text : Color.clear).frame(width: 7, height: 7)
 
             Button {
                 focusedRowId = rowKey
@@ -165,9 +165,9 @@ struct TePresetsManagePage: View {
                 }
             } label: {
                 HStack(spacing: 10) {
-                    TeMarquee(text: name, font: TeFont.body, color: isPlaying ? TeColor.text : TeColor.mid)
+                    NormalMarquee(text: name, font: NormalFont.body, color: isPlaying ? NormalColor.text : NormalColor.mid)
                     if isPlaying {
-                        Text("Playing").font(TeFont.body).foregroundStyle(TeColor.dim)
+                        Text("Playing").font(NormalFont.body).foregroundStyle(NormalColor.dim)
                     }
                     Spacer()
                 }
@@ -177,17 +177,17 @@ struct TePresetsManagePage: View {
             .frame(maxWidth: .infinity)
 
             Text(store.presetLoadNote(name, kind: kind) ?? store.presetNote(name, kind: kind))
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.mid)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.mid)
                 .frame(width: 110, alignment: .trailing)
 
-            TeButton(title: inMb ? "In menu bar" : "Show in menu bar", isOn: inMb, small: true, width: 132) {
+            NormalButton(title: inMb ? "In menu bar" : "Show in menu bar", isOn: inMb, small: true, width: 132) {
                 store.toggleMenubarPreset(name, kind: kind)
                 ui.showToast(inMb ? "\(name) removed from the menu bar" : "\(name) added to the menu bar")
             }
 
             if isOwn {
-                TeButton(title: "Delete", small: true) {
+                NormalButton(title: "Delete", small: true) {
                     ui.overlay = .delete(name, kind)
                 }
             } else if scope != "mb" {
@@ -196,10 +196,10 @@ struct TePresetsManagePage: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
-        .background(isDragging ? Color(hex: 0x0C0C0E) : (isPlaying ? TeColor.sel : TeColor.canvas))
+        .background(isDragging ? Color(hex: 0x0C0C0E) : (isPlaying ? NormalColor.sel : NormalColor.canvas))
         .overlay(
-            isDragging ? Rectangle().strokeBorder(TeColor.text, lineWidth: 1)
-                : (isFocused ? Rectangle().strokeBorder(TeColor.dim, lineWidth: 1) : nil)
+            isDragging ? Rectangle().strokeBorder(NormalColor.text, lineWidth: 1)
+                : (isFocused ? Rectangle().strokeBorder(NormalColor.dim, lineWidth: 1) : nil)
         )
         .onTapGesture {
             if showGrip { focusedRowId = rowKey }
@@ -260,7 +260,7 @@ struct TePresetsManagePage: View {
     }
 }
 
-private struct TeReorderablePresetList<Row: View>: View {
+private struct NormalReorderablePresetList<Row: View>: View {
     var names: [String]
     var onMove: (Int, Int) -> Void
     @ViewBuilder var rowContent: (String, Bool) -> Row
@@ -312,32 +312,32 @@ private struct TeReorderablePresetList<Row: View>: View {
 
 // MARK: - Modal Overlay Host
 
-struct TeOverlayHost: View {
+struct NormalOverlayHost: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
-    var overlay: TeOverlay
+    @Bindable var ui: NormalUiState
+    var overlay: NormalOverlay
     var onClose: () -> Void
 
     var body: some View {
         VStack {
             switch overlay {
             case .save(let kind, let thenLoad):
-                TeSavePresetSheet(store: store, ui: ui, kind: kind, thenLoad: thenLoad, onClose: onClose)
+                NormalSavePresetSheet(store: store, ui: ui, kind: kind, thenLoad: thenLoad, onClose: onClose)
                     .padding(.top, 44)
             case .unsavedPreset(let nextName, let kind):
-                TeUnsavedPresetSheet(store: store, ui: ui, nextName: nextName, kind: kind, onClose: onClose)
+                NormalUnsavedPresetSheet(store: store, ui: ui, nextName: nextName, kind: kind, onClose: onClose)
                     .padding(.top, 44)
             case .import:
-                TeImportPresetSheet(store: store, ui: ui, onClose: onClose)
+                NormalImportPresetSheet(store: store, ui: ui, onClose: onClose)
                     .padding(.top, 44)
             case .delete(let name, let kind):
-                TeDeletePresetSheet(store: store, ui: ui, name: name, kind: kind, onClose: onClose)
+                NormalDeletePresetSheet(store: store, ui: ui, name: name, kind: kind, onClose: onClose)
                     .padding(.top, 44)
             case .setup:
-                TeSetupSheet(store: store, onClose: onClose)
+                NormalSetupSheet(store: store, onClose: onClose)
                     .padding(.top, 44)
             case .about:
-                TeAboutSheet(onClose: onClose)
+                NormalAboutSheet(onClose: onClose)
                     .padding(.top, 44)
             }
             Spacer()
@@ -347,9 +347,9 @@ struct TeOverlayHost: View {
 
 // MARK: - Command Palette (⌘K)
 
-struct TeCommandPalette: View {
+struct NormalCommandPalette: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var onClose: () -> Void
 
     @State private var query = ""
@@ -540,17 +540,17 @@ struct TeCommandPalette: View {
 
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                TePictogram(kind: .search, color: TeColor.dim)
+                NormalPictogram(kind: .search, color: NormalColor.dim)
                 TextField("Search every action", text: $query)
                     .textFieldStyle(.plain)
-                    .font(TeFont.big)
-                    .foregroundStyle(TeColor.text)
+                    .font(NormalFont.big)
+                    .foregroundStyle(NormalColor.text)
                     .focused($searchFocused)
-                TeKeycap(symbol: "Esc")
+                NormalKeycap(symbol: "Esc")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -558,7 +558,7 @@ struct TeCommandPalette: View {
                         if bounded.isEmpty {
                             HStack {
                                 Text("Nothing matches.")
-                                    .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                    .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                                 Spacer()
                             }
                             .padding(.horizontal, 10)
@@ -572,14 +572,14 @@ struct TeCommandPalette: View {
                                 } label: {
                                     HStack(spacing: 14) {
                                         Text(item.category)
-                                            .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                            .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                                             .frame(width: 90, alignment: .leading)
                                         highlightedLabel(item.label, mask: item.matchMask, selected: sel)
                                         Spacer()
                                         if !item.shortcut.isEmpty {
                                             HStack(spacing: 3) {
                                                 ForEach(item.shortcut.split(separator: " ").map(String.init), id: \.self) { k in
-                                                    TeKeycap(symbol: k)
+                                                    NormalKeycap(symbol: k)
                                                 }
                                             }
                                         }
@@ -601,18 +601,18 @@ struct TeCommandPalette: View {
                 .onChange(of: scrollTick) { _, _ in proxy.scrollTo(clampedSel) }
             }
 
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
             HStack(spacing: 18) {
-                Text("↑ ↓ to move").font(TeFont.body).foregroundStyle(TeColor.dim)
-                Text("↵ to run").font(TeFont.body).foregroundStyle(TeColor.dim)
+                Text("↑ ↓ to move").font(NormalFont.body).foregroundStyle(NormalColor.dim)
+                Text("↵ to run").font(NormalFont.body).foregroundStyle(NormalColor.dim)
                 Spacer()
-                Text("\(items.count) actions").font(TeFont.body).foregroundStyle(TeColor.dim)
+                Text("\(items.count) actions").font(NormalFont.body).foregroundStyle(NormalColor.dim)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
         .frame(width: 620)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x34343A), lineWidth: 1))
         .onChange(of: query) { _, _ in selectedIndex = 0; scrollTick &+= 1 }
         .onAppear {
@@ -654,19 +654,19 @@ struct TeCommandPalette: View {
         for (i, ch) in chars.enumerated() {
             var seg = AttributedString(String(ch))
             let hit = i < mask.count && mask[i]
-            seg.foregroundColor = hit ? TeColor.text : (selected ? TeColor.text : TeColor.mid)
+            seg.foregroundColor = hit ? NormalColor.text : (selected ? NormalColor.text : NormalColor.mid)
             if hit { seg.underlineStyle = .single }
             attr.append(seg)
         }
-        return Text(attr).font(TeFont.body).lineLimit(1)
+        return Text(attr).font(NormalFont.body).lineLimit(1)
     }
 }
 
 // MARK: - Save Preset Sheet (⌘S)
 
-struct TeSavePresetSheet: View {
+struct NormalSavePresetSheet: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var kind: PresetKind
     var thenLoad: String? = nil
     var onClose: () -> Void
@@ -692,22 +692,22 @@ struct TeSavePresetSheet: View {
 
         VStack(alignment: .leading, spacing: 0) {
             Text("Save \(kind == .fx ? "effect" : "EQ") preset")
-                .font(TeFont.big).foregroundStyle(TeColor.text)
+                .font(NormalFont.big).foregroundStyle(NormalColor.text)
             Text(summary)
-                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                 .padding(.top, 6)
 
-            Text("Name").font(TeFont.body).foregroundStyle(TeColor.dim).padding(.top, 14)
+            Text("Name").font(NormalFont.body).foregroundStyle(NormalColor.dim).padding(.top, 14)
 
             TextField("", text: $name)
                 .textFieldStyle(.plain)
-                .font(TeFont.big)
-                .foregroundStyle(TeColor.text)
+                .font(NormalFont.big)
+                .foregroundStyle(NormalColor.text)
                 .focused($nameFocused)
                 .padding(.horizontal, 10)
                 .frame(height: 40)
-                .background(TeColor.canvas)
-                .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                .background(NormalColor.canvas)
+                .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                 .padding(.top, 4)
                 .onSubmit {
                     if !trimmed.isEmpty && !collision { save(trimmed) }
@@ -717,22 +717,22 @@ struct TeSavePresetSheet: View {
                 Text(collisionOwn
                      ? "You already have an \(kind == .fx ? "effect" : "EQ") preset called \(trimmed). Replace it, or keep both?"
                      : "\(trimmed) is a built-in \(kind == .fx ? "effect" : "EQ") preset and can't be replaced. Keep both?")
-                    .font(TeFont.body).foregroundStyle(TeColor.text)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.text)
                     .padding(.top, 12)
             }
 
             HStack(spacing: 10) {
                 Spacer()
-                TeButton(title: "Cancel", action: onClose)
+                NormalButton(title: "Cancel", action: onClose)
                 if collision {
                     if collisionOwn {
-                        TeButton(title: "Replace") { save(trimmed) }
+                        NormalButton(title: "Replace") { save(trimmed) }
                     }
-                    TeButton(title: "Keep both", isOn: true) {
+                    NormalButton(title: "Keep both", isOn: true) {
                         save(store.uniquePresetName(base: trimmed, kind: kind))
                     }
                 } else {
-                    TeButton(title: "Save", isOn: true, disabled: trimmed.isEmpty) {
+                    NormalButton(title: "Save", isOn: true, disabled: trimmed.isEmpty) {
                         save(trimmed)
                     }
                 }
@@ -743,7 +743,7 @@ struct TeSavePresetSheet: View {
         .padding(.top, 18)
         .padding(.bottom, 20)
         .frame(width: 480)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
         .onAppear {
             let root = store.currentPresetName(for: kind) ?? "My preset"
@@ -765,9 +765,9 @@ struct TeSavePresetSheet: View {
     }
 }
 
-struct TeUnsavedPresetSheet: View {
+struct NormalUnsavedPresetSheet: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var nextName: String
     var kind: PresetKind
     var onClose: () -> Void
@@ -779,18 +779,18 @@ struct TeUnsavedPresetSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Unsaved changes to \(currentName)")
-                .font(TeFont.big).foregroundStyle(TeColor.text)
+                .font(NormalFont.big).foregroundStyle(NormalColor.text)
             Text("You modified \"\(currentName)\". Switching to \"\(nextName)\" will discard your changes unless you save them first.")
-                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                 .padding(.top, 8)
 
             HStack(spacing: 10) {
                 Spacer()
-                TeButton(title: "Cancel", action: onClose)
-                TeButton(title: "Save first…") {
+                NormalButton(title: "Cancel", action: onClose)
+                NormalButton(title: "Save first…") {
                     ui.overlay = .save(kind, thenLoad: nextName)
                 }
-                TeButton(title: "Discard & switch", isOn: true) {
+                NormalButton(title: "Discard & switch", isOn: true) {
                     store.loadPreset(nextName, kind: kind)
                     ui.manageKind = nil
                     onClose()
@@ -802,16 +802,16 @@ struct TeUnsavedPresetSheet: View {
         .padding(.top, 18)
         .padding(.bottom, 20)
         .frame(width: 480)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
     }
 }
 
 // MARK: - Import EQ Preset Sheet (⌘I)
 
-struct TeImportPresetSheet: View {
+struct NormalImportPresetSheet: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var onClose: () -> Void
 
     @State private var name = ""
@@ -825,35 +825,35 @@ struct TeImportPresetSheet: View {
         let collisionOwn = collision && store.isUserPreset(trimmed, kind: .eq)
 
         VStack(alignment: .leading, spacing: 0) {
-            Text("Import EQ preset").font(TeFont.big).foregroundStyle(TeColor.text)
+            Text("Import EQ preset").font(NormalFont.big).foregroundStyle(NormalColor.text)
 
             if let preview {
                 Text("\(preview.fileName). Creates an EQ preset from an EqualizerAPO or ParametricEQ.txt file. Its filters become Parametric bands.")
-                    .font(TeFont.body).foregroundStyle(TeColor.mid)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     .padding(.top, 6)
 
-                Text("Name").font(TeFont.body).foregroundStyle(TeColor.dim).padding(.top, 14)
+                Text("Name").font(NormalFont.body).foregroundStyle(NormalColor.dim).padding(.top, 14)
 
                 TextField("", text: $name)
                     .textFieldStyle(.plain)
-                    .font(TeFont.big)
-                    .foregroundStyle(TeColor.text)
+                    .font(NormalFont.big)
+                    .foregroundStyle(NormalColor.text)
                     .focused($nameFocused)
                     .padding(.horizontal, 10)
                     .frame(height: 40)
-                    .background(TeColor.canvas)
-                    .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                    .background(NormalColor.canvas)
+                    .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                     .padding(.top, 4)
 
-                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(TeFormat.db(preview.preampDb))")
-                    .font(TeFont.body).foregroundStyle(TeColor.mid)
+                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(NormalFormat.db(preview.preampDb))")
+                    .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     .padding(.top, 8)
 
                 ForEach(preview.warnings, id: \.self) { w in
                     HStack(spacing: 8) {
-                        Text("Warning").font(TeFont.body).foregroundStyle(TeColor.text)
-                            .padding(.horizontal, 6).padding(.vertical, 1).background(TeColor.faint)
-                        Text(w).font(TeFont.body).foregroundStyle(TeColor.text)
+                        Text("Warning").font(NormalFont.body).foregroundStyle(NormalColor.text)
+                            .padding(.horizontal, 6).padding(.vertical, 1).background(NormalColor.faint)
+                        Text(w).font(NormalFont.body).foregroundStyle(NormalColor.text)
                     }
                     .padding(.top, 8)
                 }
@@ -863,23 +863,23 @@ struct TeImportPresetSheet: View {
                 Text(collisionOwn
                      ? "You already have an EQ preset called \(trimmed). Replace it, or keep both?"
                      : "\(trimmed) is a built-in EQ preset and can't be replaced. Keep both?")
-                    .font(TeFont.body).foregroundStyle(TeColor.text)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.text)
                     .padding(.top, 12)
             }
 
             HStack(spacing: 10) {
                 Spacer()
-                TeButton(title: "Cancel", action: onClose)
+                NormalButton(title: "Cancel", action: onClose)
                 if let preview {
                     if collision {
                         if collisionOwn {
-                            TeButton(title: "Replace") { performImport(name: trimmed, text: preview.text, overwrite: true) }
+                            NormalButton(title: "Replace") { performImport(name: trimmed, text: preview.text, overwrite: true) }
                         }
-                        TeButton(title: "Keep both", isOn: true) {
+                        NormalButton(title: "Keep both", isOn: true) {
                             performImport(name: store.uniquePresetName(base: trimmed, kind: .eq), text: preview.text, overwrite: false)
                         }
                     } else {
-                        TeButton(title: "Import", isOn: true, disabled: trimmed.isEmpty) {
+                        NormalButton(title: "Import", isOn: true, disabled: trimmed.isEmpty) {
                             performImport(name: trimmed, text: preview.text, overwrite: false)
                         }
                     }
@@ -891,7 +891,7 @@ struct TeImportPresetSheet: View {
         .padding(.top, 18)
         .padding(.bottom, 20)
         .frame(width: 480)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
         .onAppear {
             name = ui.importPreview?.name ?? ""
@@ -914,23 +914,23 @@ struct TeImportPresetSheet: View {
 
 // MARK: - Delete Preset Alert Sheet
 
-struct TeDeletePresetSheet: View {
+struct NormalDeletePresetSheet: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var name: String
     var kind: PresetKind
     var onClose: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Delete \(name)?").font(TeFont.big).foregroundStyle(TeColor.text)
+            Text("Delete \(name)?").font(NormalFont.big).foregroundStyle(NormalColor.text)
             Text("The \(kind == .fx ? "effect" : "EQ") preset is removed from your list, the menu bar and any output that loads it.")
-                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                 .padding(.top, 8)
             HStack(spacing: 10) {
                 Spacer()
-                TeButton(title: "Cancel", action: onClose)
-                TeButton(title: "Delete", isOn: true) {
+                NormalButton(title: "Cancel", action: onClose)
+                NormalButton(title: "Delete", isOn: true) {
                     store.deletePreset(name, kind: kind)
                     onClose()
                     ui.showToast("\(name) deleted")
@@ -942,23 +942,23 @@ struct TeDeletePresetSheet: View {
         .padding(.top, 18)
         .padding(.bottom, 20)
         .frame(width: 480)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
     }
 }
 
 // MARK: - Setup Assistant & About Sheets
 
-struct TeSetupSheet: View {
+struct NormalSetupSheet: View {
     @Bindable var store: EqxStore
     var onClose: () -> Void
 
     var body: some View {
         let permOk = store.engine.state != .no_permission
         VStack(alignment: .leading, spacing: 0) {
-            Text("Set up eqx").font(TeFont.big).foregroundStyle(TeColor.text)
+            Text("Set up eqx").font(NormalFont.big).foregroundStyle(NormalColor.text)
             Text("Three steps. You can change all of them later.")
-                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                 .padding(.top, 6)
                 .padding(.bottom, 12)
 
@@ -969,11 +969,11 @@ struct TeSetupSheet: View {
             ) {
                 if permOk {
                     HStack(spacing: 8) {
-                        TeLed(on: true)
-                        Text("Done").font(TeFont.body).foregroundStyle(TeColor.text)
+                        NormalLed(on: true)
+                        Text("Done").font(NormalFont.body).foregroundStyle(NormalColor.text)
                     }
                 } else {
-                    TeButton(title: "Open System Settings") {
+                    NormalButton(title: "Open System Settings") {
                         store.perform(.openPrivacySettings)
                     }
                 }
@@ -984,7 +984,7 @@ struct TeSetupSheet: View {
                 title: "Your headphones",
                 sub: store.settings.correction.map { "\($0.name) correction" } ?? "No correction yet"
             ) {
-                TeButton(title: "Choose…") {
+                NormalButton(title: "Choose…") {
                     onClose()
                     NotificationCenter.default.post(name: .eqxSelectPage, object: Page.headphones)
                 }
@@ -995,14 +995,14 @@ struct TeSetupSheet: View {
                 title: "Start at login",
                 sub: store.startAtLogin ? "On" : "Off"
             ) {
-                TeButton(title: "Start at login", isOn: store.startAtLogin, hasLed: true, ledOn: store.startAtLogin) {
+                NormalButton(title: "Start at login", isOn: store.startAtLogin, hasLed: true, ledOn: store.startAtLogin) {
                     store.setStartAtLogin(!store.startAtLogin)
                 }
             }
 
             HStack {
                 Spacer()
-                TeButton(title: "Done", isOn: true, action: onClose)
+                NormalButton(title: "Done", isOn: true, action: onClose)
             }
             .padding(.top, 16)
         }
@@ -1010,37 +1010,37 @@ struct TeSetupSheet: View {
         .padding(.top, 18)
         .padding(.bottom, 20)
         .frame(width: 480)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
     }
 
     private func stepRow<Action: View>(num: Int, title: String, sub: String, @ViewBuilder action: () -> Action) -> some View {
         HStack(spacing: 14) {
-            Text("\(num)").font(TeFont.body).foregroundStyle(TeColor.dim).frame(width: 16, alignment: .leading)
+            Text("\(num)").font(NormalFont.body).foregroundStyle(NormalColor.dim).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(TeFont.body).foregroundStyle(TeColor.text)
-                Text(sub).font(TeFont.body).foregroundStyle(TeColor.mid)
+                Text(title).font(NormalFont.body).foregroundStyle(NormalColor.text)
+                Text(sub).font(NormalFont.body).foregroundStyle(NormalColor.mid)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             action()
         }
         .frame(height: 52)
-        .overlay(alignment: .top) { Rectangle().fill(TeColor.line).frame(height: 1) }
+        .overlay(alignment: .top) { Rectangle().fill(NormalColor.line).frame(height: 1) }
     }
 }
 
-struct TeAboutSheet: View {
+struct NormalAboutSheet: View {
     var onClose: () -> Void
 
     var body: some View {
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1"
         VStack(alignment: .leading, spacing: 0) {
-            Text("eqx").font(TeFont.big).foregroundStyle(TeColor.text)
-            Text("Version \(version)").font(TeFont.body).foregroundStyle(TeColor.mid).padding(.top, 6)
-            Text("A system-wide equalizer for macOS.").font(TeFont.body).foregroundStyle(TeColor.mid)
+            Text("eqx").font(NormalFont.big).foregroundStyle(NormalColor.text)
+            Text("Version \(version)").font(NormalFont.body).foregroundStyle(NormalColor.mid).padding(.top, 6)
+            Text("A system-wide equalizer for macOS.").font(NormalFont.body).foregroundStyle(NormalColor.mid)
             HStack {
                 Spacer()
-                TeButton(title: "OK", isOn: true, action: onClose)
+                NormalButton(title: "OK", isOn: true, action: onClose)
             }
             .padding(.top, 16)
         }
@@ -1048,7 +1048,7 @@ struct TeAboutSheet: View {
         .padding(.top, 18)
         .padding(.bottom, 20)
         .frame(width: 320)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
     }
 }

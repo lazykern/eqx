@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-enum TeColor {
+enum NormalColor {
     static let canvas = Color(hex: 0x000000)
     static let line = Color(hex: 0x1C1C20)
     static let faint = Color(hex: 0x3D3D42)
@@ -42,7 +42,7 @@ enum TeColor {
     }
 }
 
-enum TeFont {
+enum NormalFont {
     static var body: Font { .pixel(11) }
     static var value: Font { .pixel(14) }
     static var big: Font { .pixel(22) }
@@ -53,7 +53,7 @@ enum TeFont {
     }
 }
 
-enum TeFormat {
+enum NormalFormat {
     static func hz(_ f: Double) -> String {
         if f < 1000 { return "\(Int(f.rounded())) Hz" }
         let k = f / 1000.0
@@ -107,7 +107,7 @@ enum TeFormat {
 
 // MARK: - Navigation & Shared TE Router State
 
-enum TeOverlay: Equatable {
+enum NormalOverlay: Equatable {
     case save(PresetKind, thenLoad: String? = nil)
     case unsavedPreset(nextName: String, kind: PresetKind)
     case `import`
@@ -116,20 +116,20 @@ enum TeOverlay: Equatable {
     case about
 }
 
-enum TeParametricViewMode: String {
+enum NormalParametricViewMode: String {
     case chips, table
 }
 
 @MainActor
 @Observable
-final class TeUiState {
+final class NormalUiState {
     var manageKind: PresetKind? = nil
-    var overlay: TeOverlay? = nil
+    var overlay: NormalOverlay? = nil
     var hpFindView = false
     var selectedFxIndex = 0
     var selectedGraphicIndex = 5
     var selectedAppKey: String? = nil
-    var paramViewMode: TeParametricViewMode = .chips
+    var paramViewMode: NormalParametricViewMode = .chips
     var dbRange: Double = 12.0
     var graphicHintUntil: Date = .distantPast
     var toastText: String? = nil
@@ -186,11 +186,11 @@ final class TeUiState {
 
 // MARK: - Basic TE Primitives
 
-struct TeLed: View {
+struct NormalLed: View {
     var on: Bool
-    var color: Color = TeColor.accent()
-    var offFill: Color = TeColor.ledOff
-    var offStroke: Color = TeColor.faint
+    var color: Color = NormalColor.accent()
+    var offFill: Color = NormalColor.ledOff
+    var offStroke: Color = NormalColor.faint
 
     var body: some View {
         Circle()
@@ -200,12 +200,12 @@ struct TeLed: View {
     }
 }
 
-struct TeButton: View {
+struct NormalButton: View {
     var title: String = ""
     var isOn: Bool = false
     var hasLed: Bool = false
     var ledOn: Bool = false
-    var ledColor: Color = TeColor.accent()
+    var ledColor: Color = NormalColor.accent()
     var borderColor: Color? = nil
     var textColor: Color? = nil
     var small: Bool = false
@@ -220,21 +220,21 @@ struct TeButton: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 if hasLed {
-                    TeLed(on: ledOn, color: ledColor)
+                    NormalLed(on: ledOn, color: ledColor)
                 }
                 if !title.isEmpty {
                     Text(title)
-                        .font(TeFont.body)
+                        .font(NormalFont.body)
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(textColor ?? (disabled ? TeColor.dim : TeColor.text))
+            .foregroundStyle(textColor ?? (disabled ? NormalColor.dim : NormalColor.text))
             .padding(.horizontal, small ? 8 : 10)
             .frame(width: width, height: small ? 22 : 26)
             .contentShape(Rectangle())
             .overlay(
                 Rectangle().strokeBorder(
-                    borderColor ?? (isOn ? TeColor.text : (hovering && !disabled ? TeColor.dim : TeColor.faint)),
+                    borderColor ?? (isOn ? NormalColor.text : (hovering && !disabled ? NormalColor.dim : NormalColor.faint)),
                     lineWidth: 1
                 )
             )
@@ -247,48 +247,48 @@ struct TeButton: View {
     }
 }
 
-struct TeSectionHeader: View {
+struct NormalSectionHeader: View {
     var title: String
     init(_ title: String) { self.title = title }
 
     var body: some View {
         HStack(spacing: 10) {
             Text(title)
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.dim)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
                 .fixedSize()
             Rectangle()
-                .fill(TeColor.line)
+                .fill(NormalColor.line)
                 .frame(height: 1)
         }
         .frame(height: 22)
     }
 }
 
-struct TeKeycap: View {
+struct NormalKeycap: View {
     var symbol: String
     var size: CGFloat = 18
 
     var body: some View {
         Text(symbol)
-            .font(TeFont.body)
-            .foregroundStyle(TeColor.mid)
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.mid)
             .padding(.horizontal, 4)
             .frame(minWidth: size, minHeight: size)
-            .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
     }
 }
 
 // MARK: - Pictograms
 
-enum TeIconKind {
+enum NormalIconKind {
     case sound, effects, phones, apps, settings, power, search, caret, grip, plus, play, laptop, jack, doc, phone, plug, lock, warn
     case fx(EffectKind)
     case filter(FilterType)
 }
 
-struct TePictogram: View {
-    var kind: TeIconKind
+struct NormalPictogram: View {
+    var kind: NormalIconKind
     var color: Color = .primary
 
     var body: some View {
@@ -556,10 +556,10 @@ struct TePictogram: View {
 
 // MARK: - Marquee Text
 
-struct TeMarquee: View {
+struct NormalMarquee: View {
     var text: String
-    var font: Font = TeFont.body
-    var color: Color = TeColor.text
+    var font: Font = NormalFont.body
+    var color: Color = NormalColor.text
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var containerWidth: CGFloat = 0
@@ -637,201 +637,81 @@ struct TeMarquee: View {
     }
 }
 
-// MARK: - Interactive Value Control (Drag / Scroll / Click to type / Option-click or menu to reset)
+// MARK: - Interactive Value Control (Drag / Scroll / Option-click or menu to reset)
 
-private struct TeSelectAllTextField: NSViewRepresentable {
-    @Binding var text: String
-    var font: NSFont
-    var onCommit: () -> Void
-    var onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeNSView(context: Context) -> NSTextField {
-        let tf = NSTextField()
-        tf.isBordered = false
-        tf.drawsBackground = false
-        tf.focusRingType = .none
-        tf.font = font
-        tf.textColor = NSColor(TeColor.text)
-        tf.alignment = .left
-        tf.lineBreakMode = .byTruncatingHead
-        tf.delegate = context.coordinator
-        tf.stringValue = text
-        DispatchQueue.main.async {
-            if let win = tf.window, win.firstResponder !== tf.currentEditor() {
-                win.makeFirstResponder(tf)
-                tf.selectText(nil)
-            }
-        }
-        return tf
-    }
-
-    func updateNSView(_ nsView: NSTextField, context: Context) {
-        context.coordinator.parent = self
-        if nsView.currentEditor() == nil && nsView.stringValue != text {
-            nsView.stringValue = text
-        }
-    }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: TeSelectAllTextField
-        private var finished = false
-
-        init(_ parent: TeSelectAllTextField) {
-            self.parent = parent
-        }
-
-        func controlTextDidChange(_ obj: Notification) {
-            guard let tf = obj.object as? NSTextField else { return }
-            parent.text = tf.stringValue
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-                guard !finished else { return true }
-                finished = true
-                parent.text = (control as? NSTextField)?.stringValue ?? parent.text
-                parent.onCommit()
-                return true
-            }
-            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                guard !finished else { return true }
-                finished = true
-                parent.onCancel()
-                return true
-            }
-            return false
-        }
-
-        func controlTextDidEndEditing(_ obj: Notification) {
-            guard !finished else { return }
-            finished = true
-            if let tf = obj.object as? NSTextField {
-                parent.text = tf.stringValue
-            }
-            parent.onCommit()
-        }
-    }
-}
-
-struct TeValueControl: View {
+struct NormalValueControl: View {
     var displayText: String
-    var editInitialText: String
-    var font: Font = TeFont.value
+    var editInitialText: String = ""
+    var font: Font = NormalFont.value
     var color: Color
     var disabled: Bool = false
     var onBeginUndo: () -> Void
     var onDeltaSteps: (Double) -> Void
-    var onCommitNumber: (Double) -> Void
+    var onCommitNumber: (Double) -> Void = { _ in }
     var onReset: () -> Void
 
-    @State private var editing = false
-    @State private var draft = ""
     @State private var dragging = false
     @State private var hovering = false
     @State private var accumDy: CGFloat = 0
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            if editing {
-                TeSelectAllTextField(
-                    text: $draft,
-                    font: TeFont.nsFont(size: 11),
-                    onCommit: { commitEdit() },
-                    onCancel: { cancelEdit() }
-                )
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .frame(minWidth: 48, maxWidth: 104, alignment: .leading)
-                .background(TeColor.canvas)
-                .overlay(Rectangle().strokeBorder(TeColor.accent(), lineWidth: 1))
-            } else {
-                Text(displayText)
-                    .font(font)
-                    .foregroundStyle(disabled ? TeColor.dim : color)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .background(hovering && !disabled ? TeColor.sel : Color.clear)
-                    .overlay(Rectangle().strokeBorder(hovering && !disabled ? TeColor.faint : Color.clear, lineWidth: 1))
-                    .contentShape(Rectangle())
-                    .onHover { hovering = $0 }
-                    .modifier(ScrollWheelModifier { dy in
+        Text(displayText)
+            .font(font)
+            .foregroundStyle(disabled ? NormalColor.dim : color)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(hovering && !disabled ? NormalColor.sel : Color.clear)
+            .overlay(Rectangle().strokeBorder(hovering && !disabled ? NormalColor.faint : Color.clear, lineWidth: 1))
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .modifier(ScrollWheelModifier { dy in
+                guard !disabled else { return }
+                onBeginUndo()
+                onDeltaSteps(dy > 0 ? 1 : -1)
+            })
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
                         guard !disabled else { return }
-                        onBeginUndo()
-                        onDeltaSteps(dy > 0 ? 1 : -1)
-                    })
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                guard !disabled else { return }
-                                if !dragging && abs(value.translation.height) > 2 {
-                                    dragging = true
-                                    onBeginUndo()
-                                }
-                                if dragging {
-                                    let delta = -value.translation.height - accumDy
-                                    let steps = Int(delta / 4.0)
-                                    if steps != 0 {
-                                        accumDy += CGFloat(steps) * 4.0
-                                        onDeltaSteps(Double(steps))
-                                    }
-                                }
+                        if !dragging && abs(value.translation.height) > 2 {
+                            dragging = true
+                            onBeginUndo()
+                        }
+                        if dragging {
+                            let delta = -value.translation.height - accumDy
+                            let steps = Int(delta / 4.0)
+                            if steps != 0 {
+                                accumDy += CGFloat(steps) * 4.0
+                                onDeltaSteps(Double(steps))
                             }
-                            .onEnded { value in
-                                guard !disabled else { return }
-                                let wasDrag = dragging || abs(value.translation.height) > 3
-                                dragging = false
-                                accumDy = 0
-                                if !wasDrag {
-                                    if NSEvent.modifierFlags.contains(.option) {
-                                        onBeginUndo()
-                                        onReset()
-                                    } else {
-                                        beginEdit()
-                                    }
-                                }
-                            }
-                    )
-                    .contextMenu {
-                        Button("Edit Value") { beginEdit() }
-                        Button("Reset to Default") {
+                        }
+                    }
+                    .onEnded { value in
+                        guard !disabled else { return }
+                        let wasDrag = dragging || abs(value.translation.height) > 3
+                        dragging = false
+                        accumDy = 0
+                        if !wasDrag, NSEvent.modifierFlags.contains(.option) {
                             onBeginUndo()
                             onReset()
                         }
                     }
-                    .help("Click to type · Drag or scroll to change · ⌥-click to reset")
+            )
+            .contextMenu {
+                Button("Reset to Default") {
+                    onBeginUndo()
+                    onReset()
+                }
             }
-        }
-    }
-
-    private func beginEdit() {
-        guard !disabled else { return }
-        draft = editInitialText
-        editing = true
-    }
-
-    private func commitEdit() {
-        guard editing else { return }
-        editing = false
-        if let v = TeFormat.parseNumber(draft) {
-            onBeginUndo()
-            onCommitNumber(v)
-        }
-    }
-
-    private func cancelEdit() {
-        editing = false
+            .help("Drag or scroll to change · ⌥-click to reset")
     }
 }
 
 // MARK: - Master Track Slider
 
-struct TeTrackSlider: View {
+struct NormalTrackSlider: View {
     var fraction: Double
     var centered: Bool = false
     var disabled: Bool = false
@@ -849,13 +729,13 @@ struct TeTrackSlider: View {
             let leftFrac = centered ? min(0.5, t) : 0.0
             let barW = centered ? abs(t - 0.5) * w : t * w
             ZStack(alignment: .leading) {
-                Rectangle().fill(TeColor.faint).frame(height: 2)
+                Rectangle().fill(NormalColor.faint).frame(height: 2)
                 Rectangle()
-                    .fill(disabled ? TeColor.dim : TeColor.mid)
+                    .fill(disabled ? NormalColor.dim : NormalColor.mid)
                     .frame(width: barW, height: 2)
                     .offset(x: leftFrac * w)
                 Rectangle()
-                    .fill(disabled ? TeColor.dim : TeColor.text)
+                    .fill(disabled ? NormalColor.dim : NormalColor.text)
                     .frame(width: 4, height: 12)
                     .offset(x: t * max(0, w - 4))
             }
@@ -888,7 +768,7 @@ struct TeTrackSlider: View {
 
 // MARK: - Segmented LED Slider
 
-struct TeSegmentedSlider: View {
+struct NormalSegmentedSlider: View {
     var segments: Int
     var fraction: Double
     var color: Color
@@ -912,9 +792,9 @@ struct TeSegmentedSlider: View {
                 ForEach(0..<segments, id: \.self) { i in
                     let isLit = i < lit
                     let segColor: Color = {
-                        if !isLit { return TeColor.meterOff }
-                        if muted || disabled { return TeColor.faint }
-                        if let amberFromIndex, i >= amberFromIndex { return TeColor.over }
+                        if !isLit { return NormalColor.meterOff }
+                        if muted || disabled { return NormalColor.faint }
+                        if let amberFromIndex, i >= amberFromIndex { return NormalColor.over }
                         return color
                     }()
                     Rectangle()
@@ -953,436 +833,60 @@ struct TeSegmentedSlider: View {
     }
 }
 
-// MARK: - Custom Borderless Dropdown (NSPanel + Full Keyboard Navigation)
+// MARK: - Native Menu Button
 
-struct TeDropdownItem: Identifiable, Hashable {
-    var id: String { "\(isHeader ? "H:" : "")\(value):\(label)" }
-    var label: String
-    var value: String
-    var description: String? = nil
-    var note: String? = nil
-    var isHeader: Bool = false
-    var isSelected: Bool = false
-    var disabled: Bool = false
-
-    static func group(_ title: String) -> TeDropdownItem {
-        TeDropdownItem(label: title, value: "__group_\(title)", isHeader: true, disabled: true)
-    }
-}
-
-@MainActor
-final class TeDropdownCoordinator {
-    static let shared = TeDropdownCoordinator()
-    private var panel: NSPanel?
-    private var localMonitor: Any?
-    private var globalMonitor: Any?
-    private var deactivateObserver: NSObjectProtocol?
-    private var previousFirstResponder: NSResponder?
-    private var hostWindow: NSWindow?
-    private var activeAnchorRect: NSRect?
-
-    func dismiss() {
-        if let m = localMonitor { NSEvent.removeMonitor(m); localMonitor = nil }
-        if let m = globalMonitor { NSEvent.removeMonitor(m); globalMonitor = nil }
-        if let observer = deactivateObserver {
-            NotificationCenter.default.removeObserver(observer)
-            deactivateObserver = nil
-        }
-        panel?.close()
-        panel = nil
-        if let win = hostWindow, let prev = previousFirstResponder {
-            win.makeFirstResponder(prev)
-        }
-        previousFirstResponder = nil
-        hostWindow = nil
-        activeAnchorRect = nil
-    }
-
-    func show(
-        anchorRectInScreen: NSRect,
-        hostWindow: NSWindow?,
-        title: String,
-        items: [TeDropdownItem],
-        width: CGFloat = 240,
-        labelColumnWidth: CGFloat? = nil,
-        useCheckmark: Bool = false,
-        footerText: String? = nil,
-        onSelect: @escaping (String) -> Void
-    ) {
-        dismiss()
-        self.hostWindow = hostWindow
-        self.previousFirstResponder = hostWindow?.firstResponder
-        self.activeAnchorRect = anchorRectInScreen
-
-        let controller = DropdownListController(
-            title: title,
-            items: items,
-            width: width,
-            labelColumnWidth: labelColumnWidth,
-            useCheckmark: useCheckmark,
-            footerText: footerText
-        ) { [weak self] val in
-            self?.dismiss()
-            onSelect(val)
-        }
-        let panelHeight = controller.preferredHeight
-        let panelWidth = max(width, controller.preferredWidth)
-
-        let screenFrame = (hostWindow?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var x = anchorRectInScreen.minX
-        if x + panelWidth > screenFrame.maxX - 8 {
-            x = max(screenFrame.minX + 8, screenFrame.maxX - panelWidth - 8)
-        }
-        x = max(screenFrame.minX + 8, x)
-
-        let belowSpace = anchorRectInScreen.minY - screenFrame.minY - 8
-        let aboveSpace = screenFrame.maxY - anchorRectInScreen.maxY - 8
-        let y: CGFloat
-        if panelHeight <= belowSpace || belowSpace >= aboveSpace {
-            y = max(screenFrame.minY + 8, anchorRectInScreen.minY - panelHeight - 4)
-        } else {
-            y = min(screenFrame.maxY - panelHeight - 8, anchorRectInScreen.maxY + 4)
-        }
-
-        let p = NSPanel(
-            contentRect: NSRect(x: x, y: y, width: panelWidth, height: panelHeight),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        p.isOpaque = true
-        p.backgroundColor = .black
-        p.hasShadow = true
-        p.level = .popUpMenu
-        p.hidesOnDeactivate = true
-        p.appearance = NSAppearance(named: .darkAqua)
-        let root = TeDropdownListView(controller: controller)
-            .frame(width: panelWidth, height: panelHeight)
-        let hostView = NSHostingView(rootView: root)
-        hostView.frame = NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
-        p.contentView = hostView
-        p.setFrame(NSRect(x: x, y: y, width: panelWidth, height: panelHeight), display: true)
-        p.orderFront(nil)
-        self.panel = p
-        deactivateObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.willResignActiveNotification, object: NSApp, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.dismiss() }
-        }
-
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] ev in
-            guard let self, let panel = self.panel else { return ev }
-            if ev.type == .leftMouseDown || ev.type == .rightMouseDown {
-                let loc = ev.window == nil ? ev.locationInWindow : ev.window!.convertPoint(toScreen: ev.locationInWindow)
-                if !panel.frame.contains(loc) {
-                    let clickedAnchor = ev.type == .leftMouseDown && (self.activeAnchorRect?.contains(loc) ?? false)
-                    self.dismiss()
-                    if clickedAnchor {
-                        return nil
-                    }
-                }
-                return ev
-            }
-            if controller.handleKey(ev) {
-                return nil
-            }
-            if ev.keyCode == 53 { // Esc
-                self.dismiss()
-                return nil
-            }
-            return ev
-        }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.dismiss() }
-        }
-    }
-}
-
-@MainActor
-@Observable
-final class DropdownListController {
-    let title: String
-    let items: [TeDropdownItem]
-    let width: CGFloat
-    let labelColumnWidth: CGFloat?
-    let useCheckmark: Bool
-    let footerText: String?
-    let onSelect: (String) -> Void
-    var focusedIndex: Int?
-    var scrollTick: Int = 0
-    private var typeAhead = ""
-    private var typeAheadTime = Date.distantPast
-
-    init(
-        title: String,
-        items: [TeDropdownItem],
-        width: CGFloat,
-        labelColumnWidth: CGFloat? = nil,
-        useCheckmark: Bool = false,
-        footerText: String? = nil,
-        onSelect: @escaping (String) -> Void
-    ) {
-        self.title = title
-        self.items = items
-        self.width = width
-        self.labelColumnWidth = labelColumnWidth
-        self.useCheckmark = useCheckmark
-        self.footerText = footerText
-        self.onSelect = onSelect
-        self.focusedIndex = items.firstIndex(where: { $0.isSelected && !$0.disabled && !$0.isHeader })
-            ?? items.firstIndex(where: { !$0.disabled && !$0.isHeader })
-    }
-
-    var selectableIndices: [Int] {
-        items.indices.filter { !items[$0].disabled && !items[$0].isHeader }
-    }
-
-    var preferredWidth: CGFloat { width }
-
-    var preferredHeight: CGFloat {
-        let rowsH = items.reduce(CGFloat(0)) { acc, it in
-            if it.isHeader { return acc + (it.label.isEmpty ? 9 : 22) }
-            return acc + 26
-        }
-        let footH: CGFloat = footerText != nil ? 44 : 0
-        return min(340, 26 + rowsH + footH + 10)
-    }
-
-    func move(_ delta: Int) {
-        let indices = selectableIndices
-        guard !indices.isEmpty else { return }
-        if let cur = focusedIndex, let pos = indices.firstIndex(of: cur) {
-            focusedIndex = indices[min(max(pos + delta, 0), indices.count - 1)]
-        } else {
-            focusedIndex = indices[0]
-        }
-        scrollTick &+= 1
-    }
-
-    func handleKey(_ ev: NSEvent) -> Bool {
-        switch ev.keyCode {
-        case 125: move(1); return true // Down
-        case 126: move(-1); return true // Up
-        case 115: focusedIndex = selectableIndices.first; scrollTick &+= 1; return true // Home
-        case 119: focusedIndex = selectableIndices.last; scrollTick &+= 1; return true // End
-        case 36, 76, 49: // Return / Enter / Space
-            if let idx = focusedIndex, !items[idx].disabled, !items[idx].isHeader {
-                onSelect(items[idx].value)
-            }
-            return true
-        case 48: // Tab
-            TeDropdownCoordinator.shared.dismiss()
-            return false
-        case 53: // Esc
-            TeDropdownCoordinator.shared.dismiss()
-            return true
-        default:
-            guard let chars = ev.charactersIgnoringModifiers?.lowercased(),
-                  chars.count == 1,
-                  chars.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-                  !ev.modifierFlags.contains(.command) else {
-                return false
-            }
-            let now = Date()
-            typeAhead = now.timeIntervalSince(typeAheadTime) < 0.7 ? typeAhead + chars : chars
-            typeAheadTime = now
-            let indices = selectableIndices
-            guard !indices.isEmpty else { return true }
-            let startPos = focusedIndex.flatMap { indices.firstIndex(of: $0) } ?? -1
-            let wrapped = Array(indices.dropFirst(startPos + 1)) + Array(indices.prefix(startPos + 1))
-            if let match = wrapped.first(where: { items[$0].label.lowercased().hasPrefix(typeAhead) }) {
-                focusedIndex = match
-                scrollTick &+= 1
-            }
-            return true
-        }
-    }
-}
-
-private struct TeDropdownListView: View {
-    @Bindable var controller: DropdownListController
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(controller.title)
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.dim)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-            ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(controller.items.enumerated()), id: \.offset) { idx, item in
-                            if item.isHeader {
-                                if item.label.isEmpty {
-                                    Rectangle().fill(TeColor.line).frame(height: 1).padding(.vertical, 4)
-                                } else {
-                                    Text(item.label)
-                                        .font(TeFont.body)
-                                        .foregroundStyle(TeColor.dim)
-                                        .padding(.horizontal, 10)
-                                        .padding(.top, 8)
-                                        .padding(.bottom, 2)
-                                }
-                            } else {
-                                let focused = controller.focusedIndex == idx
-                                Button {
-                                    if !item.disabled { controller.onSelect(item.value) }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        if controller.useCheckmark {
-                                            Canvas { ctx, _ in
-                                                guard item.isSelected else { return }
-                                                var p = Path()
-                                                p.move(to: CGPoint(x: 1, y: 4))
-                                                p.addLine(to: CGPoint(x: 4, y: 7))
-                                                p.addLine(to: CGPoint(x: 9, y: 1))
-                                                ctx.stroke(p, with: .color(TeColor.text), lineWidth: 1.5)
-                                            }
-                                            .frame(width: 10, height: 8)
-                                        } else {
-                                            Circle()
-                                                .fill(item.isSelected ? TeColor.text : Color.clear)
-                                                .frame(width: 7, height: 7)
-                                        }
-                                        if let colW = controller.labelColumnWidth {
-                                            Text(item.label)
-                                                .font(TeFont.body)
-                                                .foregroundStyle(item.disabled ? TeColor.dim : TeColor.text)
-                                                .lineLimit(1)
-                                                .frame(width: colW, alignment: .leading)
-                                        } else {
-                                            Text(item.label)
-                                                .font(TeFont.body)
-                                                .foregroundStyle(item.disabled ? TeColor.dim : TeColor.text)
-                                                .lineLimit(1)
-                                        }
-                                        if let desc = item.description, !desc.isEmpty {
-                                            Text(desc)
-                                                .font(TeFont.body)
-                                                .foregroundStyle(TeColor.dim)
-                                                .lineLimit(1)
-                                        }
-                                        Spacer(minLength: 10)
-                                        if let note = item.note, !note.isEmpty {
-                                            Text(note)
-                                                .font(TeFont.body)
-                                                .foregroundStyle(TeColor.dim)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 26)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(focused ? Color(hex: 0x202024) : Color.clear)
-                                    .overlay(
-                                        focused ? Rectangle().strokeBorder(TeColor.text, lineWidth: 1) : nil
-                                    )
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(item.disabled)
-                                .onHover { inside in
-                                    if inside && !item.disabled { controller.focusedIndex = idx }
-                                }
-                                .id(idx)
-                            }
-                        }
-                    }
-                    .padding(4)
-                }
-                .onChange(of: controller.scrollTick) { _, _ in
-                    if let idx = controller.focusedIndex { proxy.scrollTo(idx) }
-                }
-                .onAppear {
-                    if let idx = controller.focusedIndex { proxy.scrollTo(idx, anchor: .center) }
-                }
-            }
-            if let footer = controller.footerText, !footer.isEmpty {
-                Rectangle().fill(TeColor.line).frame(height: 1)
-                Text(footer)
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(TeColor.canvas)
-        .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
-    }
-}
-
-final class TeAnchorRef {
-    weak var view: NSView?
-
-    @MainActor
-    func screenRect() -> (NSRect, NSWindow?) {
-        guard let v = view, let w = v.window else { return (.zero, nil) }
-        let inWin = v.convert(v.bounds, to: nil)
-        return (w.convertToScreen(inWin), w)
-    }
-}
-
-struct TeDropdownButton<Label: View>: View {
-    var title: String
-    var items: () -> [TeDropdownItem]
+struct NormalMenuButton<Label: View, MenuContent: View>: View {
     var width: CGFloat? = nil
     var small: Bool = false
-    var menuWidth: CGFloat = 240
     var disabled: Bool = false
     var helpText: String = ""
-    var onSelect: (String) -> Void
+    @ViewBuilder var content: () -> MenuContent
     @ViewBuilder var label: () -> Label
 
-    @State private var anchor = TeAnchorRef()
     @State private var hovering = false
 
     var body: some View {
-        Button {
-            guard !disabled else { return }
-            let (rect, win) = anchor.screenRect()
-            TeDropdownCoordinator.shared.show(
-                anchorRectInScreen: rect,
-                hostWindow: win,
-                title: title,
-                items: items(),
-                width: menuWidth,
-                onSelect: onSelect
-            )
+        Menu {
+            content()
         } label: {
             HStack(spacing: 6) {
                 label()
-                TePictogram(kind: .caret, color: TeColor.dim)
+                NormalPictogram(kind: .caret, color: NormalColor.dim)
             }
-            .foregroundStyle(disabled ? TeColor.dim : TeColor.text)
+            .foregroundStyle(disabled ? NormalColor.dim : NormalColor.text)
             .padding(.horizontal, small ? 8 : 10)
             .frame(width: width, height: small ? 22 : 26)
             .contentShape(Rectangle())
-            .overlay(Rectangle().strokeBorder(hovering && !disabled ? TeColor.dim : TeColor.faint, lineWidth: 1))
+            .overlay(Rectangle().strokeBorder(hovering && !disabled ? NormalColor.dim : NormalColor.faint, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: width == nil, vertical: true)
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)
         .onHover { hovering = $0 }
         .help(helpText)
-        .background(TeWindowRectReader(anchor: anchor))
     }
 }
 
-struct TeWindowRectReader: NSViewRepresentable {
-    var anchor: TeAnchorRef
+struct NormalMenuOption: View {
+    var title: String
+    var note: String? = nil
+    var isSelected: Bool = false
+    var action: () -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let v = RectProbeView()
-        anchor.view = v
-        return v
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                if let note, !note.isEmpty {
+                    Text(title) + Text(" — \(note)").foregroundColor(.secondary)
+                } else {
+                    Text(title)
+                }
+                if isSelected {
+                    Image(systemName: "checkmark")
+                }
+            }
+        }
     }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        anchor.view = nsView
-    }
-
-    final class RectProbeView: NSView {}
 }

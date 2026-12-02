@@ -186,7 +186,7 @@ struct NativeSoundPage: View {
                             }), in: -12...12)
                             .tint(NativeColors.accent())
                             NativeEditableValue(
-                                displayText: TeFormat.db(gain),
+                                displayText: NormalFormat.db(gain),
                                 editInitialText: String(format: "%.1f", gain),
                                 width: 66,
                                 onCommitNumber: { v in
@@ -327,7 +327,7 @@ struct NativeSoundPage: View {
 
                                 if b.kind.hasGain {
                                     NativeEditableValue(
-                                        displayText: TeFormat.db(b.gain_db),
+                                        displayText: NormalFormat.db(b.gain_db),
                                         editInitialText: String(format: "%.1f", b.gain_db),
                                         color: .primary,
                                         width: 72,
@@ -480,7 +480,7 @@ struct NativeSoundPage: View {
                     Text("R").font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 NativeEditableValue(
-                    displayText: TeFormat.balance(store.settings.balance),
+                    displayText: NormalFormat.balance(store.settings.balance),
                     editInitialText: "\(Int((store.settings.balance * 100).rounded()))",
                     width: 72,
                     onCommitNumber: { v in store.mutate { $0.balance = (v / 100).clamped(to: -1...1) } },
@@ -801,7 +801,7 @@ struct NativeEqGraphView: View {
             p.move(to: CGPoint(x: x, y: gutterT)); p.addLine(to: CGPoint(x: x, y: h - gutterB))
             ctx.stroke(p, with: .color(NativeColors.separator(for: colorScheme)), lineWidth: 1)
             if f > 20 && f < 20000 {
-                ctx.draw(Text(TeFormat.hzShort(f)).font(.system(size: 10)).foregroundStyle(.secondary), at: CGPoint(x: x, y: h - gutterB / 2))
+                ctx.draw(Text(NormalFormat.hzShort(f)).font(.system(size: 10)).foregroundStyle(.secondary), at: CGPoint(x: x, y: h - gutterB / 2))
             }
         }
 
@@ -878,7 +878,7 @@ private struct NativeGraphicSliders: View {
                 let isHover = hovered == idx
 
                 VStack(spacing: 4) {
-                    Text(TeFormat.db(b.gain_db, unit: false))
+                    Text(NormalFormat.db(b.gain_db, unit: false))
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(height: 14)
@@ -921,13 +921,13 @@ private struct NativeGraphicSliders: View {
                     }
                     .frame(height: 132)
 
-                    Text(TeFormat.hzShort(b.freq))
+                    Text(NormalFormat.hzShort(b.freq))
                         .font(.system(size: dense ? 10 : 11))
                         .foregroundStyle(.primary)
                         .opacity(!dense || idx % 3 == 0 ? 1 : 0)
 
                     if showActual {
-                        Text(showDelta ? "actual \(TeFormat.db(actualCurve, unit: false))" : "")
+                        Text(showDelta ? "actual \(NormalFormat.db(actualCurve, unit: false))" : "")
                             .font(.system(size: 9.5, weight: delta > 3 ? .semibold : .regular).monospacedDigit())
                             .foregroundStyle(delta > 3 ? NativeColors.amberText(for: colorScheme) : .secondary)
                             .lineLimit(1)

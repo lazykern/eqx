@@ -8,8 +8,8 @@ struct EqxRootView: View {
         let style = UiPrefs.shared.uiStyle
         Group {
             switch style {
-            case .te:
-                TeRootView(store: store)
+            case .normal:
+                NormalRootView(store: store)
             case .native:
                 NativeRootView(store: store)
             case .classic:
@@ -23,16 +23,15 @@ struct EqxRootView: View {
     }
 }
 
-struct TeRootView: View {
+struct NormalRootView: View {
     @Bindable var store: EqxStore
-    @State private var ui = TeUiState()
+    @State private var ui = NormalUiState()
     @AppStorage("page") private var pageRaw = Page.sound.rawValue
     @AppStorage("onboarded") private var onboarded = false
     @State private var windowWidth: CGFloat = 1120
     @State private var isFullScreen = false
     @State private var spaceKeyDown = false
     @State private var keyMonitor: Any? = nil
-    @State private var presetAnchor = TeAnchorRef()
 
     private var page: Page {
         get { Page(rawValue: pageRaw) ?? .sound }
@@ -61,39 +60,39 @@ struct TeRootView: View {
 
     var body: some View {
         ZStack {
-            TeColor.canvas.ignoresSafeArea()
+            NormalColor.canvas.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar
-                Rectangle().fill(TeColor.line).frame(height: 1)
+                Rectangle().fill(NormalColor.line).frame(height: 1)
 
                 masterBar
-                Rectangle().fill(TeColor.line).frame(height: 1)
+                Rectangle().fill(NormalColor.line).frame(height: 1)
 
                 if !engineReady && page != .settings {
-                    TeEngineScreen(store: store, ui: ui)
+                    NormalEngineScreen(store: store, ui: ui)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     if manageOpen, let kind = ui.manageKind {
-                        TePresetsManagePage(store: store, ui: ui, kind: kind, onClose: { ui.manageKind = nil })
+                        NormalPresetsManagePage(store: store, ui: ui, kind: kind, onClose: { ui.manageKind = nil })
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         switch page {
                         case .sound:
-                            TeSoundPage(store: store, ui: ui, narrow: narrow, wide: wide)
+                            NormalSoundPage(store: store, ui: ui, narrow: narrow, wide: wide)
                         case .effects:
-                            TeEffectsPage(store: store, ui: ui, narrow: narrow, wide: wide)
+                            NormalEffectsPage(store: store, ui: ui, narrow: narrow, wide: wide)
                         case .headphones:
-                            TeHeadphonesPage(store: store, ui: ui, narrow: narrow, wide: wide)
+                            NormalHeadphonesPage(store: store, ui: ui, narrow: narrow, wide: wide)
                         case .apps:
-                            TeAppsPage(store: store, ui: ui, narrow: narrow, wide: wide)
+                            NormalAppsPage(store: store, ui: ui, narrow: narrow, wide: wide)
                         case .settings:
-                            TeSettingsPage(store: store, ui: ui, narrow: narrow, wide: wide)
+                            NormalSettingsPage(store: store, ui: ui, narrow: narrow, wide: wide)
                         }
                     }
 
                     if showStrip {
-                        Rectangle().fill(TeColor.line).frame(height: 1)
+                        Rectangle().fill(NormalColor.line).frame(height: 1)
                         bottomStrip
                     }
                 }
@@ -104,10 +103,10 @@ struct TeRootView: View {
                     Spacer()
                     HStack(spacing: 12) {
                         Text(toast)
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.text)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.text)
                         if let undoAct = ui.toastUndoAction {
-                            TeButton(title: "Undo", small: true) {
+                            NormalButton(title: "Undo", small: true) {
                                 undoAct()
                                 ui.dismissToast()
                             }
@@ -115,7 +114,7 @@ struct TeRootView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(TeColor.canvas)
+                    .background(NormalColor.canvas)
                     .overlay(Rectangle().strokeBorder(Color(hex: 0x34343A), lineWidth: 1))
                     .onHover { ui.toastHovering = $0 }
                     .padding(.bottom, 78)
@@ -127,7 +126,7 @@ struct TeRootView: View {
                 Color.black.opacity(0.70)
                     .ignoresSafeArea()
                     .onTapGesture { ui.overlay = nil }
-                TeOverlayHost(store: store, ui: ui, overlay: ov, onClose: { ui.overlay = nil })
+                NormalOverlayHost(store: store, ui: ui, overlay: ov, onClose: { ui.overlay = nil })
             }
         }
         .background(GeometryReader { g in
@@ -198,8 +197,8 @@ struct TeRootView: View {
         let inset: CGFloat = windowWidth < 1000 ? 18 : 24
         return HStack(spacing: 4) {
             Text("eqx")
-                .font(TeFont.big)
-                .foregroundStyle(TeColor.text)
+                .font(NormalFont.big)
+                .foregroundStyle(NormalColor.text)
                 .padding(.trailing, 14)
 
             ForEach(Page.allCases) { p in
@@ -208,11 +207,11 @@ struct TeRootView: View {
                     setPage(p)
                 } label: {
                     HStack(spacing: 8) {
-                        TePictogram(kind: tabIcon(p), color: isSel ? TeColor.text : TeColor.dim)
+                        NormalPictogram(kind: tabIcon(p), color: isSel ? NormalColor.text : NormalColor.dim)
                         if !narrow {
                             Text(p == .headphones ? "Headphones" : p.short)
-                                .font(TeFont.body)
-                                .foregroundStyle(isSel ? TeColor.text : TeColor.dim)
+                                .font(NormalFont.body)
+                                .foregroundStyle(isSel ? NormalColor.text : NormalColor.dim)
                                 .lineLimit(1)
                         }
                     }
@@ -221,7 +220,7 @@ struct TeRootView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .overlay(alignment: .bottom) {
                         Rectangle()
-                            .fill(isSel ? TeColor.text : Color.clear)
+                            .fill(isSel ? NormalColor.text : Color.clear)
                             .frame(height: 2)
                     }
                     .contentShape(Rectangle())
@@ -236,8 +235,8 @@ struct TeRootView: View {
             if store.callsBypass && engineReady, let note = StatusNotice.callsNote(store.calls) {
                 Button { setPage(.apps) } label: {
                     HStack(spacing: 8) {
-                        TePictogram(kind: .phone, color: TeColor.mid)
-                        TeMarquee(text: note, font: TeFont.body, color: TeColor.mid)
+                        NormalPictogram(kind: .phone, color: NormalColor.mid)
+                        NormalMarquee(text: note, font: NormalFont.body, color: NormalColor.mid)
                     }
                     .frame(minWidth: 40, maxWidth: narrow ? 120 : (wide ? 380 : 190))
                 }
@@ -260,46 +259,39 @@ struct TeRootView: View {
     @ViewBuilder
     private var topPowerControl: some View {
         if !store.connected {
-            statusActionButton(label: "Not running", color: TeColor.mid, borderColor: TeColor.mid, help: "Click to start eqx") {
+            statusActionButton(label: "Not running", color: NormalColor.mid, borderColor: NormalColor.mid, help: "Click to start eqx") {
                 store.perform(.startDaemon)
             }
         } else if store.engine.state == .no_permission {
-            statusActionButton(label: "No access", color: TeColor.amber, borderColor: TeColor.amber, help: "eqx can't hear audio yet. Click to open System Settings.") {
+            statusActionButton(label: "No access", color: NormalColor.amber, borderColor: NormalColor.amber, help: "eqx can't hear audio yet. Click to open System Settings.") {
                 store.perform(.openPrivacySettings)
             }
         } else if store.engine.state == .error {
-            statusActionButton(label: "Error", color: TeColor.error, borderColor: TeColor.error, help: "The audio engine stopped. Click to retry.") {
+            statusActionButton(label: "Error", color: NormalColor.error, borderColor: NormalColor.error, help: "The audio engine stopped. Click to retry.") {
                 store.perform(.restartDaemon)
             }
         } else if store.deviceBypass {
-            TeDropdownButton(
-                title: "eqx is off for \(store.currentOutputName). Sound plays unprocessed.",
-                items: {
-                    [
-                        TeDropdownItem(label: "Process this output", value: "process"),
-                        TeDropdownItem(label: "Open Headphones", value: "phones"),
-                    ]
-                },
+            NormalMenuButton(
                 width: 132,
-                menuWidth: 280,
                 helpText: "eqx is off for \(store.currentOutputName). Click for options."
-            ) { val in
-                if val == "process" {
+            ) {
+                Button("Process this output") {
                     let uid = store.currentOutputUid
                     if !uid.isEmpty {
                         store.setDeviceOff(uid: uid, off: false)
                         ui.showToast("Processing \(store.currentOutputName)")
                     }
-                } else {
+                }
+                Button("Open Headphones") {
                     setPage(.headphones)
                 }
             } label: {
                 HStack(spacing: 7) {
-                    TeLed(on: false)
-                    TePictogram(kind: .power, color: TeColor.mid)
+                    NormalLed(on: false)
+                    NormalPictogram(kind: .power, color: NormalColor.mid)
                     Text("Off here")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.mid)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.mid)
                     Spacer()
                 }
             }
@@ -309,16 +301,16 @@ struct TeRootView: View {
                 store.toggleEnabled()
             } label: {
                 HStack(spacing: 7) {
-                    TeLed(on: on)
-                    TePictogram(kind: .power, color: on ? TeColor.text : TeColor.mid)
+                    NormalLed(on: on)
+                    NormalPictogram(kind: .power, color: on ? NormalColor.text : NormalColor.mid)
                     Text(on ? "eqx on" : "eqx off")
-                        .font(TeFont.body)
-                        .foregroundStyle(on ? TeColor.text : TeColor.mid)
+                        .font(NormalFont.body)
+                        .foregroundStyle(on ? NormalColor.text : NormalColor.mid)
                     Spacer()
                 }
                 .padding(.horizontal, 10)
                 .frame(width: 132, height: 26)
-                .overlay(Rectangle().strokeBorder(on ? TeColor.text : TeColor.faint, lineWidth: 1))
+                .overlay(Rectangle().strokeBorder(on ? NormalColor.text : NormalColor.faint, lineWidth: 1))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -329,10 +321,10 @@ struct TeRootView: View {
     private func statusActionButton(label: String, color: Color, borderColor: Color, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                TeLed(on: true, color: color)
-                TePictogram(kind: .power, color: color)
+                NormalLed(on: true, color: color)
+                NormalPictogram(kind: .power, color: color)
                 Text(label)
-                    .font(TeFont.body)
+                    .font(NormalFont.body)
                     .foregroundStyle(color)
                     .lineLimit(1)
                 Spacer()
@@ -346,7 +338,7 @@ struct TeRootView: View {
         .help(help)
     }
 
-    private func tabIcon(_ p: Page) -> TeIconKind {
+    private func tabIcon(_ p: Page) -> NormalIconKind {
         switch p {
         case .sound: return .sound
         case .effects: return .effects
@@ -391,8 +383,8 @@ struct TeRootView: View {
                                 Text("EQ preset")
                             }
                         }
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                         .fixedSize(horizontal: true, vertical: false)
 
                         Spacer(minLength: 4)
@@ -420,41 +412,63 @@ struct TeRootView: View {
                         .help("Next \(fxMode ? "effect" : "EQ") preset")
                     }
 
-                    Button {
-                        guard !off else { return }
-                        openPresetDropdown(kind: kind)
+                    Menu {
+                        let cur = store.currentPresetName(for: kind)
+                        ForEach(store.presetLoadGroups(for: kind)) { group in
+                            Section(group.id) {
+                                ForEach(group.names, id: \.self) { name in
+                                    NormalMenuOption(
+                                        title: name,
+                                        note: store.presetLoadNote(name, kind: kind) ?? store.presetNote(name, kind: kind),
+                                        isSelected: name == cur
+                                    ) {
+                                        ui.requestLoadPreset(name, kind: kind, store: store)
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        if kind == .eq {
+                            Button(store.resetActiveEqLabel) {
+                                store.resetActiveEq()
+                            }
+                        }
+                        Button(kind == .fx ? "Manage effect presets…" : "Manage EQ presets…") {
+                            ui.manageKind = kind
+                        }
                     } label: {
                         HStack(spacing: 8) {
-                            TeMarquee(text: off ? "None" : activeLabel, font: TeFont.big, color: off ? TeColor.dim : TeColor.text)
+                            NormalMarquee(text: off ? "None" : activeLabel, font: NormalFont.big, color: off ? NormalColor.dim : NormalColor.text)
                             if !fxMode && !off {
                                 Text(store.eqType.label)
-                                    .font(TeFont.body)
-                                    .foregroundStyle(TeColor.mid)
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.mid)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
-                                    .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                                    .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                                     .fixedSize()
                             }
-                            TePictogram(kind: .caret, color: TeColor.dim)
+                            NormalPictogram(kind: .caret, color: NormalColor.dim)
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                     .disabled(off)
-                    .background(TeWindowRectReader(anchor: presetAnchor))
                 } else {
                     Text("Active sound")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                         .fixedSize(horizontal: true, vertical: false)
 
                     HStack(spacing: 8) {
                         Button { setPage(.sound) } label: {
                             HStack(spacing: 5) {
                                 Text("EQ")
-                                    .font(TeFont.body)
-                                    .foregroundStyle(TeColor.dim)
-                                TeMarquee(text: off ? "None" : store.eqPresetLabel, font: TeFont.body, color: off ? TeColor.dim : TeColor.text)
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.dim)
+                                NormalMarquee(text: off ? "None" : store.eqPresetLabel, font: NormalFont.body, color: off ? NormalColor.dim : NormalColor.text)
                             }
                             .contentShape(Rectangle())
                         }
@@ -462,15 +476,15 @@ struct TeRootView: View {
                         .help("Open EQ")
 
                         Text("·")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.faint)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.faint)
 
                         Button { setPage(.effects) } label: {
                             HStack(spacing: 5) {
                                 Text("FX")
-                                    .font(TeFont.body)
-                                    .foregroundStyle(TeColor.dim)
-                                TeMarquee(text: off ? "None" : store.fxPresetLabel, font: TeFont.body, color: off ? TeColor.dim : TeColor.text)
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.dim)
+                                NormalMarquee(text: off ? "None" : store.fxPresetLabel, font: NormalFont.body, color: off ? NormalColor.dim : NormalColor.text)
                             }
                             .contentShape(Rectangle())
                         }
@@ -483,7 +497,7 @@ struct TeRootView: View {
             .padding(.horizontal, 14)
             .frame(minWidth: narrow ? 210 : 250, maxWidth: .infinity, alignment: .leading)
             .frame(maxHeight: .infinity)
-            .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
+            .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
 
             // Output field (flex ~1.0)
             Button {
@@ -492,21 +506,21 @@ struct TeRootView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text("Output")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.dim)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.dim)
                             .fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 4)
                         HStack(spacing: 6) {
-                            TeLed(on: !off && !store.deviceBypass && (corr?.enabled ?? false))
+                            NormalLed(on: !off && !store.deviceBypass && (corr?.enabled ?? false))
                             if !narrow {
                                 Text(store.deviceBypass ? "Not processed" : (corr != nil ? (corr!.enabled ? "Corrected" : "Correction off") : "No correction"))
-                                    .font(TeFont.body)
-                                    .foregroundStyle(TeColor.mid)
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.mid)
                                     .lineLimit(1)
                             }
                         }
                     }
-                    TeMarquee(text: store.currentOutputName, font: TeFont.body, color: TeColor.text)
+                    NormalMarquee(text: store.currentOutputName, font: NormalFont.body, color: NormalColor.text)
                 }
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -514,7 +528,7 @@ struct TeRootView: View {
             }
             .buttonStyle(.plain)
             .frame(width: narrow ? 140 : (wide ? 260 : 185))
-            .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
+            .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
             .help("Change output or correction")
 
             // Preamp field
@@ -522,27 +536,27 @@ struct TeRootView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Preamp")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                     Spacer()
                     Button {
                         store.mutate { s in s.auto_preamp.toggle() }
                     } label: {
                         HStack(spacing: 5) {
-                            TeLed(on: !eqOff && store.settings.auto_preamp)
+                            NormalLed(on: !eqOff && store.settings.auto_preamp)
                             Text("Auto")
-                                .font(TeFont.body)
-                                .foregroundStyle(eqOff ? TeColor.dim : TeColor.text)
+                                .font(NormalFont.body)
+                                .foregroundStyle(eqOff ? NormalColor.dim : NormalColor.text)
                         }
                         .padding(.horizontal, 6)
                         .frame(height: 18)
-                        .overlay(Rectangle().strokeBorder(store.settings.auto_preamp && !eqOff ? TeColor.text : TeColor.faint, lineWidth: 1))
+                        .overlay(Rectangle().strokeBorder(store.settings.auto_preamp && !eqOff ? NormalColor.text : NormalColor.faint, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(eqOff)
                 }
                 HStack(spacing: 8) {
-                    TeTrackSlider(
+                    NormalTrackSlider(
                         fraction: (store.displayedPreampDb + 24.0) / 30.0,
                         disabled: eqOff,
                         width: narrow ? 44 : 68,
@@ -555,24 +569,24 @@ struct TeRootView: View {
                             store.mutate({ $0.auto_preamp = true; $0.preamp_db = 0.0 }, recordUndo: false)
                         }
                     )
-                    Text(eqOff ? "–" : TeFormat.db(store.displayedPreampDb))
-                        .font(TeFont.body)
-                        .foregroundStyle(eqOff ? TeColor.dim : TeColor.param(.orange))
+                    Text(eqOff ? "–" : NormalFormat.db(store.displayedPreampDb))
+                        .font(NormalFont.body)
+                        .foregroundStyle(eqOff ? NormalColor.dim : NormalColor.param(.orange))
                         .lineLimit(1)
                 }
             }
             .padding(.horizontal, 14)
             .frame(width: narrow ? 136 : 168)
             .frame(maxHeight: .infinity)
-            .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
+            .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
 
             // Balance field
             VStack(alignment: .leading, spacing: 4) {
                 Text("Balance")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
                 HStack(spacing: 8) {
-                    TeTrackSlider(
+                    NormalTrackSlider(
                         fraction: (store.settings.balance + 1.0) * 0.5,
                         centered: true,
                         disabled: off,
@@ -586,25 +600,25 @@ struct TeRootView: View {
                             store.mutate({ $0.balance = 0.0 }, recordUndo: false)
                         }
                     )
-                    Text(off ? "–" : TeFormat.balance(store.settings.balance, compact: true))
-                        .font(TeFont.body)
-                        .foregroundStyle(off ? TeColor.dim : TeColor.text)
+                    Text(off ? "–" : NormalFormat.balance(store.settings.balance, compact: true))
+                        .font(NormalFont.body)
+                        .foregroundStyle(off ? NormalColor.dim : NormalColor.text)
                         .lineLimit(1)
                 }
             }
             .padding(.horizontal, 14)
             .frame(width: narrow ? 118 : 144)
             .frame(maxHeight: .infinity)
-            .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
+            .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
 
             // Limiter ceiling field
             VStack(alignment: .leading, spacing: 4) {
                 Text(narrow ? "Ceiling" : "Limiter ceiling")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
                     .lineLimit(1)
                 HStack(spacing: 8) {
-                    TeTrackSlider(
+                    NormalTrackSlider(
                         fraction: (store.settings.limiter_ceiling_db + 12.0) / 12.0,
                         disabled: off,
                         width: narrow ? 44 : 66,
@@ -617,22 +631,22 @@ struct TeRootView: View {
                             store.mutate({ $0.limiter_ceiling_db = -0.3 }, recordUndo: false)
                         }
                     )
-                    Text(off ? "–" : TeFormat.db(store.settings.limiter_ceiling_db))
-                        .font(TeFont.body)
-                        .foregroundStyle(off ? TeColor.dim : TeColor.text)
+                    Text(off ? "–" : NormalFormat.db(store.settings.limiter_ceiling_db))
+                        .font(NormalFont.body)
+                        .foregroundStyle(off ? NormalColor.dim : NormalColor.text)
                         .lineLimit(1)
                 }
             }
             .padding(.horizontal, 14)
             .frame(width: narrow ? 132 : 162)
             .frame(maxHeight: .infinity)
-            .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
+            .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
 
             // Output level meters
             VStack(alignment: .leading, spacing: 4) {
                 Text(narrow ? "Level" : "Output level")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
                 meterRow(channel: "L", levelDb: store.peakOutL, clipped: store.clipL, off: off) {
                     store.clearClip()
                 }
@@ -651,11 +665,11 @@ struct TeRootView: View {
     private func miniStepBtn(_ title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(TeFont.body)
-                .foregroundStyle(disabled ? TeColor.dim : TeColor.text)
+                .font(NormalFont.body)
+                .foregroundStyle(disabled ? NormalColor.dim : NormalColor.text)
                 .padding(.horizontal, 6)
                 .frame(height: 18)
-                .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -668,60 +682,27 @@ struct TeRootView: View {
         let lit = Int((norm * 20.0).rounded())
         return HStack(spacing: 6) {
             Text(channel)
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.dim)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
                 .frame(width: 8, alignment: .leading)
             HStack(spacing: 1) {
                 ForEach(0..<20, id: \.self) { i in
                     Rectangle()
-                        .fill(i < lit ? (i >= 17 ? TeColor.over : TeColor.text) : TeColor.line)
+                        .fill(i < lit ? (i >= 17 ? NormalColor.over : NormalColor.text) : NormalColor.line)
                         .frame(maxWidth: .infinity)
                         .frame(height: 7)
                 }
             }
             Button(action: clear) {
-                TeLed(
+                NormalLed(
                     on: clipped && !off,
-                    color: TeColor.over,
+                    color: NormalColor.over,
                     offFill: Color(hex: 0x33271A),
                     offStroke: Color(hex: 0x5A4426)
                 )
             }
             .buttonStyle(.plain)
             .help("Clipped. Click to reset.")
-        }
-    }
-
-    private func openPresetDropdown(kind: PresetKind) {
-        let cur = store.currentPresetName(for: kind)
-        var items: [TeDropdownItem] = []
-        for group in store.presetLoadGroups(for: kind) {
-            items.append(.group(group.id))
-            items.append(contentsOf: group.names.map {
-                TeDropdownItem(label: $0, value: $0, note: store.presetLoadNote($0, kind: kind) ?? store.presetNote($0, kind: kind), isSelected: $0 == cur)
-            })
-        }
-        items.append(.group(""))
-        if kind == .eq {
-            items.append(TeDropdownItem(label: store.resetActiveEqLabel, value: ":reset"))
-        }
-        items.append(TeDropdownItem(label: kind == .fx ? "Manage effect presets…" : "Manage EQ presets…", value: ":manage"))
-
-        let (rect, win) = presetAnchor.screenRect()
-        TeDropdownCoordinator.shared.show(
-            anchorRectInScreen: rect,
-            hostWindow: win,
-            title: kind == .fx ? "Effect presets" : "EQ presets",
-            items: items,
-            width: 300
-        ) { value in
-            if value == ":manage" {
-                ui.manageKind = kind
-            } else if value == ":reset" {
-                store.resetActiveEq()
-            } else {
-                ui.requestLoadPreset(value, kind: kind, store: store)
-            }
         }
     }
 
@@ -734,35 +715,35 @@ struct TeRootView: View {
         let other = store.compareIsB ? "A" : "B"
         return HStack(spacing: 10) {
             Text("Compare")
-                .font(TeFont.body)
-                .foregroundStyle(store.comparing ? TeColor.text : TeColor.dim)
+                .font(NormalFont.body)
+                .foregroundStyle(store.comparing ? NormalColor.text : NormalColor.dim)
 
-            TeButton(title: "A", isOn: activeA, hasLed: true, ledOn: activeA, width: 48) {
+            NormalButton(title: "A", isOn: activeA, hasLed: true, ledOn: activeA, width: 48) {
                 store.startComparing(slotB: false)
             }
-            TeButton(title: "B", isOn: activeB, hasLed: true, ledOn: activeB, width: 48) {
+            NormalButton(title: "B", isOn: activeB, hasLed: true, ledOn: activeB, width: 48) {
                 store.startComparing(slotB: true)
             }
 
-            TeButton(title: narrow ? "Match" : "Match loudness", isOn: store.levelMatch, hasLed: true, ledOn: store.levelMatch, width: narrow ? 96 : 146,
+            NormalButton(title: narrow ? "Match" : "Match loudness", isOn: store.levelMatch, hasLed: true, ledOn: store.levelMatch, width: narrow ? 96 : 146,
                      helpText: "Plays A and B at the same loudness so the louder one doesn't win") {
                 store.setLevelMatch(!store.levelMatch)
             }
 
             if store.comparing {
-                TeButton(title: "Copy \(slot)→\(other)") {
+                NormalButton(title: "Copy \(slot)→\(other)") {
                     store.copyCurrentToOtherSlot()
                     ui.showToast("Copied \(slot) to \(other)")
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
-                TeButton(title: "Keep A") {
+                NormalButton(title: "Keep A") {
                     store.stopComparing(keepB: false)
                     ui.showToast("Kept A")
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
-                TeButton(title: "Keep B") {
+                NormalButton(title: "Keep B") {
                     store.stopComparing(keepB: true)
                     ui.showToast("Kept B")
                 }
@@ -772,18 +753,18 @@ struct TeRootView: View {
             Spacer(minLength: 8)
 
             if !store.comparing && page == .sound {
-                TeButton(title: store.resetActiveEqLabel, width: 190) {
+                NormalButton(title: store.resetActiveEqLabel, width: 190) {
                     store.resetActiveEq()
                     ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
                 }
             }
 
             Text("Hold for original")
-                .font(TeFont.body)
-                .foregroundStyle(!engineReady || store.settings.bypass ? TeColor.dim : (store.holdBypass ? TeColor.canvas : TeColor.text))
+                .font(NormalFont.body)
+                .foregroundStyle(!engineReady || store.settings.bypass ? NormalColor.dim : (store.holdBypass ? NormalColor.canvas : NormalColor.text))
                 .frame(width: 156, height: 26)
-                .background(store.holdBypass ? TeColor.text : Color.clear)
-                .overlay(Rectangle().strokeBorder(store.holdBypass ? TeColor.text : TeColor.faint, lineWidth: 1))
+                .background(store.holdBypass ? NormalColor.text : Color.clear)
+                .overlay(Rectangle().strokeBorder(store.holdBypass ? NormalColor.text : NormalColor.faint, lineWidth: 1))
                 .opacity(!engineReady || store.settings.bypass ? 0.45 : 1)
                 .contentShape(Rectangle())
                 .gesture(
@@ -899,9 +880,9 @@ struct TeRootView: View {
 
 // MARK: - Engine Status Screen (Offline / No Permission / Error)
 
-struct TeEngineScreen: View {
+struct NormalEngineScreen: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
 
     private enum Mode { case offline, permission, error }
 
@@ -915,52 +896,52 @@ struct TeEngineScreen: View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 Text("Audio engine")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.text)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.text)
                 Text(mode == .offline ? "Stopped" : (mode == .permission ? "Waiting for permission" : "Stopped with an error"))
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
                 Spacer()
             }
             .padding(.horizontal, 24)
             .frame(height: 40)
-            .overlay(alignment: .bottom) { Rectangle().fill(TeColor.line).frame(height: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(NormalColor.line).frame(height: 1) }
 
             Spacer()
 
             VStack(spacing: 16) {
-                TePictogram(kind: mode == .offline ? .plug : (mode == .permission ? .lock : .warn), color: TeColor.dim)
+                NormalPictogram(kind: mode == .offline ? .plug : (mode == .permission ? .lock : .warn), color: NormalColor.dim)
                 Text(mode == .offline ? "eqx isn't running" : (mode == .permission ? "eqx can't hear your Mac's audio yet" : "eqx stopped with an error"))
-                    .font(TeFont.big)
-                    .foregroundStyle(TeColor.text)
+                    .font(NormalFont.big)
+                    .foregroundStyle(NormalColor.text)
                 Text(mode == .offline
                      ? "The audio engine is stopped, so sound goes straight to your output with no EQ or effects."
                      : (mode == .permission
                         ? "Allow eqx in System Settings › Privacy & Security › Screen & System Audio Recording. eqx only processes audio on this Mac and never records it."
                         : "The output device went away while eqx was using it. Sound is playing without EQ until eqx restarts."))
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.mid)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.mid)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 520)
 
                 HStack(spacing: 8) {
                     if mode == .offline {
-                        TeButton(title: "Start eqx", isOn: true, hasLed: true, ledOn: true) {
+                        NormalButton(title: "Start eqx", isOn: true, hasLed: true, ledOn: true) {
                             store.perform(.startDaemon)
                         }
                     } else if mode == .permission {
-                        TeButton(title: "Open System Settings", isOn: true) {
+                        NormalButton(title: "Open System Settings", isOn: true) {
                             store.perform(.openPrivacySettings)
                         }
-                        TeButton(title: "Check again") {
+                        NormalButton(title: "Check again") {
                             store.refreshAll()
                         }
                     } else {
-                        TeButton(title: "Restart eqx", isOn: true) {
+                        NormalButton(title: "Restart eqx", isOn: true) {
                             store.perform(.restartDaemon)
                         }
                         if let msg = store.engine.message, !msg.isEmpty {
-                            TeButton(title: "Copy error details") {
+                            NormalButton(title: "Copy error details") {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(msg, forType: .string)
                                 ui.showToast("Error details copied")
@@ -971,8 +952,8 @@ struct TeEngineScreen: View {
 
                 if mode == .error, let msg = store.engine.message, !msg.isEmpty {
                     Text(msg)
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 520)
                 }

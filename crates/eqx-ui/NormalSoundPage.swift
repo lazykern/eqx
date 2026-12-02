@@ -1,14 +1,14 @@
 import AppKit
 import SwiftUI
 
-struct TeSoundPage: View {
+struct NormalSoundPage: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var narrow: Bool
     var wide: Bool
 
     @AppStorage("teShowGrid") private var showGrid = true
-    @State private var typePickerAnchor = TeAnchorRef()
+    @State private var showTypePicker = false
 
     private var mode: SoundMode { store.eqType.soundMode }
 
@@ -16,10 +16,10 @@ struct TeSoundPage: View {
         let inset: CGFloat = narrow ? 18 : 24
         VStack(spacing: 0) {
             subBar(inset: inset)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             infoBar(inset: inset)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             GeometryReader { geo in
                 let avail = max(240, geo.size.height)
@@ -27,41 +27,41 @@ struct TeSoundPage: View {
                     if ui.paramViewMode == .table {
                         let gh = (avail * 0.55).rounded()
                         VStack(spacing: 0) {
-                            TeEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: true, showGrid: showGrid, narrow: narrow, inset: inset)
+                            NormalEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: true, showGrid: showGrid, narrow: narrow, inset: inset)
                                 .frame(height: gh)
-                            TeParametricTable(store: store, dbRange: ui.dbRange, narrow: narrow, inset: inset)
+                            NormalParametricTable(store: store, dbRange: ui.dbRange, narrow: narrow, inset: inset)
                                 .frame(height: avail - gh)
                         }
                     } else {
                         let ih: CGFloat = 104
                         VStack(spacing: 0) {
-                            TeEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: true, showGrid: showGrid, narrow: narrow, inset: inset)
+                            NormalEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: true, showGrid: showGrid, narrow: narrow, inset: inset)
                                 .frame(height: max(120, avail - ih))
-                            TeParametricInspector(store: store, ui: ui, narrow: narrow, inset: inset)
+                            NormalParametricInspector(store: store, ui: ui, narrow: narrow, inset: inset)
                                 .frame(height: ih)
                         }
                     }
                 } else if mode == .graphic {
                     let bh = min(368, max(180, avail - 130))
                     VStack(spacing: 0) {
-                        TeEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: false, showGrid: showGrid, narrow: narrow, inset: inset)
+                        NormalEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: false, showGrid: showGrid, narrow: narrow, inset: inset)
                             .frame(height: max(110, avail - bh))
-                        TeGraphicBars(store: store, ui: ui, narrow: narrow, inset: inset, height: bh)
+                        NormalGraphicBars(store: store, ui: ui, narrow: narrow, inset: inset, height: bh)
                             .frame(height: bh)
                     }
                 } else {
                     let ch = min(300, max(160, avail - 140))
                     VStack(spacing: 0) {
-                        TeEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: false, showGrid: showGrid, narrow: narrow, inset: inset)
+                        NormalEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: false, showGrid: showGrid, narrow: narrow, inset: inset)
                             .frame(height: max(120, avail - ch))
-                        TeToneDials(store: store, inset: inset, height: ch)
+                        NormalToneDials(store: store, inset: inset, height: ch)
                             .frame(height: ch)
                     }
                 }
             }
         }
         .onChange(of: ui.openTypePickerTrigger) { _, _ in
-            openTypePicker()
+            if store.connected { showTypePicker.toggle() }
         }
     }
 
@@ -70,7 +70,7 @@ struct TeSoundPage: View {
     private func subBar(inset: CGFloat) -> some View {
         HStack(spacing: narrow ? 12 : 18) {
             let eqOn = !store.settings.eq_bypass
-            TeButton(title: eqOn ? "EQ on" : "EQ off", isOn: eqOn, hasLed: true, ledOn: eqOn, small: true,
+            NormalButton(title: eqOn ? "EQ on" : "EQ off", isOn: eqOn, hasLed: true, ledOn: eqOn, small: true,
                      disabled: !store.canToggleProcessingStages, helpText: "Bypass only the EQ, keeping its settings") {
                 store.setEqEnabled(!eqOn)
             }
@@ -79,22 +79,24 @@ struct TeSoundPage: View {
 
             HStack(spacing: 10) {
                 Text("EQ type")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
                     .fixedSize()
                 Text(store.eqType.label)
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.text)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.text)
                     .frame(minWidth: 84, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
-                TeButton(title: "Change…", small: true, disabled: !store.connected, helpText: "Change which EQ type plays") {
-                    openTypePicker()
+                NormalButton(title: "Change…", isOn: showTypePicker, small: true, disabled: !store.connected, helpText: "Change which EQ type plays") {
+                    showTypePicker.toggle()
                 }
-                .background(TeWindowRectReader(anchor: typePickerAnchor))
+                .popover(isPresented: $showTypePicker, arrowEdge: .bottom) {
+                    eqTypePopover
+                }
                 if (store.settings.bypass || store.deviceBypass) && store.connected {
                     Text("(\(store.eqOffReason))")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                         .lineLimit(1)
                 }
             }
@@ -115,44 +117,38 @@ struct TeSoundPage: View {
                         var p = Path()
                         p.move(to: CGPoint(x: 0, y: size.height / 2))
                         p.addLine(to: CGPoint(x: size.width, y: size.height / 2))
-                        ctx.stroke(p, with: .color(TeColor.corrStroke), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                        ctx.stroke(p, with: .color(NormalColor.corrStroke), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                     }
                     .frame(width: 22, height: 4)
                     Text((store.settings.activeCorrection != nil) ? "Headphone correction" : "No headphone correction")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                         .lineLimit(1)
                 }
             }
 
             if mode == .parametric {
                 HStack(spacing: 6) {
-                    Text("View").font(TeFont.body).foregroundStyle(TeColor.dim)
-                    TeButton(title: "Chips", isOn: ui.paramViewMode == .chips, small: true, width: 58) {
+                    Text("View").font(NormalFont.body).foregroundStyle(NormalColor.dim)
+                    NormalButton(title: "Chips", isOn: ui.paramViewMode == .chips, small: true, width: 58) {
                         ui.paramViewMode = .chips
                     }
-                    TeButton(title: "Table", isOn: ui.paramViewMode == .table, small: true, width: 58) {
+                    NormalButton(title: "Table", isOn: ui.paramViewMode == .table, small: true, width: 58) {
                         ui.paramViewMode = .table
                     }
                 }
             }
 
-            TeDropdownButton(
-                title: "Graph range",
-                items: {
-                    [6.0, 12.0, 24.0].map { r in
-                        TeDropdownItem(label: "±\(Int(r)) dB", value: "\(Int(r))", isSelected: abs(ui.dbRange - r) < 0.1)
+            NormalMenuButton {
+                ForEach([6.0, 12.0, 24.0], id: \.self) { r in
+                    NormalMenuOption(title: "±\(Int(r)) dB", isSelected: abs(ui.dbRange - r) < 0.1) {
+                        ui.dbRange = r
                     }
-                },
-                menuWidth: 180
-            ) { val in
-                if let r = Double(val) {
-                    ui.dbRange = r
                 }
             } label: {
                 Text("\(narrow ? "" : "Graph range ")±\(Int(ui.dbRange)) dB")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.text)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.text)
                     .lineLimit(1)
             }
         }
@@ -162,11 +158,11 @@ struct TeSoundPage: View {
 
     private func statusTag(_ text: String) -> some View {
         Text(text)
-            .font(TeFont.body)
-            .foregroundStyle(TeColor.text)
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.text)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
-            .background(TeColor.faint)
+            .background(NormalColor.faint)
     }
 
     // MARK: - Mode Info Bar (40px)
@@ -177,17 +173,17 @@ struct TeSoundPage: View {
             Text(uncompGraphic
                  ? "Match sliders exactly is off, so neighbouring bands add up."
                  : "Only the selected EQ plays. The others keep their settings.")
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.mid)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.mid)
                 .lineLimit(1)
             Spacer(minLength: 8)
             if uncompGraphic {
-                TeButton(title: "Change in Settings", small: true) {
+                NormalButton(title: "Change in Settings", small: true) {
                     NotificationCenter.default.post(name: .eqxOpenSettings, object: nil)
                 }
             }
             if mode != .parametric {
-                TeButton(
+                NormalButton(
                     title: "Copy to Parametric",
                     small: true,
                     helpText: "Copies the current bands into Parametric and switches to it. \(store.eqType.label) stays as it is."
@@ -200,41 +196,67 @@ struct TeSoundPage: View {
         .frame(height: 40)
     }
 
-    private func openTypePicker() {
-        guard store.connected else { return }
-        let (rect, win) = typePickerAnchor.screenRect()
-        guard rect.width > 0 else { return }
-        let items = EqType.pickerOrder.map { t in
-            TeDropdownItem(
-                label: t.label,
-                value: t.rawValue,
-                description: t.pickerDescription,
-                note: store.isEqTypeFlat(t) ? "flat" : nil,
-                isSelected: t == store.eqType
-            )
-        }
-        TeDropdownCoordinator.shared.show(
-            anchorRectInScreen: rect,
-            hostWindow: win,
-            title: "EQ type",
-            items: items,
-            width: 340,
-            labelColumnWidth: 92,
-            useCheckmark: true,
-            footerText: "Each type keeps its own settings. Only the selected one plays."
-        ) { val in
-            if let t = EqType(rawValue: val) {
-                store.setEqType(t)
+    private var eqTypePopover: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("EQ TYPE")
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
+
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(EqType.pickerOrder, id: \.self) { t in
+                    let isSelected = t == store.eqType
+                    Button {
+                        store.setEqType(t)
+                        showTypePicker = false
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(NormalColor.text)
+                                .opacity(isSelected ? 1 : 0)
+                                .frame(width: 12)
+                            Text(t.label)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.text)
+                                .frame(width: 92, alignment: .leading)
+                            Text(t.pickerDescription)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.dim)
+                            Spacer(minLength: 10)
+                            if store.isEqTypeFlat(t) {
+                                Text("flat")
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.dim)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(isSelected ? NormalColor.sel : Color.clear)
+                        .overlay(Rectangle().strokeBorder(isSelected ? NormalColor.dim : NormalColor.line, lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+
+            Rectangle().fill(NormalColor.line).frame(height: 1)
+
+            Text("Each type keeps its own settings. Only the selected one plays.")
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(12)
+        .frame(width: 360)
+        .background(NormalColor.canvas)
     }
 }
 
 // MARK: - Graph View
 
-struct TeEqGraphView: View {
+struct NormalEqGraphView: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var dbRange: Double
     var interactive: Bool
     var showGrid: Bool
@@ -308,7 +330,7 @@ struct TeEqGraphView: View {
                 ZStack(alignment: .topTrailing) {
                     ForEach(ticks, id: \.self) { v in
                         Text("\(v > 0 ? "+" : (v < 0 ? "−" : ""))\(Int(abs(v).rounded())) dB")
-                            .font(TeFont.body)
+                            .font(NormalFont.body)
                             .foregroundStyle(Color(hex: 0x7E7E85))
                             .position(x: gutterW - 28, y: yOf(v, ph))
                     }
@@ -341,26 +363,26 @@ struct TeEqGraphView: View {
 
                     if !interactive && store.eqType.graphicCount != nil && ui.graphicHintUntil > Date() {
                         Text("Frequencies are fixed in Graphic. Use Copy to Parametric to move bands.")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.text)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.text)
                             .padding(.horizontal, 10)
                             .frame(height: 22)
-                            .background(TeColor.canvas)
-                            .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                            .background(NormalColor.canvas)
+                            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                             .position(x: pw / 2, y: 37)
                     }
 
                     if store.deviceBypass {
                         Text("eqx is off for \(store.currentOutputName). Sound plays unprocessed.")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.mid)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.mid)
                             .position(x: pw / 2, y: ph / 2 - 12)
                     }
                 }
                 .frame(width: pw, height: ph)
                 .coordinateSpace(name: "plot")
-                .background(TeColor.canvas)
-                .overlay(Rectangle().strokeBorder(TeColor.line, lineWidth: 1))
+                .background(NormalColor.canvas)
+                .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .onChanged { value in
@@ -374,15 +396,15 @@ struct TeEqGraphView: View {
                 // X-axis
                 ZStack(alignment: .topLeading) {
                     ForEach(axisLabels, id: \.self) { f in
-                        Text(TeFormat.hzShort(f))
-                            .font(TeFont.body)
+                        Text(NormalFormat.hzShort(f))
+                            .font(NormalFont.body)
                             .foregroundStyle(Color(hex: 0x7E7E85))
                             .position(x: xOf(f, pw), y: 8)
                     }
                     HStack {
                         Spacer()
                         Text("Hz")
-                            .font(TeFont.body)
+                            .font(NormalFont.body)
                             .foregroundStyle(Color(hex: 0x7E7E85))
                     }
                 }
@@ -403,21 +425,21 @@ struct TeEqGraphView: View {
                 var p = Path()
                 p.move(to: CGPoint(x: x, y: 0))
                 p.addLine(to: CGPoint(x: x, y: h))
-                ctx.stroke(p, with: .color(TeColor.grid), lineWidth: 1)
+                ctx.stroke(p, with: .color(NormalColor.grid), lineWidth: 1)
             }
             for v in ticks {
                 let y = yOf(v, h).rounded() + 0.5
                 var p = Path()
                 p.move(to: CGPoint(x: 0, y: y))
                 p.addLine(to: CGPoint(x: w, y: y))
-                ctx.stroke(p, with: .color(v == 0 ? TeColor.gridZero : TeColor.grid), lineWidth: 1)
+                ctx.stroke(p, with: .color(v == 0 ? NormalColor.gridZero : NormalColor.grid), lineWidth: 1)
             }
         } else {
             let y0 = yOf(0, h).rounded() + 0.5
             var p = Path()
             p.move(to: CGPoint(x: 0, y: y0))
             p.addLine(to: CGPoint(x: w, y: y0))
-            ctx.stroke(p, with: .color(TeColor.gridZero), lineWidth: 1)
+            ctx.stroke(p, with: .color(NormalColor.gridZero), lineWidth: 1)
         }
 
         // Spectrum bars
@@ -430,8 +452,8 @@ struct TeEqGraphView: View {
                 let norm = min(max((db + 60.0) / 60.0, 0.0), 1.0)
                 let bh = CGFloat(norm) * h * 0.42
                 if bh > 1 {
-                    ctx.fill(Path(CGRect(x: x - 2.5, y: h - bh, width: 5, height: bh)), with: .color(TeColor.faint.opacity(0.35)))
-                    ctx.fill(Path(CGRect(x: x - 2.5, y: h - bh, width: 5, height: 2)), with: .color(TeColor.faint.opacity(0.90)))
+                    ctx.fill(Path(CGRect(x: x - 2.5, y: h - bh, width: 5, height: bh)), with: .color(NormalColor.faint.opacity(0.35)))
+                    ctx.fill(Path(CGRect(x: x - 2.5, y: h - bh, width: 5, height: 2)), with: .color(NormalColor.faint.opacity(0.90)))
                 }
             }
         }
@@ -446,7 +468,7 @@ struct TeEqGraphView: View {
                 let pt = CGPoint(x: CGFloat(i) / CGFloat(nPts - 1) * w, y: yOf(g.clamped(to: -dbRange * 1.25...dbRange * 1.25), h))
                 if i == 0 { cp.move(to: pt) } else { cp.addLine(to: pt) }
             }
-            ctx.stroke(cp, with: .color(bypass ? TeColor.faint : TeColor.corrStroke), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+            ctx.stroke(cp, with: .color(bypass ? NormalColor.faint : NormalColor.corrStroke), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
         }
 
         // Main EQ curve
@@ -462,9 +484,9 @@ struct TeEqGraphView: View {
         fill.addLine(to: CGPoint(x: 0, y: yOf(0, h)))
         fill.closeSubpath()
         if !eqBypassed {
-            ctx.fill(fill, with: .color(TeColor.text.opacity(0.06)))
+            ctx.fill(fill, with: .color(NormalColor.text.opacity(0.06)))
         }
-        ctx.stroke(line, with: .color(eqBypassed ? Color(hex: 0x55555B) : TeColor.text), lineWidth: 2)
+        ctx.stroke(line, with: .color(eqBypassed ? Color(hex: 0x55555B) : NormalColor.text), lineWidth: 2)
     }
 
     @ViewBuilder
@@ -481,12 +503,12 @@ struct TeEqGraphView: View {
 
             Path { p in
                 p.move(to: CGPoint(x: bx, y: 0)); p.addLine(to: CGPoint(x: bx, y: ph))
-            }.stroke(TeColor.param(.blue), lineWidth: 1)
+            }.stroke(NormalColor.param(.blue), lineWidth: 1)
 
             if b.kind.hasGain {
                 Path { p in
                     p.move(to: CGPoint(x: 0, y: by)); p.addLine(to: CGPoint(x: pw, y: by))
-                }.stroke(TeColor.param(.green).opacity(0.8), lineWidth: 1)
+                }.stroke(NormalColor.param(.green).opacity(0.8), lineWidth: 1)
             }
 
             Path { p in
@@ -494,7 +516,7 @@ struct TeEqGraphView: View {
                 p.addLine(to: CGPoint(x: bx - bw, y: by + 27))
                 p.addLine(to: CGPoint(x: bx + bw, y: by + 27))
                 p.addLine(to: CGPoint(x: bx + bw, y: by + 22))
-            }.stroke(TeColor.param(.white), lineWidth: 1)
+            }.stroke(NormalColor.param(.white), lineWidth: 1)
         }
 
         // Clamped numbered nodes
@@ -507,15 +529,15 @@ struct TeEqGraphView: View {
 
             ZStack {
                 RoundedRectangle(cornerRadius: b.role != .none ? 10 : 2)
-                    .fill(isSel ? TeColor.text : TeColor.canvas)
+                    .fill(isSel ? NormalColor.text : NormalColor.canvas)
                     .frame(width: 20, height: 20)
                     .overlay(
                         RoundedRectangle(cornerRadius: b.role != .none ? 10 : 2)
-                            .strokeBorder(TeColor.text, lineWidth: 1.5)
+                            .strokeBorder(NormalColor.text, lineWidth: 1.5)
                     )
                 Text("\(idx + 1)")
-                    .font(TeFont.body)
-                    .foregroundStyle(isSel ? TeColor.canvas : TeColor.text)
+                    .font(NormalFont.body)
+                    .foregroundStyle(isSel ? NormalColor.canvas : NormalColor.text)
             }
             .frame(width: 38, height: 38)
             .contentShape(Circle())
@@ -578,15 +600,15 @@ struct TeEqGraphView: View {
             .help("Drag to move · Scroll for Q · ⌥-drag for fine control\nDouble-click to set gain to 0 dB")
 
             if rawY < 13 || rawY > ph - 13 {
-                Text(TeFormat.db(b.gain_db))
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.mid)
+                Text(NormalFormat.db(b.gain_db))
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.mid)
                     .position(x: min(pw - 30, x + 36), y: y)
             }
             if b.channel != .Stereo {
                 Text(b.channel.shortLabel)
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.mid)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.mid)
                     .position(x: min(pw - 20, x + 22), y: min(ph - 10, y + 16))
             }
         }
@@ -597,19 +619,19 @@ struct TeEqGraphView: View {
             let x = xOf(b.freq, pw).clamped(to: 40...max(40, pw - 90))
             let y = yOf(b.kind.hasGain ? b.gain_db : 0.0, ph).clamped(to: 24...max(24, ph - 20))
             HStack(spacing: 8) {
-                Text(TeFormat.hz(b.freq)).foregroundStyle(TeColor.param(.blue))
+                Text(NormalFormat.hz(b.freq)).foregroundStyle(NormalColor.param(.blue))
                 if b.kind.hasGain {
-                    Text(TeFormat.db(b.gain_db)).foregroundStyle(TeColor.param(.green))
+                    Text(NormalFormat.db(b.gain_db)).foregroundStyle(NormalColor.param(.green))
                 }
                 if b.kind != .LowShelf && b.kind != .HighShelf {
-                    Text(String(format: "Q %.2f", b.q)).foregroundStyle(TeColor.param(.white))
+                    Text(String(format: "Q %.2f", b.q)).foregroundStyle(NormalColor.param(.white))
                 }
             }
-            .font(TeFont.body)
+            .font(NormalFont.body)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(TeColor.canvas)
-            .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+            .background(NormalColor.canvas)
+            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
             .position(x: x + 48, y: max(18, y - 24))
             .allowsHitTesting(false)
         }
@@ -618,7 +640,7 @@ struct TeEqGraphView: View {
         HStack {
             Spacer()
             Text(bands.isEmpty ? "No bands. Double-click the graph to add one." : (narrow ? "Drag points. Double-click to add." : "Drag a point to move it. Double-click to add a band."))
-                .font(TeFont.body)
+                .font(NormalFont.body)
                 .foregroundStyle(Color(hex: 0x7E7E85))
                 .padding(.trailing, 12)
                 .padding(.top, 8)
@@ -629,12 +651,12 @@ struct TeEqGraphView: View {
 
 // MARK: - Simple Tone Dials
 
-struct TeToneDials: View {
+struct NormalToneDials: View {
     @Bindable var store: EqxStore
     var inset: CGFloat
     var height: CGFloat
 
-    private let roles: [(String, TeColor.Role, FilterType, Double)] = [
+    private let roles: [(String, NormalColor.Role, FilterType, Double)] = [
         ("Bass", .blue, .LowShelf, 100),
         ("Mids", .green, .Peak, 1000),
         ("Treble", .white, .HighShelf, 8000),
@@ -648,13 +670,13 @@ struct TeToneDials: View {
                 let band = i < store.settings.bands.count
                     ? store.settings.bands[i]
                     : BandParams(kind: roles[i].2, freq: roles[i].3, gain_db: 0, q: 0.71)
-                let col = TeColor.param(roles[i].1)
+                let col = NormalColor.param(roles[i].1)
                 dialColumn(index: i, name: roles[i].0, band: band, color: col, small: small, scale: scale)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .padding(.horizontal, inset)
-        .overlay(alignment: .top) { Rectangle().fill(TeColor.line).frame(height: 1).padding(.horizontal, inset) }
+        .overlay(alignment: .top) { Rectangle().fill(NormalColor.line).frame(height: 1).padding(.horizontal, inset) }
     }
 
     private func dialColumn(index: Int, name: String, band: BandParams, color: Color, small: Bool, scale: CGFloat) -> some View {
@@ -662,7 +684,7 @@ struct TeToneDials: View {
         let w = (140 * min(1, scale)).rounded()
         let h = (130 * min(1, scale)).rounded()
         return VStack(spacing: 6) {
-            Text(name).font(TeFont.big).foregroundStyle(TeColor.text)
+            Text(name).font(NormalFont.big).foregroundStyle(NormalColor.text)
 
             ZStack {
                 Canvas { ctx, size in
@@ -672,7 +694,7 @@ struct TeToneDials: View {
                     let lw = 9 * sc
                     var track = Path()
                     track.addArc(center: center, radius: r, startAngle: .degrees(-225), endAngle: .degrees(45), clockwise: false)
-                    ctx.stroke(track, with: .color(TeColor.meterOff), style: StrokeStyle(lineWidth: lw, lineCap: .butt))
+                    ctx.stroke(track, with: .color(NormalColor.meterOff), style: StrokeStyle(lineWidth: lw, lineCap: .butt))
 
                     if abs(band.gain_db) > 0.01 {
                         var active = Path()
@@ -687,13 +709,13 @@ struct TeToneDials: View {
 
                     let innerR = 36 * sc
                     ctx.stroke(Path(ellipseIn: CGRect(x: center.x - innerR, y: center.y - innerR, width: innerR * 2, height: innerR * 2)),
-                               with: .color(TeColor.gridZero), lineWidth: 2 * sc)
+                               with: .color(NormalColor.gridZero), lineWidth: 2 * sc)
 
                     let rad = (angle - 90) * .pi / 180.0
                     var needle = Path()
                     needle.move(to: CGPoint(x: center.x + cos(rad) * 26 * sc, y: center.y + sin(rad) * 26 * sc))
                     needle.addLine(to: CGPoint(x: center.x + cos(rad) * 36 * sc, y: center.y + sin(rad) * 36 * sc))
-                    ctx.stroke(needle, with: .color(TeColor.text), lineWidth: 2 * sc)
+                    ctx.stroke(needle, with: .color(NormalColor.text), lineWidth: 2 * sc)
                 }
             }
             .frame(width: w, height: h)
@@ -710,10 +732,10 @@ struct TeToneDials: View {
                 TapGesture(count: 2).onEnded { setGain(index: index, gain: 0.0, recordUndo: true) }
             )
 
-            TeValueControl(
-                displayText: TeFormat.db(band.gain_db),
+            NormalValueControl(
+                displayText: NormalFormat.db(band.gain_db),
                 editInitialText: String(format: "%.1f", band.gain_db),
-                font: TeFont.big,
+                font: NormalFont.big,
                 color: color,
                 onBeginUndo: { store.beginUndoGroup() },
                 onDeltaSteps: { steps in
@@ -730,9 +752,9 @@ struct TeToneDials: View {
             )
 
             if !small {
-                Text("\(band.kind.shortLabel) at \(TeFormat.hz(band.freq))")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.mid)
+                Text("\(band.kind.shortLabel) at \(NormalFormat.hz(band.freq))")
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.mid)
             }
         }
     }
@@ -751,9 +773,9 @@ struct TeToneDials: View {
 
 // MARK: - Graphic LED Faders (10 / 15 / 31)
 
-struct TeGraphicBars: View {
+struct NormalGraphicBars: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var narrow: Bool
     var inset: CGFloat
     var height: CGFloat
@@ -787,13 +809,13 @@ struct TeGraphicBars: View {
                 let barH = CGFloat(half * 2) * (sh + 2.0) + 2.0
 
                 VStack(spacing: 0) {
-                    Text(n == 10 ? TeFormat.db(g) : TeFormat.db(g, unit: false))
-                        .font(TeFont.body)
-                        .foregroundStyle(sel ? TeColor.param(.green) : TeColor.text)
+                    Text(n == 10 ? NormalFormat.db(g) : NormalFormat.db(g, unit: false))
+                        .font(NormalFont.body)
+                        .foregroundStyle(sel ? NormalColor.param(.green) : NormalColor.text)
                         .lineLimit(1)
                         .fixedSize(horizontal: n == 31 && (hover || sel), vertical: false)
                         .padding(.horizontal, hover && n == 31 ? 3 : 0)
-                        .background(hover && n == 31 ? TeColor.canvas : Color.clear)
+                        .background(hover && n == 31 ? NormalColor.canvas : Color.clear)
                         .frame(height: 20)
                         .opacity(showVal ? 1 : 0)
 
@@ -806,7 +828,7 @@ struct TeGraphicBars: View {
                                     let gq = Int((g / step).rounded())
                                     let lit = (g > 0 && s > 0 && s <= gq) || (g < 0 && s < 0 && s >= gq)
                                     Rectangle()
-                                        .fill(lit ? (sel ? TeColor.param(.green) : TeColor.text) : TeColor.meterOff)
+                                        .fill(lit ? (sel ? NormalColor.param(.green) : NormalColor.text) : NormalColor.meterOff)
                                         .frame(width: fw, height: sh)
                                 }
                             }
@@ -845,13 +867,13 @@ struct TeGraphicBars: View {
                     }
                     .frame(maxHeight: .infinity)
 
-                    Text(n == 10 ? TeFormat.hz(b.freq) : TeFormat.hzShort(b.freq))
-                        .font(TeFont.body)
-                        .foregroundStyle(sel ? TeColor.param(.blue) : TeColor.mid)
+                    Text(n == 10 ? NormalFormat.hz(b.freq) : NormalFormat.hzShort(b.freq))
+                        .font(NormalFont.body)
+                        .foregroundStyle(sel ? NormalColor.param(.blue) : NormalColor.mid)
                         .lineLimit(1)
                         .fixedSize(horizontal: n == 31 && (hover || sel), vertical: false)
                         .padding(.horizontal, hover && n == 31 ? 3 : 0)
-                        .background(hover && n == 31 ? TeColor.canvas : Color.clear)
+                        .background(hover && n == 31 ? NormalColor.canvas : Color.clear)
                         .padding(.top, 6)
                         .frame(height: 20)
                         .opacity(showLabel ? 1 : 0)
@@ -859,11 +881,11 @@ struct TeGraphicBars: View {
                     if tot {
                         Group {
                             if diff >= 0.5 && showVal {
-                                Text((n == 10 && !narrow ? "actual " : "") + TeFormat.db(actualCurve, unit: false))
-                                    .font(TeFont.body)
-                                    .foregroundStyle((actualCurve - g > 3.0) ? TeColor.over : TeColor.mid)
+                                Text((n == 10 && !narrow ? "actual " : "") + NormalFormat.db(actualCurve, unit: false))
+                                    .font(NormalFont.body)
+                                    .foregroundStyle((actualCurve - g > 3.0) ? NormalColor.over : NormalColor.mid)
                                     .lineLimit(1)
-                                    .help("Actual curve at \(TeFormat.hz(b.freq)): \(TeFormat.db(actualCurve))\nNeighbouring bands overlap, so the curve can differ from the slider.")
+                                    .help("Actual curve at \(NormalFormat.hz(b.freq)): \(NormalFormat.db(actualCurve))\nNeighbouring bands overlap, so the curve can differ from the slider.")
                             } else {
                                 Color.clear
                             }
@@ -877,19 +899,19 @@ struct TeGraphicBars: View {
                 .zIndex(hover ? 10 : (sel ? 5 : 0))
                 .onHover { inside in hoveredIdx = inside ? idx : (hoveredIdx == idx ? nil : hoveredIdx) }
                 .onTapGesture { ui.selectedGraphicIndex = idx }
-                .help("\(TeFormat.hz(b.freq))  \(TeFormat.db(g))\nDrag bar to change\nDouble-click bar to reset")
+                .help("\(NormalFormat.hz(b.freq))  \(NormalFormat.db(g))\nDrag bar to change\nDouble-click bar to reset")
             }
         }
         .padding(.horizontal, inset)
-        .overlay(alignment: .top) { Rectangle().fill(TeColor.line).frame(height: 1).padding(.horizontal, inset) }
+        .overlay(alignment: .top) { Rectangle().fill(NormalColor.line).frame(height: 1).padding(.horizontal, inset) }
     }
 }
 
 // MARK: - Parametric Inspector & Band Strip
 
-struct TeParametricInspector: View {
+struct NormalParametricInspector: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var narrow: Bool
     var inset: CGFloat
 
@@ -900,9 +922,9 @@ struct TeParametricInspector: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
             bandStrip
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
             inspectorBar
         }
     }
@@ -917,22 +939,22 @@ struct TeParametricInspector: View {
                     } label: {
                         HStack(spacing: 8) {
                             Text(b.role == .none ? "\(idx + 1)" : b.role.rawValue.capitalized)
-                                .font(TeFont.body)
-                                .foregroundStyle(sel ? TeColor.text : TeColor.mid)
-                            TePictogram(kind: .filter(b.kind), color: TeColor.dim)
-                            Text(TeFormat.hz(b.freq))
-                                .font(TeFont.body)
-                                .foregroundStyle(TeColor.text)
+                                .font(NormalFont.body)
+                                .foregroundStyle(sel ? NormalColor.text : NormalColor.mid)
+                            NormalPictogram(kind: .filter(b.kind), color: NormalColor.dim)
+                            Text(NormalFormat.hz(b.freq))
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.text)
                             if b.kind.hasGain {
-                                Text(TeFormat.db(b.gain_db))
-                                    .font(TeFont.body)
-                                    .foregroundStyle(TeColor.mid)
+                                Text(NormalFormat.db(b.gain_db))
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.mid)
                             }
                         }
                         .padding(.horizontal, 10)
                         .frame(height: 30)
-                        .background(sel ? TeColor.sel : Color.clear)
-                        .overlay(Rectangle().strokeBorder(sel ? TeColor.text : TeColor.faint, lineWidth: 1))
+                        .background(sel ? NormalColor.sel : Color.clear)
+                        .overlay(Rectangle().strokeBorder(sel ? NormalColor.text : NormalColor.faint, lineWidth: 1))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -942,12 +964,12 @@ struct TeParametricInspector: View {
                     addSmartBand()
                 } label: {
                     HStack(spacing: 7) {
-                        TePictogram(kind: .plus, color: TeColor.text)
-                        Text("Add band").font(TeFont.body).foregroundStyle(TeColor.text)
+                        NormalPictogram(kind: .plus, color: NormalColor.text)
+                        Text("Add band").font(NormalFont.body).foregroundStyle(NormalColor.text)
                     }
                     .padding(.horizontal, 10)
                     .frame(height: 30)
-                    .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                    .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -966,68 +988,58 @@ struct TeParametricInspector: View {
                 if !narrow {
                     col(label: "Selected", width: 96) {
                         Text(b.role == .none ? "Band \(idx + 1)" : b.role.rawValue.capitalized)
-                            .font(TeFont.big)
-                            .foregroundStyle(TeColor.text)
+                            .font(NormalFont.big)
+                            .foregroundStyle(NormalColor.text)
                             .lineLimit(1)
                     }
                 }
 
                 col(label: "Type") {
-                    TeDropdownButton(
-                        title: "Filter type",
-                        items: {
-                            (FilterType.common + FilterType.advanced).map { t in
-                                TeDropdownItem(label: t.shortLabel, value: t.rawValue, isSelected: t == b.kind)
-                            }
-                        },
+                    NormalMenuButton(
                         width: 126,
                         small: true,
-                        menuWidth: 180,
                         disabled: b.role != .none
-                    ) { raw in
-                        if let t = FilterType(rawValue: raw) {
-                            store.mutate { s in
-                                if idx < s.bands.count { s.bands[idx].setKind(t) }
+                    ) {
+                        ForEach(FilterType.common + FilterType.advanced, id: \.self) { t in
+                            NormalMenuOption(title: t.shortLabel, isSelected: t == b.kind) {
+                                store.mutate { s in
+                                    if idx < s.bands.count { s.bands[idx].setKind(t) }
+                                }
                             }
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            TePictogram(kind: .filter(b.kind), color: TeColor.dim)
-                            Text(b.kind.shortLabel).font(TeFont.body).foregroundStyle(TeColor.text).lineLimit(1)
+                            NormalPictogram(kind: .filter(b.kind), color: NormalColor.dim)
+                            Text(b.kind.shortLabel).font(NormalFont.body).foregroundStyle(NormalColor.text).lineLimit(1)
                         }
                         Spacer()
                     }
                 }
 
                 col(label: "Channel") {
-                    TeDropdownButton(
-                        title: "Channel",
-                        items: {
-                            ChannelMode.allCases.map { ch in
-                                TeDropdownItem(label: ch.rawValue, value: ch.rawValue, isSelected: ch == b.channel)
-                            }
-                        },
+                    NormalMenuButton(
                         width: 86,
-                        small: true,
-                        menuWidth: 140
-                    ) { raw in
-                        if let ch = ChannelMode(rawValue: raw) {
-                            store.mutate { s in
-                                if idx < s.bands.count { s.bands[idx].channel = ch }
+                        small: true
+                    ) {
+                        ForEach(ChannelMode.allCases, id: \.self) { ch in
+                            NormalMenuOption(title: ch.rawValue, isSelected: ch == b.channel) {
+                                store.mutate { s in
+                                    if idx < s.bands.count { s.bands[idx].channel = ch }
+                                }
                             }
                         }
                     } label: {
                         Text(b.channel == .Stereo ? "Both" : b.channel.rawValue)
-                            .font(TeFont.body).foregroundStyle(TeColor.text).lineLimit(1)
+                            .font(NormalFont.body).foregroundStyle(NormalColor.text).lineLimit(1)
                         Spacer()
                     }
                 }
 
                 col(label: "Frequency", width: 112) {
-                    TeValueControl(
-                        displayText: TeFormat.hz(b.freq),
+                    NormalValueControl(
+                        displayText: NormalFormat.hz(b.freq),
                         editInitialText: String(Int(b.freq.rounded())),
-                        color: TeColor.param(.blue),
+                        color: NormalColor.param(.blue),
                         onBeginUndo: { store.beginUndoGroup() },
                         onDeltaSteps: { steps in
                             store.mutate({ s in
@@ -1050,10 +1062,10 @@ struct TeParametricInspector: View {
 
                 col(label: "Gain", width: 112) {
                     if b.kind.hasGain {
-                        TeValueControl(
-                            displayText: TeFormat.db(b.gain_db),
+                        NormalValueControl(
+                            displayText: NormalFormat.db(b.gain_db),
                             editInitialText: String(format: "%.1f", b.gain_db),
-                            color: TeColor.param(.green),
+                            color: NormalColor.param(.green),
                             onBeginUndo: { store.beginUndoGroup() },
                             onDeltaSteps: { steps in
                                 store.mutate({ s in
@@ -1074,15 +1086,15 @@ struct TeParametricInspector: View {
                             }
                         )
                     } else {
-                        Text("None").font(TeFont.value).foregroundStyle(TeColor.dim)
+                        Text("None").font(NormalFont.value).foregroundStyle(NormalColor.dim)
                     }
                 }
 
                 col(label: "Q", width: 64) {
-                    TeValueControl(
+                    NormalValueControl(
                         displayText: String(format: "%.2f", b.q),
                         editInitialText: String(format: "%.2f", b.q),
-                        color: TeColor.param(.white),
+                        color: NormalColor.param(.white),
                         onBeginUndo: { store.beginUndoGroup() },
                         onDeltaSteps: { steps in
                             store.mutate({ s in
@@ -1106,13 +1118,13 @@ struct TeParametricInspector: View {
 
                 Spacer(minLength: 4)
 
-                TeButton(title: "Solo", isOn: isSolo, hasLed: true, ledOn: isSolo, width: 68) {
+                NormalButton(title: "Solo", isOn: isSolo, hasLed: true, ledOn: isSolo, width: 68) {
                     store.mutate { s in
                         s.solo_band = (s.solo_band == idx) ? nil : idx
                     }
                 }
 
-                TeButton(title: "Delete", disabled: b.role != .none) {
+                NormalButton(title: "Delete", disabled: b.role != .none) {
                     store.removeBand(at: idx)
                     store.selectedBandIndex = store.settings.bands.isEmpty ? nil : min(idx, store.settings.bands.count - 1)
                 }
@@ -1121,7 +1133,7 @@ struct TeParametricInspector: View {
             .frame(height: 57)
         } else {
             HStack {
-                Text("No band selected").font(TeFont.body).foregroundStyle(TeColor.dim)
+                Text("No band selected").font(NormalFont.body).foregroundStyle(NormalColor.dim)
                 Spacer()
             }
             .padding(.horizontal, inset)
@@ -1131,7 +1143,7 @@ struct TeParametricInspector: View {
 
     private func col<Content: View>(label: String, width: CGFloat? = nil, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(TeFont.body).foregroundStyle(TeColor.dim)
+            Text(label).font(NormalFont.body).foregroundStyle(NormalColor.dim)
             content()
         }
         .frame(width: width, alignment: .leading)
@@ -1157,7 +1169,7 @@ struct TeParametricInspector: View {
 
 // MARK: - Parametric Table View
 
-struct TeParametricTable: View {
+struct NormalParametricTable: View {
     @Bindable var store: EqxStore
     var dbRange: Double = 12.0
     var narrow: Bool
@@ -1165,7 +1177,7 @@ struct TeParametricTable: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
             HStack(spacing: 8) {
                 Text("On").frame(width: narrow ? 26 : 34, alignment: .leading)
                 Text("Band").frame(width: narrow ? 54 : 70, alignment: .leading)
@@ -1176,15 +1188,15 @@ struct TeParametricTable: View {
                 Text("Channel").frame(width: narrow ? 88 : 100, alignment: .leading)
                 Text("Solo").frame(width: narrow ? 40 : 70, alignment: .leading)
                 Spacer()
-                TeButton(title: "Add band", small: true) {
+                NormalButton(title: "Add band", small: true) {
                     store.addBand(BandParams(kind: .Peak, freq: 1000, gain_db: 0, q: 1.4))
                     store.selectedBandIndex = store.settings.bands.count - 1
                 }
             }
-            .font(TeFont.body)
-            .foregroundStyle(TeColor.dim)
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.dim)
             .frame(height: 30)
-            .overlay(alignment: .bottom) { Rectangle().fill(TeColor.line).frame(height: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(NormalColor.line).frame(height: 1) }
 
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -1198,49 +1210,44 @@ struct TeParametricTable: View {
                                     if idx < s.bands.count { s.bands[idx].enabled.toggle() }
                                 }
                             } label: {
-                                TeLed(on: b.enabled)
+                                NormalLed(on: b.enabled)
                                     .frame(width: narrow ? 26 : 34, height: 26, alignment: .leading)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
 
                             Text(b.role == .none ? "\(idx + 1)" : b.role.rawValue.capitalized)
-                                .font(TeFont.body)
-                                .foregroundStyle(sel ? TeColor.text : TeColor.mid)
+                                .font(NormalFont.body)
+                                .foregroundStyle(sel ? NormalColor.text : NormalColor.mid)
                                 .frame(width: narrow ? 54 : 70, alignment: .leading)
 
-                            TeDropdownButton(
-                                title: "Type of band \(idx + 1)",
-                                items: {
-                                    (FilterType.common + FilterType.advanced).map { t in
-                                        TeDropdownItem(label: t.shortLabel, value: t.rawValue, isSelected: t == b.kind)
-                                    }
-                                },
+                            NormalMenuButton(
                                 width: narrow ? 120 : 142,
                                 small: true,
-                                menuWidth: 180,
                                 disabled: b.role != .none
-                            ) { raw in
-                                if let t = FilterType(rawValue: raw) {
-                                    store.selectedBandIndex = idx
-                                    store.mutate { s in
-                                        if idx < s.bands.count { s.bands[idx].setKind(t) }
+                            ) {
+                                ForEach(FilterType.common + FilterType.advanced, id: \.self) { t in
+                                    NormalMenuOption(title: t.shortLabel, isSelected: t == b.kind) {
+                                        store.selectedBandIndex = idx
+                                        store.mutate { s in
+                                            if idx < s.bands.count { s.bands[idx].setKind(t) }
+                                        }
                                     }
                                 }
                             } label: {
                                 HStack(spacing: 6) {
-                                    TePictogram(kind: .filter(b.kind), color: TeColor.dim)
-                                    Text(b.kind.shortLabel).font(TeFont.body).foregroundStyle(TeColor.text).lineLimit(1)
+                                    NormalPictogram(kind: .filter(b.kind), color: NormalColor.dim)
+                                    Text(b.kind.shortLabel).font(NormalFont.body).foregroundStyle(NormalColor.text).lineLimit(1)
                                 }
                                 Spacer()
                             }
                             .frame(width: narrow ? 126 : 150, alignment: .leading)
 
-                            TeValueControl(
-                                displayText: TeFormat.hz(b.freq),
+                            NormalValueControl(
+                                displayText: NormalFormat.hz(b.freq),
                                 editInitialText: String(Int(b.freq.rounded())),
-                                font: TeFont.body,
-                                color: sel ? TeColor.param(.blue) : TeColor.mid,
+                                font: NormalFont.body,
+                                color: sel ? NormalColor.param(.blue) : NormalColor.mid,
                                 onBeginUndo: { store.selectedBandIndex = idx; store.beginUndoGroup() },
                                 onDeltaSteps: { steps in
                                     store.mutate({ s in
@@ -1261,11 +1268,11 @@ struct TeParametricTable: View {
                             .frame(width: narrow ? 86 : 110, alignment: .leading)
 
                             if b.kind.hasGain {
-                                TeValueControl(
-                                    displayText: TeFormat.db(b.gain_db),
+                                NormalValueControl(
+                                    displayText: NormalFormat.db(b.gain_db),
                                     editInitialText: String(format: "%.1f", b.gain_db),
-                                    font: TeFont.body,
-                                    color: sel ? TeColor.param(.green) : TeColor.mid,
+                                    font: NormalFont.body,
+                                    color: sel ? NormalColor.param(.green) : NormalColor.mid,
                                     onBeginUndo: { store.selectedBandIndex = idx; store.beginUndoGroup() },
                                     onDeltaSteps: { steps in
                                         store.mutate({ s in
@@ -1285,14 +1292,14 @@ struct TeParametricTable: View {
                                 )
                                 .frame(width: narrow ? 80 : 100, alignment: .leading)
                             } else {
-                                Text("None").font(TeFont.body).foregroundStyle(TeColor.dim).frame(width: narrow ? 80 : 100, alignment: .leading)
+                                Text("None").font(NormalFont.body).foregroundStyle(NormalColor.dim).frame(width: narrow ? 80 : 100, alignment: .leading)
                             }
 
-                            TeValueControl(
+                            NormalValueControl(
                                 displayText: String(format: "%.2f", b.q),
                                 editInitialText: String(format: "%.2f", b.q),
-                                font: TeFont.body,
-                                color: sel ? TeColor.param(.white) : TeColor.mid,
+                                font: NormalFont.body,
+                                color: sel ? NormalColor.param(.white) : NormalColor.mid,
                                 onBeginUndo: { store.selectedBandIndex = idx; store.beginUndoGroup() },
                                 onDeltaSteps: { steps in
                                     store.mutate({ s in
@@ -1312,25 +1319,20 @@ struct TeParametricTable: View {
                             )
                             .frame(width: narrow ? 52 : 70, alignment: .leading)
 
-                            TeDropdownButton(
-                                title: "Channel",
-                                items: {
-                                    ChannelMode.allCases.map { ch in
-                                        TeDropdownItem(label: ch.rawValue, value: ch.rawValue, isSelected: ch == b.channel)
-                                    }
-                                },
+                            NormalMenuButton(
                                 width: narrow ? 82 : 92,
-                                small: true,
-                                menuWidth: 140
-                            ) { raw in
-                                if let ch = ChannelMode(rawValue: raw) {
-                                    store.selectedBandIndex = idx
-                                    store.mutate { s in
-                                        if idx < s.bands.count { s.bands[idx].channel = ch }
+                                small: true
+                            ) {
+                                ForEach(ChannelMode.allCases, id: \.self) { ch in
+                                    NormalMenuOption(title: ch.rawValue, isSelected: ch == b.channel) {
+                                        store.selectedBandIndex = idx
+                                        store.mutate { s in
+                                            if idx < s.bands.count { s.bands[idx].channel = ch }
+                                        }
                                     }
                                 }
                             } label: {
-                                Text(b.channel == .Stereo ? "Both" : b.channel.rawValue).font(TeFont.body).foregroundStyle(TeColor.text)
+                                Text(b.channel == .Stereo ? "Both" : b.channel.rawValue).font(NormalFont.body).foregroundStyle(NormalColor.text)
                                 Spacer()
                             }
                             .frame(width: narrow ? 88 : 100, alignment: .leading)
@@ -1339,7 +1341,7 @@ struct TeParametricTable: View {
                                 store.selectedBandIndex = idx
                                 store.mutate { s in s.solo_band = isSolo ? nil : idx }
                             } label: {
-                                TeLed(on: isSolo)
+                                NormalLed(on: isSolo)
                                     .frame(width: narrow ? 40 : 70, height: 26, alignment: .leading)
                                     .contentShape(Rectangle())
                             }
@@ -1347,13 +1349,13 @@ struct TeParametricTable: View {
 
                             Spacer()
 
-                            TeButton(title: "Delete", small: true, disabled: b.role != .none) {
+                            NormalButton(title: "Delete", small: true, disabled: b.role != .none) {
                                 store.removeBand(at: idx)
                             }
                         }
                         .frame(height: 26)
-                        .background(sel ? TeColor.sel : Color.clear)
-                        .overlay(sel ? Rectangle().strokeBorder(TeColor.faint, lineWidth: 1) : nil)
+                        .background(sel ? NormalColor.sel : Color.clear)
+                        .overlay(sel ? Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1) : nil)
                         .contentShape(Rectangle())
                         .onTapGesture { store.selectedBandIndex = idx }
                     }

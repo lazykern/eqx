@@ -1,8 +1,8 @@
 import SwiftUI
 
-struct TeAppsPage: View {
+struct NormalAppsPage: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var narrow: Bool
     var wide: Bool
 
@@ -15,43 +15,43 @@ struct TeAppsPage: View {
         VStack(spacing: 0) {
             // Sub-bar (40px)
             HStack(spacing: 14) {
-                Text("Apps").font(TeFont.body).foregroundStyle(TeColor.text)
+                Text("Apps").font(NormalFont.body).foregroundStyle(NormalColor.text)
                 Text("\(playingCount) app\(playingCount == 1 ? "" : "s") are playing. Each volume applies before the EQ.")
-                    .font(TeFont.body).foregroundStyle(TeColor.mid).lineLimit(1)
+                    .font(NormalFont.body).foregroundStyle(NormalColor.mid).lineLimit(1)
                 Spacer(minLength: 8)
                 HStack(spacing: 8) {
                     boostTag
                     if !narrow {
                         Text("Above 100% is a boost. The limiter keeps it from clipping.")
-                            .font(TeFont.body).foregroundStyle(TeColor.mid).lineLimit(1)
+                            .font(NormalFont.body).foregroundStyle(NormalColor.mid).lineLimit(1)
                     }
                 }
             }
             .padding(.horizontal, inset)
             .frame(height: 40)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             ScrollView {
                 VStack(spacing: 2) {
                     if let callNote {
                         HStack(spacing: 12) {
-                            TePictogram(kind: .phone, color: TeColor.text)
-                            Text(callNote).font(TeFont.body).foregroundStyle(TeColor.text)
+                            NormalPictogram(kind: .phone, color: NormalColor.text)
+                            Text(callNote).font(NormalFont.body).foregroundStyle(NormalColor.text)
                             Spacer()
-                            TeButton(title: "Change in Settings", small: true) {
+                            NormalButton(title: "Change in Settings", small: true) {
                                 NotificationCenter.default.post(name: .eqxOpenSettings, object: nil)
                             }
                         }
                         .padding(.horizontal, 10)
                         .frame(height: 44)
-                        .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                        .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                         .padding(.bottom, 6)
                     }
 
                     if store.apps.isEmpty {
                         HStack {
                             Text("No apps are playing audio right now.")
-                                .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                             Spacer()
                         }
                         .padding(18)
@@ -84,17 +84,17 @@ struct TeAppsPage: View {
                 .opacity(muted || inCall ? 0.4 : 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                TeMarquee(text: app.label, font: TeFont.body, color: sel ? TeColor.param(.blue) : TeColor.text)
+                NormalMarquee(text: app.label, font: NormalFont.body, color: sel ? NormalColor.param(.blue) : NormalColor.text)
                 HStack(spacing: 8) {
                     if inCall {
-                        Text("In a call, unprocessed").font(TeFont.body).foregroundStyle(TeColor.mid)
+                        Text("In a call, unprocessed").font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     } else if muted {
-                        Text("Muted").font(TeFont.body).foregroundStyle(TeColor.mid)
+                        Text("Muted").font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     } else if app.running {
-                        TeLed(on: true)
-                        Text("Playing").font(TeFont.body).foregroundStyle(TeColor.mid)
+                        NormalLed(on: true)
+                        Text("Playing").font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     } else {
-                        Text("Not playing").font(TeFont.body).foregroundStyle(TeColor.dim)
+                        Text("Not playing").font(NormalFont.body).foregroundStyle(NormalColor.dim)
                     }
                 }
             }
@@ -105,7 +105,7 @@ struct TeAppsPage: View {
                 HStack(spacing: 1) {
                     ForEach(0..<10, id: \.self) { i in
                         Rectangle()
-                            .fill(i < lit ? (i >= 9 ? TeColor.over : TeColor.text) : TeColor.meterOff)
+                            .fill(i < lit ? (i >= 9 ? NormalColor.over : NormalColor.text) : NormalColor.meterOff)
                             .frame(maxWidth: .infinity)
                             .frame(height: 10)
                     }
@@ -113,10 +113,10 @@ struct TeAppsPage: View {
                 .frame(width: 60)
             }
 
-            TeSegmentedSlider(
+            NormalSegmentedSlider(
                 segments: 40,
                 fraction: Double(pct) / 200.0,
-                color: TeColor.text,
+                color: NormalColor.text,
                 height: 16,
                 tickAtIndex: 19,
                 amberFromIndex: 20,
@@ -134,10 +134,10 @@ struct TeAppsPage: View {
 
             HStack {
                 Spacer()
-                TeValueControl(
+                NormalValueControl(
                     displayText: "\(pct)%",
                     editInitialText: "\(pct)",
-                    color: sel ? TeColor.param(.orange) : (muted ? TeColor.dim : TeColor.text),
+                    color: sel ? NormalColor.param(.orange) : (muted ? NormalColor.dim : NormalColor.text),
                     disabled: inCall,
                     onBeginUndo: { ui.selectedAppKey = app.key },
                     onDeltaSteps: { steps in
@@ -159,7 +159,7 @@ struct TeAppsPage: View {
             }
             .frame(width: 52, alignment: .leading)
 
-            TeButton(
+            NormalButton(
                 title: "Mute",
                 isOn: muted,
                 hasLed: true,
@@ -171,7 +171,7 @@ struct TeAppsPage: View {
                 store.toggleAppMute(app)
             }
 
-            TeButton(
+            NormalButton(
                 title: narrow ? "100%" : "Reset to 100%",
                 disabled: inCall || (pct == 100 && !app.controlled),
                 helpText: inCall ? "Unavailable while in a call (unprocessed)" : ""
@@ -182,17 +182,17 @@ struct TeAppsPage: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 66)
-        .background(sel ? TeColor.sel : Color.clear)
+        .background(sel ? NormalColor.sel : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture { ui.selectedAppKey = app.key }
     }
 
     private var boostTag: some View {
         Text("Boost")
-            .font(TeFont.body)
-            .foregroundStyle(TeColor.canvas)
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.canvas)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
-            .background(TeColor.over)
+            .background(NormalColor.over)
     }
 }

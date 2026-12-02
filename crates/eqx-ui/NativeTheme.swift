@@ -214,7 +214,7 @@ struct NativeEditableValue: View {
 
     private func commit() {
         editing = false
-        if let v = TeFormat.parseNumber(draft) {
+        if let v = NormalFormat.parseNumber(draft) {
             onCommitNumber(v)
         }
     }

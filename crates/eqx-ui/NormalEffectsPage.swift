@@ -36,9 +36,9 @@ private let fxRecipes: [FxRecipe] = [
     ),
 ]
 
-struct TeEffectsPage: View {
+struct NormalEffectsPage: View {
     @Bindable var store: EqxStore
-    @Bindable var ui: TeUiState
+    @Bindable var ui: NormalUiState
     var narrow: Bool
     var wide: Bool
 
@@ -62,7 +62,7 @@ struct TeEffectsPage: View {
         let inset: CGFloat = narrow ? 16 : 24
         VStack(spacing: 0) {
             subBar(inset: inset)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             if narrow {
                 narrowLayout(inset: inset)
@@ -85,7 +85,7 @@ struct TeEffectsPage: View {
     private func subBar(inset: CGFloat) -> some View {
         HStack(spacing: 14) {
             let effectsOn = !bypassed
-            TeButton(
+            NormalButton(
                 title: effectsOn ? "Effects on" : "Effects off",
                 isOn: effectsOn,
                 hasLed: true,
@@ -104,16 +104,16 @@ struct TeEffectsPage: View {
                     : chain.isEmpty ? "No effects in the chain."
                     : "\(chain.count) in chain · after EQ, before limiter"
             )
-            .font(TeFont.body)
-            .foregroundStyle(TeColor.mid)
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.mid)
             .lineLimit(1)
 
             Spacer()
 
             if !chain.isEmpty && !narrow {
                 Text("↑ ↓ select · ⌥↑ ⌥↓ move · ↵ on/off · ⌫ remove")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
                     .lineLimit(1)
             }
         }
@@ -127,7 +127,7 @@ struct TeEffectsPage: View {
         HStack(spacing: 0) {
             rackSidebar
                 .frame(width: wide ? 332 : 296)
-            Rectangle().fill(TeColor.line).frame(width: 1)
+            Rectangle().fill(NormalColor.line).frame(width: 1)
             inspectorPane(inset: inset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -140,25 +140,25 @@ struct TeEffectsPage: View {
                 flowPill("EQ")
                 miniArrow
                 Text("Chain (\(chain.count)/16)")
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.mid)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.mid)
                 Spacer()
                 miniArrow
                 flowPill("Out")
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
 
             if chain.isEmpty {
                 VStack(spacing: 10) {
                     Spacer()
                     Text("Empty chain")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.mid)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.mid)
                     Text("Audio flows directly from EQ to Output.")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                         .multilineTextAlignment(.center)
                     Spacer()
                 }
@@ -191,19 +191,19 @@ struct TeEffectsPage: View {
                 }
             }
 
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
             addEffectBar(edge: .trailing)
         }
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
     }
 
     private func flowPill(_ label: String) -> some View {
         Text(label)
-            .font(TeFont.body)
-            .foregroundStyle(TeColor.mid)
+            .font(NormalFont.body)
+            .foregroundStyle(NormalColor.mid)
             .padding(.horizontal, 7)
             .frame(height: 20)
-            .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
     }
 
     private var miniArrow: some View {
@@ -211,7 +211,7 @@ struct TeEffectsPage: View {
             var p = Path()
             p.move(to: CGPoint(x: 0, y: 4)); p.addLine(to: CGPoint(x: 12, y: 4))
             p.move(to: CGPoint(x: 9, y: 1)); p.addLine(to: CGPoint(x: 13, y: 4)); p.addLine(to: CGPoint(x: 9, y: 7))
-            ctx.stroke(p, with: .color(TeColor.dim), lineWidth: 1.2)
+            ctx.stroke(p, with: .color(NormalColor.dim), lineWidth: 1.2)
         }
         .frame(width: 14, height: 8)
     }
@@ -226,7 +226,7 @@ struct TeEffectsPage: View {
                 p.move(to: CGPoint(x: x - 3, y: size.height - 5))
                 p.addLine(to: CGPoint(x: x, y: size.height - 1))
                 p.addLine(to: CGPoint(x: x + 3, y: size.height - 5))
-                ctx.stroke(p, with: .color(highlighted ? TeColor.accent() : TeColor.faint), lineWidth: highlighted ? 1.8 : 1.2)
+                ctx.stroke(p, with: .color(highlighted ? NormalColor.accent() : NormalColor.faint), lineWidth: highlighted ? 1.8 : 1.2)
             }
             .frame(width: 24, height: 14)
             Spacer()
@@ -242,21 +242,21 @@ struct TeEffectsPage: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("\(index + 1)")
-                    .font(TeFont.body)
-                    .foregroundStyle(sel ? TeColor.text : TeColor.dim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(sel ? NormalColor.text : NormalColor.dim)
                     .frame(width: 16, alignment: .leading)
 
-                TePictogram(kind: .fx(fx.kind), color: effectiveOn ? TeColor.text : TeColor.dim)
+                NormalPictogram(kind: .fx(fx.kind), color: effectiveOn ? NormalColor.text : NormalColor.dim)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    TeMarquee(
+                    NormalMarquee(
                         text: fx.title,
-                        font: TeFont.body,
-                        color: effectiveOn ? TeColor.text : TeColor.dim
+                        font: NormalFont.body,
+                        color: effectiveOn ? NormalColor.text : NormalColor.dim
                     )
                     Text(fx.summaryLine)
-                        .font(TeFont.body)
-                        .foregroundStyle(effectiveOn ? TeColor.mid : TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(effectiveOn ? NormalColor.mid : NormalColor.dim)
                         .lineLimit(1)
                 }
 
@@ -264,7 +264,7 @@ struct TeEffectsPage: View {
             }
 
             HStack(spacing: 4) {
-                TeButton(
+                NormalButton(
                     title: on ? "On" : "Off",
                     isOn: on,
                     hasLed: true,
@@ -278,24 +278,24 @@ struct TeEffectsPage: View {
 
                 Spacer(minLength: 2)
 
-                TeButton(title: "↑", small: true, width: 22, disabled: index == 0, helpText: "Move earlier (⌥↑)") {
+                NormalButton(title: "↑", small: true, width: 22, disabled: index == 0, helpText: "Move earlier (⌥↑)") {
                     moveEffect(from: index, to: index - 1)
                 }
-                TeButton(title: "↓", small: true, width: 22, disabled: index == chain.count - 1, helpText: "Move later (⌥↓)") {
+                NormalButton(title: "↓", small: true, width: 22, disabled: index == chain.count - 1, helpText: "Move later (⌥↓)") {
                     moveEffect(from: index, to: index + 1)
                 }
-                TeButton(title: "×", small: true, width: 22, helpText: "Remove effect (⌫)") {
+                NormalButton(title: "×", small: true, width: 22, helpText: "Remove effect (⌫)") {
                     removeEffect(at: index)
                 }
             }
         }
         .padding(9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(sel ? TeColor.sel : TeColor.canvas)
+        .background(sel ? NormalColor.sel : NormalColor.canvas)
         .overlay(
             Rectangle().strokeBorder(
-                dropTargetIndex == index ? TeColor.accent()
-                    : sel ? TeColor.text : TeColor.gridZero,
+                dropTargetIndex == index ? NormalColor.accent()
+                    : sel ? NormalColor.text : NormalColor.gridZero,
                 lineWidth: sel || dropTargetIndex == index ? 2 : 1
             )
         )
@@ -307,7 +307,7 @@ struct TeEffectsPage: View {
     private func addEffectBar(edge: Edge) -> some View {
         let canAdd = chain.count < 16
         return HStack(spacing: 8) {
-            TeButton(
+            NormalButton(
                 title: canAdd ? "+ Add effect" : "Chain full (16/16)",
                 isOn: showAddPicker,
                 small: false,
@@ -337,7 +337,7 @@ struct TeEffectsPage: View {
                     }
                     miniArrow
                     let canAdd = chain.count < 16
-                    TeButton(title: "+ Add", isOn: showAddPicker, small: true, disabled: !canAdd) {
+                    NormalButton(title: "+ Add", isOn: showAddPicker, small: true, disabled: !canAdd) {
                         addSearch = ""
                         showAddPicker.toggle()
                     }
@@ -351,7 +351,7 @@ struct TeEffectsPage: View {
                 .padding(.vertical, 12)
             }
             .frame(height: 92)
-            Rectangle().fill(TeColor.line).frame(height: 1)
+            Rectangle().fill(NormalColor.line).frame(height: 1)
             inspectorPane(inset: inset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -364,30 +364,30 @@ struct TeEffectsPage: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                TePictogram(kind: .fx(fx.kind), color: effectiveOn ? TeColor.text : TeColor.dim)
-                TeMarquee(text: "\(index + 1). \(fx.title)", font: TeFont.body, color: effectiveOn ? TeColor.text : TeColor.dim)
+                NormalPictogram(kind: .fx(fx.kind), color: effectiveOn ? NormalColor.text : NormalColor.dim)
+                NormalMarquee(text: "\(index + 1). \(fx.title)", font: NormalFont.body, color: effectiveOn ? NormalColor.text : NormalColor.dim)
             }
             HStack(spacing: 4) {
-                TeButton(title: on ? "On" : "Off", isOn: on, hasLed: true, ledOn: effectiveOn, small: true, width: 46) {
+                NormalButton(title: on ? "On" : "Off", isOn: on, hasLed: true, ledOn: effectiveOn, small: true, width: 46) {
                     ui.selectedFxIndex = index
                     store.setEffectEnabled(at: index, on: !on)
                 }
                 Spacer(minLength: 2)
-                TeButton(title: "‹", small: true, width: 22, disabled: index == 0) {
+                NormalButton(title: "‹", small: true, width: 22, disabled: index == 0) {
                     moveEffect(from: index, to: index - 1)
                 }
-                TeButton(title: "›", small: true, width: 22, disabled: index == chain.count - 1) {
+                NormalButton(title: "›", small: true, width: 22, disabled: index == chain.count - 1) {
                     moveEffect(from: index, to: index + 1)
                 }
-                TeButton(title: "×", small: true, width: 22) {
+                NormalButton(title: "×", small: true, width: 22) {
                     removeEffect(at: index)
                 }
             }
         }
         .padding(8)
         .frame(width: 184, height: 68)
-        .background(sel ? TeColor.sel : TeColor.canvas)
-        .overlay(Rectangle().strokeBorder(sel ? TeColor.text : TeColor.gridZero, lineWidth: sel ? 2 : 1))
+        .background(sel ? NormalColor.sel : NormalColor.canvas)
+        .overlay(Rectangle().strokeBorder(sel ? NormalColor.text : NormalColor.gridZero, lineWidth: sel ? 2 : 1))
         .opacity(bypassed ? 0.55 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture { ui.selectedFxIndex = index }
@@ -409,16 +409,16 @@ struct TeEffectsPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {
-                    TeSectionHeader("Shape your sound")
+                    NormalSectionHeader("Shape your sound")
                     Text("Effects run in series after the EQ and before the safety limiter.")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.mid)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.mid)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Quick-start chains")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
 
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 340), spacing: 10)], spacing: 10) {
                         ForEach(fxRecipes) { recipe in
@@ -428,26 +428,26 @@ struct TeEffectsPage: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack(spacing: 8) {
                                         ForEach(recipe.kinds, id: \.self) { kind in
-                                            TePictogram(kind: .fx(kind), color: TeColor.text)
+                                            NormalPictogram(kind: .fx(kind), color: NormalColor.text)
                                         }
                                         Spacer()
                                         Text("Apply")
-                                            .font(TeFont.body)
-                                            .foregroundStyle(TeColor.accent())
+                                            .font(NormalFont.body)
+                                            .foregroundStyle(NormalColor.accent())
                                     }
                                     Text(recipe.title)
-                                        .font(TeFont.body)
-                                        .foregroundStyle(TeColor.text)
+                                        .font(NormalFont.body)
+                                        .foregroundStyle(NormalColor.text)
                                     Text(recipe.subtitle)
-                                        .font(TeFont.body)
-                                        .foregroundStyle(TeColor.dim)
+                                        .font(NormalFont.body)
+                                        .foregroundStyle(NormalColor.dim)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.leading)
                                 }
                                 .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(TeColor.canvas)
-                                .overlay(Rectangle().strokeBorder(TeColor.gridZero, lineWidth: 1))
+                                .background(NormalColor.canvas)
+                                .overlay(Rectangle().strokeBorder(NormalColor.gridZero, lineWidth: 1))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -456,7 +456,7 @@ struct TeEffectsPage: View {
                 }
 
                 if narrow {
-                    TeButton(title: "+ Add individual effect", small: false) {
+                    NormalButton(title: "+ Add individual effect", small: false) {
                         addSearch = ""
                         showAddPicker = true
                     }
@@ -484,29 +484,29 @@ struct TeEffectsPage: View {
             VStack(alignment: .leading, spacing: 14) {
                 // Header
                 HStack(alignment: .top, spacing: 12) {
-                    TePictogram(kind: .fx(effect.kind), color: (!bypassed && effect.isEnabled) ? TeColor.text : TeColor.dim)
+                    NormalPictogram(kind: .fx(effect.kind), color: (!bypassed && effect.isEnabled) ? NormalColor.text : NormalColor.dim)
                         .padding(.top, 2)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(index + 1). \(effect.title)")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.text)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.text)
                         Text(effect.kind.blurb)
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.mid)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.mid)
                     }
 
                     Spacer(minLength: 8)
 
                     if effect.kind != .audioUnit {
-                        TeButton(title: "Reset", small: true, helpText: "Reset \(effect.title) parameters to defaults") {
+                        NormalButton(title: "Reset", small: true, helpText: "Reset \(effect.title) parameters to defaults") {
                             resetEffect(at: index)
                         }
                     }
                 }
 
                 // Live Visualizer
-                TeEffectVisualView(store: store, effect: effect, bypassed: bypassed)
+                NormalEffectVisualView(store: store, effect: effect, bypassed: bypassed)
 
                 // Convolver IR selector
                 if case .Convolver(let conv) = effect {
@@ -517,18 +517,18 @@ struct TeEffectsPage: View {
                 if effect.kind == .audioUnit && allParams.count > 8 {
                     HStack(spacing: 8) {
                         Text("Filter")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.dim)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.dim)
                             .frame(width: 112, alignment: .leading)
                         TextField("Search \(allParams.count) parameters...", text: $auParamSearch)
                             .textFieldStyle(.plain)
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.text)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.text)
                             .padding(.horizontal, 8)
                             .frame(height: 24)
-                            .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                         if !auParamSearch.isEmpty {
-                            TeButton(title: "Clear", small: true) { auParamSearch = "" }
+                            NormalButton(title: "Clear", small: true) { auParamSearch = "" }
                         }
                     }
                 }
@@ -537,26 +537,26 @@ struct TeEffectsPage: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(visible, id: \.offset) { pIdx, param in
                         let role = colorRole(for: effect.kind, paramIndex: pIdx, label: param.label)
-                        let col = TeColor.param(role)
+                        let col = NormalColor.param(role)
                         let span = max(0.0001, param.range.upperBound - param.range.lowerBound)
                         let frac = (param.value - param.range.lowerBound) / span
                         let defVal = pIdx < defaults.count ? defaults[pIdx].value : param.value
 
                         HStack(spacing: 16) {
                             Text(param.label)
-                                .font(TeFont.body)
-                                .foregroundStyle(TeColor.mid)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.mid)
                                 .frame(width: 112, alignment: .leading)
 
                             if param.isToggle {
                                 let on = param.value >= 0.5
-                                TeButton(title: on ? "On" : "Off", isOn: on, hasLed: true, ledOn: on, small: true, width: 64) {
+                                NormalButton(title: on ? "On" : "Off", isOn: on, hasLed: true, ledOn: on, small: true, width: 64) {
                                     store.beginUndoGroup()
                                     updateParam(effectIndex: index, apply: param.apply, value: on ? 0.0 : 1.0, recordUndo: false)
                                 }
                                 Spacer()
                             } else {
-                                TeSegmentedSlider(
+                                NormalSegmentedSlider(
                                     segments: 48,
                                     fraction: frac,
                                     color: col,
@@ -572,7 +572,7 @@ struct TeEffectsPage: View {
 
                                 HStack {
                                     Spacer()
-                                    TeValueControl(
+                                    NormalValueControl(
                                         displayText: param.display(param.value),
                                         editInitialText: String(format: "%.1f", param.value),
                                         color: col,
@@ -602,8 +602,8 @@ struct TeEffectsPage: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Text(isAdvOpen ? "Hide advanced parameters" : "+ \(advCount) advanced parameter\(advCount == 1 ? "" : "s")")
-                                    .font(TeFont.body)
-                                    .foregroundStyle(TeColor.accent())
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.accent())
                                 Spacer()
                             }
                             .frame(height: 28)
@@ -621,14 +621,16 @@ struct TeEffectsPage: View {
     private func convolverRow(conv: ConvolverParams, index: Int) -> some View {
         HStack(spacing: 12) {
             Text("Impulse file")
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.mid)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.mid)
                 .frame(width: 112, alignment: .leading)
             let label = conv.ir_path.isEmpty ? "None selected" : URL(fileURLWithPath: conv.ir_path).lastPathComponent
-            Menu {
+            NormalMenuButton {
                 if !store.irFiles.isEmpty {
                     ForEach(store.irFiles, id: \.self) { file in
-                        Button(file) { store.setConvolverIr(at: index, path: file) }
+                        NormalMenuOption(title: file, isSelected: conv.ir_path == file) {
+                            store.setConvolverIr(at: index, path: file)
+                        }
                     }
                     Divider()
                 }
@@ -639,14 +641,9 @@ struct TeEffectsPage: View {
                 }
             } label: {
                 Text(label)
-                    .font(TeFont.body)
-                    .foregroundStyle(conv.ir_path.isEmpty ? TeColor.dim : TeColor.text)
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                    .font(NormalFont.body)
+                    .foregroundStyle(conv.ir_path.isEmpty ? NormalColor.dim : NormalColor.text)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
             .onAppear { store.refreshIrs() }
             Spacer()
         }
@@ -660,11 +657,11 @@ struct TeEffectsPage: View {
         return VStack(alignment: .leading, spacing: 10) {
             TextField("Search effects...", text: $addSearch)
                 .textFieldStyle(.plain)
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.text)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.text)
                 .padding(.horizontal, 8)
                 .frame(height: 26)
-                .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -675,8 +672,8 @@ struct TeEffectsPage: View {
                         if !items.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(category.title.uppercased())
-                                    .font(TeFont.body)
-                                    .foregroundStyle(TeColor.dim)
+                                    .font(NormalFont.body)
+                                    .foregroundStyle(NormalColor.dim)
                                     .padding(.bottom, 2)
 
                                 ForEach(items) { kind in
@@ -692,8 +689,8 @@ struct TeEffectsPage: View {
                     if !matchingAus.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("AUDIO UNITS")
-                                .font(TeFont.body)
-                                .foregroundStyle(TeColor.dim)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.dim)
                                 .padding(.bottom, 2)
 
                             ForEach(matchingAus) { au in
@@ -703,15 +700,15 @@ struct TeEffectsPage: View {
                                     ui.showToast("\(au.name) added")
                                 } label: {
                                     HStack(spacing: 8) {
-                                        TePictogram(kind: .fx(.audioUnit), color: TeColor.dim)
+                                        NormalPictogram(kind: .fx(.audioUnit), color: NormalColor.dim)
                                         Text(au.name)
-                                            .font(TeFont.body)
-                                            .foregroundStyle(TeColor.text)
+                                            .font(NormalFont.body)
+                                            .foregroundStyle(NormalColor.text)
                                         Spacer()
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 6)
-                                    .overlay(Rectangle().strokeBorder(TeColor.line, lineWidth: 1))
+                                    .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -724,7 +721,7 @@ struct TeEffectsPage: View {
         }
         .padding(12)
         .frame(width: 340)
-        .background(TeColor.canvas)
+        .background(NormalColor.canvas)
     }
 
     private func addPickerRow(kind: EffectKind) -> some View {
@@ -736,22 +733,22 @@ struct TeEffectsPage: View {
             ui.showToast("\(kind.title) added")
         } label: {
             HStack(alignment: .top, spacing: 8) {
-                TePictogram(kind: .fx(kind), color: countInChain > 0 ? TeColor.accent() : TeColor.dim)
+                NormalPictogram(kind: .fx(kind), color: countInChain > 0 ? NormalColor.accent() : NormalColor.dim)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(kind.title)
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.text)
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.text)
                         if countInChain > 0 {
                             Text(countInChain > 1 ? "×\(countInChain)" : "In chain")
-                                .font(TeFont.body)
-                                .foregroundStyle(TeColor.accent())
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.accent())
                         }
                     }
                     Text(kind.blurb)
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                 }
@@ -759,7 +756,7 @@ struct TeEffectsPage: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .overlay(Rectangle().strokeBorder(TeColor.line, lineWidth: 1))
+            .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -841,7 +838,7 @@ struct TeEffectsPage: View {
         }, recordUndo: recordUndo)
     }
 
-    private func colorRole(for kind: EffectKind, paramIndex: Int, label: String) -> TeColor.Role {
+    private func colorRole(for kind: EffectKind, paramIndex: Int, label: String) -> NormalColor.Role {
         let l = label.lowercased()
         if l.contains("threshold") || l.contains("below") || l.contains("above") || l.contains("attack") || l.contains("release") {
             return .blue

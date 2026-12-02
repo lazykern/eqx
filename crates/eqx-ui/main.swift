@@ -88,10 +88,10 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         let isAgent = CommandLine.arguments.contains("--agent")
         acquireSingleInstanceLock(isAgent: isAgent)
         if let i = CommandLine.arguments.firstIndex(of: "--ui"), i + 1 < CommandLine.arguments.count,
-           let style = UiStyle(rawValue: CommandLine.arguments[i + 1].lowercased()) {
+           let style = UiStyle.parse(CommandLine.arguments[i + 1]) {
             UiPrefs.shared.overrideUiStyle(style)
         } else if let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--ui=") }),
-                  let style = UiStyle(rawValue: String(arg.dropFirst("--ui=".count)).lowercased()) {
+                  let style = UiStyle.parse(String(arg.dropFirst("--ui=".count))) {
             UiPrefs.shared.overrideUiStyle(style)
         }
         let app = NSApplication.shared

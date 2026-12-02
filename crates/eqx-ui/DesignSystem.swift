@@ -45,7 +45,20 @@ extension Font {
 }
 
 enum UiStyle: String, CaseIterable, Sendable {
-    case classic, te, native
+    case classic, normal, native
+
+    static func parse(_ raw: String) -> UiStyle? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "normal", "default", "console", "te":
+            return .normal
+        case "native":
+            return .native
+        case "classic":
+            return .classic
+        default:
+            return nil
+        }
+    }
 }
 
 enum ColourCoding: String, CaseIterable, Sendable {
@@ -64,9 +77,9 @@ final class UiPrefs: @unchecked Sendable {
     static let shared = UiPrefs()
 
     private(set) var accent = "system"
-    private(set) var uiStyle: UiStyle = .te
+    private(set) var uiStyle: UiStyle = .normal
     private(set) var colourCoding: ColourCoding = .param
-    private var uiOverride: UiStyle? = ProcessInfo.processInfo.environment["EQX_UI"].flatMap { UiStyle(rawValue: $0.lowercased()) }
+    private var uiOverride: UiStyle? = ProcessInfo.processInfo.environment["EQX_UI"].flatMap { UiStyle.parse($0) }
 
     private var dir: URL {
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
@@ -92,7 +105,7 @@ final class UiPrefs: @unchecked Sendable {
         let nextAccent = (Self.readValue("accent", in: text) ?? "system").lowercased()
         if nextAccent != accent { accent = nextAccent }
 
-        let nextUi = uiOverride ?? Self.readValue("ui", in: text).flatMap { UiStyle(rawValue: $0.lowercased()) } ?? .te
+        let nextUi = uiOverride ?? Self.readValue("ui", in: text).flatMap { UiStyle.parse($0) } ?? .normal
         if nextUi != uiStyle { uiStyle = nextUi }
 
         let nextCoding = Self.readValue("colour_coding", in: text).flatMap { ColourCoding(rawValue: $0.lowercased()) } ?? .param
