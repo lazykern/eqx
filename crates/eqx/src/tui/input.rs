@@ -527,8 +527,8 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                 };
                 if let Some(r) = report(app, client.call(&req)) {
                     adopt_resp(app, &r);
-                    app.compare = Some(app.compare.map_or(Slot::B, Slot::other));
-                    app.message = format!("compare: slot {:?} plays {q}", app.compare.unwrap_or(Slot::B));
+                    let slot = *app.compare.get_or_insert(Slot::B);
+                    app.message = format!("compare: slot {slot:?} plays {q}");
                 }
                 return false;
             }

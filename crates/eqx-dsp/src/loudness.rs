@@ -265,8 +265,8 @@ pub(crate) fn k_weighting_coeffs(sr: f64) -> (Coeffs, Coeffs) {
     (shelf, hp)
 }
 
-const PROBE_SECS: f64 = 0.8;
-const PROBE_SETTLE_SECS: f64 = 0.25;
+const PROBE_SECS: f64 = 0.5;
+const PROBE_SETTLE_SECS: f64 = 0.15;
 const PROBE_RMS_DB: f64 = -18.0;
 
 struct Pink {
@@ -328,7 +328,7 @@ pub fn rendered_gain_db(s: &crate::chain::EqSettings, sr: f64) -> f64 {
     if s.bypass {
         return 0.0;
     }
-    let sr = sr.max(8_000.0);
+    let sr = sr.clamp(8_000.0, 48_000.0);
     let mut chain = crate::chain::Chain::new(sr);
     chain.apply(&crate::chain::EqSettings { ab_loudness_match: false, solo_band: None, trim_db: 0.0, ..s.clone() });
     let frames = (PROBE_SECS * sr) as usize;

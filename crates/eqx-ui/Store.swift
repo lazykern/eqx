@@ -1129,8 +1129,10 @@ final class EqxStore {
 
     func compareWith(eq: String?, fx: String?) {
         guard eq != nil || fx != nil else { return }
-        comparing = true
-        compareIsB = !compareIsB
+        if !comparing {
+            comparing = true
+            compareIsB = true
+        }
         sendCompare(["cmd": "compare_with", "eq": eq ?? NSNull(), "fx": fx ?? NSNull()])
     }
 

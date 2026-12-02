@@ -20,9 +20,9 @@ struct NormalSoundPage: View {
 
             if store.comparing {
                 NormalCompareBar(store: store, inset: inset)
-            } else {
-                infoBar(inset: inset)
+                Rectangle().fill(NormalColor.line).frame(height: 1)
             }
+            infoBar(inset: inset)
             Rectangle().fill(NormalColor.line).frame(height: 1)
 
             GeometryReader { geo in
