@@ -110,6 +110,13 @@ struct NativeRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .eqxOpenSettings)) { _ in
             setPage(.settings)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxOpenTypePicker)) { _ in
+            guard store.connected else { return }
+            setPage(.sound)
+            DispatchQueue.main.async {
+                ui.openTypePickerTrigger &+= 1
+            }
+        }
     }
 
     // MARK: - Sidebar (220px)
@@ -129,7 +136,6 @@ struct NativeRootView: View {
                 .buttonStyle(.borderless)
                 .help("Hide Sidebar")
             }
-            .padding(.top, 12)
             .padding(.trailing, 10)
             .frame(height: 52)
             .background(WindowDragArea())
@@ -246,31 +252,6 @@ struct NativeRootView: View {
 
             Spacer(minLength: 8)
 
-            if page == .sound {
-                HStack(spacing: 2) {
-                    ForEach(SoundMode.allCases) { m in
-                        let sel = store.eqType.soundMode == m
-                        Button { store.setSoundMode(m) } label: {
-                            Text(m.rawValue)
-                                .font(.system(size: 13, weight: sel ? .semibold : .regular))
-                                .padding(.horizontal, 12)
-                                .frame(height: 30)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .background(sel ? NativeColors.selectedBg(for: colorScheme) : Color.clear)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 3)
-                .frame(height: 36)
-                .fixedSize(horizontal: true, vertical: false)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
-                .disabled(offline)
-                .opacity(offline ? 0.4 : 1)
-            }
-
             // Preset pill group
             HStack(spacing: 2) {
                 Button { store.stepPreset(delta: -1, kind: pkind) } label: {
@@ -281,7 +262,7 @@ struct NativeRootView: View {
                 .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
 
                 HStack(spacing: 4) {
-                    Text(pkind == .fx ? "Effects" : "EQ")
+                    Text(pkind == .fx ? "Effects" : "EQ preset")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: true, vertical: false)
@@ -293,11 +274,16 @@ struct NativeRootView: View {
                             Section("Yours") {
                                 ForEach(yours, id: \.self) { p in
                                     Button {
+                                        let willSwitch = pkind == .eq && page == .sound && store.presetNote(p, kind: .eq) != store.eqType.label
                                         store.loadPreset(p, kind: pkind)
-                                        ui.showHud("Loaded \(p)")
+                                        if !willSwitch { ui.showHud("Loaded \(p)") }
                                     } label: {
                                         HStack {
-                                            Text(p)
+                                            if pkind == .eq {
+                                                Text(p) + Text("   \(store.presetNote(p, kind: .eq))").foregroundColor(.secondary)
+                                            } else {
+                                                Text(p)
+                                            }
                                             if cur == p { Image(systemName: "checkmark") }
                                         }
                                     }
@@ -307,11 +293,16 @@ struct NativeRootView: View {
                         Section("Built In") {
                             ForEach(builtins, id: \.self) { p in
                                 Button {
+                                    let willSwitch = pkind == .eq && page == .sound && store.presetNote(p, kind: .eq) != store.eqType.label
                                     store.loadPreset(p, kind: pkind)
-                                    ui.showHud("Loaded \(p)")
+                                    if !willSwitch { ui.showHud("Loaded \(p)") }
                                 } label: {
                                     HStack {
-                                        Text(p)
+                                        if pkind == .eq {
+                                            Text(p) + Text("   \(store.presetNote(p, kind: .eq))").foregroundColor(.secondary)
+                                        } else {
+                                            Text(p)
+                                        }
                                         if cur == p { Image(systemName: "checkmark") }
                                     }
                                 }
@@ -325,13 +316,22 @@ struct NativeRootView: View {
                             Button("Import EQ Preset…") { openImportPicker() }
                         }
                     } label: {
-                        Text(pkind == .eq ? "\(activeName) (\(store.eqType.label))" : activeName)
+                        Text(activeName)
                             .font(.system(size: 13))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
                     .menuStyle(.borderlessButton)
-                    .frame(maxWidth: 165)
+                    .frame(maxWidth: 145)
+                    if pkind == .eq && !offline {
+                        Text(store.eqType.label)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(NativeColors.fillBg(for: colorScheme), in: RoundedRectangle(cornerRadius: 4))
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
                 .padding(.horizontal, 8)
                 .frame(height: 30)
@@ -967,8 +967,12 @@ private struct NativeManagePresetsSheet: View {
     @State var kind: PresetKind
     var onClose: () -> Void
 
+    @State private var focusedRowId: String? = nil
+    @State private var keyMonitor: Any? = nil
+
     var body: some View {
         let cur = store.currentPresetName(for: kind)
+        let menubar = store.menubarPresets(for: kind)
         let yours = store.userPresetsList(for: kind)
         let builtins = store.builtinPresetsList(for: kind)
         let _ = store.pinRevision
@@ -985,60 +989,181 @@ private struct NativeManagePresetsSheet: View {
                 .frame(width: 150)
             }
 
+            Text(kind == .fx
+                 ? "An effect preset sets the effects chain. Loading one never changes the EQ. Presets in the menu bar show there in the order below."
+                 : "An EQ preset sets one EQ type and its bands. Loading one switches to that type. The other types keep their settings. Presets in the menu bar show there in the order below.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
             List {
-                if !yours.isEmpty {
-                    Section("Yours") {
-                        ForEach(yours, id: \.self) { p in
-                            manageRow(p, isOwn: true, isPlaying: cur == p)
+                Section("In the menu bar") {
+                    if menubar.isEmpty {
+                        Text("Presets you show in the menu bar appear here. Drag to change their order.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(menubar, id: \.self) { p in
+                            manageRow(p, isOwn: false, isPlaying: cur == p, showGrip: true, scope: "mb", allowDelete: false)
+                        }
+                        .onMove { src, dst in
+                            guard let from = src.first else { return }
+                            let target = dst > from ? dst - 1 : dst
+                            let movedName = menubar[from]
+                            store.moveMenubarPresets(kind: kind, fromOffsets: src, toOffset: dst)
+                            announceMove(name: movedName, toIndex: target, total: menubar.count)
                         }
                     }
                 }
+
+                Section("Yours") {
+                    if yours.isEmpty {
+                        Text("None yet.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(yours, id: \.self) { p in
+                            manageRow(p, isOwn: true, isPlaying: cur == p, showGrip: true, scope: "own", allowDelete: true)
+                        }
+                        .onMove { src, dst in
+                            guard let from = src.first else { return }
+                            let target = dst > from ? dst - 1 : dst
+                            let movedName = yours[from]
+                            store.moveUserPresets(kind: kind, fromOffsets: src, toOffset: dst)
+                            announceMove(name: movedName, toIndex: target, total: yours.count)
+                        }
+                    }
+                }
+
                 Section("Built In") {
                     ForEach(builtins, id: \.self) { p in
-                        manageRow(p, isOwn: false, isPlaying: cur == p)
+                        manageRow(p, isOwn: false, isPlaying: cur == p, showGrip: false, scope: "bi", allowDelete: false)
                     }
                 }
             }
-            .frame(height: 340)
+            .frame(height: 360)
 
             HStack {
+                if kind == .eq {
+                    Button("Import…") {
+                        onClose()
+                        NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
+                    }
+                }
                 Spacer()
                 Button("Done", action: onClose).buttonStyle(.borderedProminent)
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(width: 540)
+        .onAppear { installKeyboardMonitor() }
+        .onDisappear {
+            if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        }
     }
 
-    private func manageRow(_ name: String, isOwn: Bool, isPlaying: Bool) -> some View {
-        let pinned = PinnedPresets.isPinned(name, kind: kind)
-        return HStack {
+    private func manageRow(
+        _ name: String,
+        isOwn: Bool,
+        isPlaying: Bool,
+        showGrip: Bool,
+        scope: String,
+        allowDelete: Bool
+    ) -> some View {
+        let inMb = store.isInMenubar(name, kind: kind)
+        let rowKey = "\(scope)|\(name)"
+        return HStack(spacing: 8) {
+            if showGrip {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .help("Drag or press Option+Up/Down to reorder \(name)")
+            }
             Button {
+                focusedRowId = rowKey
+                let willSwitch = kind == .eq && store.presetNote(name, kind: .eq) != store.eqType.label
                 store.loadPreset(name, kind: kind)
                 onClose()
-                ui.showHud("Loaded \(name)")
+                if !willSwitch { ui.showHud("Loaded \(name)") }
             } label: {
-                HStack {
+                HStack(spacing: 6) {
                     if isPlaying { Image(systemName: "checkmark") }
                     Text(name)
                 }
             }
             .buttonStyle(.plain)
             Spacer()
-            Text(store.presetNote(name, kind: kind)).font(.caption).foregroundStyle(.secondary)
-            Button(pinned ? "Pinned" : "Pin") {
-                store.togglePin(name, kind: kind)
-            }
-            .buttonStyle(.bordered)
+            Text(store.presetNote(name, kind: kind))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Toggle("Menu bar", isOn: Binding(get: { inMb }, set: { _ in
+                focusedRowId = rowKey
+                store.toggleMenubarPreset(name, kind: kind)
+                ui.showHud(inMb ? "\(name) removed from the menu bar" : "\(name) added to the menu bar")
+            }))
+            .toggleStyle(.checkbox)
             .controlSize(.small)
-            if isOwn {
+            .help("Option+Up or Option+Down reorders rows")
+            if allowDelete && isOwn {
                 Button("Delete", role: .destructive) {
                     ui.sheet = .delete(name, kind)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+            } else if isOwn || allowDelete {
+                Color.clear.frame(width: 62, height: 1)
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if showGrip { focusedRowId = rowKey }
+        }
+    }
+
+    private func installKeyboardMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            guard ev.modifierFlags.contains(.option),
+                  let key = focusedRowId else { return ev }
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return ev }
+            let scope = parts[0], name = parts[1]
+            let delta: Int?
+            switch ev.keyCode {
+            case 126: delta = -1
+            case 125: delta = 1
+            default: delta = nil
+            }
+            guard let delta else { return ev }
+            let list = scope == "mb" ? store.menubarPresets(for: kind) : store.userPresetsList(for: kind)
+            guard let idx = list.firstIndex(of: name) else { return ev }
+            let target = idx + delta
+            guard list.indices.contains(target) else {
+                announce("\(name) is already \(delta < 0 ? "first" : "last")")
+                return nil
+            }
+            if scope == "mb" {
+                store.moveMenubarPreset(kind: kind, from: idx, to: target)
+            } else {
+                store.moveUserPreset(kind: kind, from: idx, to: target)
+            }
+            announceMove(name: name, toIndex: target, total: list.count)
+            return nil
+        }
+    }
+
+    private func announceMove(name: String, toIndex: Int, total: Int) {
+        announce("Moved \(name) to position \(toIndex + 1) of \(total)")
+    }
+
+    private func announce(_ message: String) {
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
     }
 }
 
@@ -1062,18 +1187,25 @@ private struct NativeCommandPalette: View {
                 NotificationCenter.default.post(name: .eqxSelectPage, object: p)
             })
         }
-        for m in SoundMode.allCases {
-            items.append(Item(cat: "EQ", label: "EQ: \(m.rawValue)") {
-                NotificationCenter.default.post(name: .eqxSelectPage, object: Page.sound)
-                store.setSoundMode(m)
+        if store.connected {
+            items.append(Item(cat: "EQ", label: "Change EQ type… (Now \(store.eqType.label))") {
+                NotificationCenter.default.post(name: .eqxOpenTypePicker, object: nil)
             })
         }
         items.append(Item(cat: "eqx", label: store.settings.bypass ? "Turn eqx on" : "Turn eqx off") { store.toggleEnabled() })
-        for p in store.eqPresets {
+        for p in (store.userPresetsList(for: .eq) + store.builtinPresetsList(for: .eq)) {
             items.append(Item(cat: "EQ preset", label: "Load EQ preset \(p)") { store.loadPreset(p, kind: .eq) })
+            let inMb = store.isInMenubar(p, kind: .eq)
+            items.append(Item(cat: "EQ preset", label: inMb ? "Remove EQ preset \(p) from the menu bar" : "Show EQ preset \(p) in the menu bar") {
+                store.toggleMenubarPreset(p, kind: .eq)
+            })
         }
-        for p in store.fxPresets {
+        for p in (store.userPresetsList(for: .fx) + store.builtinPresetsList(for: .fx)) {
             items.append(Item(cat: "Effect preset", label: "Load effect preset \(p)") { store.loadPreset(p, kind: .fx) })
+            let inMb = store.isInMenubar(p, kind: .fx)
+            items.append(Item(cat: "Effect preset", label: inMb ? "Remove effect preset \(p) from the menu bar" : "Show effect preset \(p) in the menu bar") {
+                store.toggleMenubarPreset(p, kind: .fx)
+            })
         }
         for o in store.outputs {
             items.append(Item(cat: "Output", label: "Play through \(o.name)") { store.setOutput(o.uid) })

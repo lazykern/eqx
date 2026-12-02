@@ -117,12 +117,15 @@ pub struct Edit {
     pub buf: String,
 }
 
+pub const EQ_TYPES: [EqType; 5] = [EqType::Simple, EqType::Graphic10, EqType::Graphic15, EqType::Graphic31, EqType::Parametric];
+
 #[derive(Clone, Debug)]
 pub enum Modal {
     Help,
     SavePreset { buf: String, kind: PresetKind },
     Command(String),
     Edit(Edit),
+    EqTypePicker { sel: usize },
     AddEffect { sel: usize, filter: String },
     QuickPreset { filter: String, sel: usize, kind: PresetKind },
     QuickOutput { items: Vec<OutputItem>, sel: usize, filter: String },
@@ -350,6 +353,15 @@ impl App {
             return self.eq_type.label();
         }
         crate::eqmodel::classify(&self.settings.bands).map_or("Parametric", EqType::label)
+    }
+
+    pub fn is_eq_type_flat(&self, t: EqType) -> bool {
+        let bands = if t == self.eq_type { &self.settings.bands } else { self.eq_slots.get(t) };
+        if t == EqType::Parametric {
+            !bands.iter().any(|b| b.enabled && (b.gain_db.abs() >= 0.05 || matches!(b.kind, FilterType::LowPass | FilterType::HighPass | FilterType::Notch)))
+        } else {
+            bands.iter().all(|b| b.gain_db.abs() < 0.05)
+        }
     }
 
     pub fn snap(&self) -> Snap {

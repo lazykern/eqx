@@ -7,6 +7,13 @@ struct AutoEqSuggestion: Equatable {
     var hit: AutoEqHit
 }
 
+struct TypeSwitchFeedback: Equatable, Identifiable {
+    let id = UUID()
+    let teMessage: String
+    let nativeMessage: String
+    let canUndo: Bool
+}
+
 @MainActor
 @Observable
 final class EqxStore {
@@ -16,6 +23,10 @@ final class EqxStore {
     var presets: [String] = []
     var eqPresets: [String] = []
     var fxPresets: [String] = []
+    var eqMenubarPresets: [String] = []
+    var fxMenubarPresets: [String] = []
+    var eqUserOrder: [String] = []
+    var fxUserOrder: [String] = []
     var apps: [AppInfo] = []
     var outputs: [OutputItem] = []
     var deviceProfiles: [String: String] = [:]
@@ -32,10 +43,11 @@ final class EqxStore {
     var selectedBandIndex: Int? = 0
     var undoStack: [EqSnapshot] = []
     var redoStack: [EqSnapshot] = []
+    var typeFeedback: TypeSwitchFeedback? = nil
     var message: String = ""
 
     /// The daemon protocol this app speaks; a different (or missing) number asks for a restart.
-    static let expectedProto: UInt32 = 3
+    static let expectedProto: UInt32 = 4
     /// The active EQ type and every type's bands and preamps, as the daemon reports them.
     var eqType: EqType = .graphic10
     var eqSlots = EqSlots()
@@ -52,6 +64,7 @@ final class EqxStore {
     var versionSkew: Bool { connected && daemonProto != Self.expectedProto }
     var supportsEqTypes: Bool { daemonProto >= 2 }
     var supportsPresetKinds: Bool { daemonProto >= 3 }
+    var supportsPresetOrder: Bool { daemonProto >= 4 }
     var resetActiveEqLabel: String { "Reset \(eqType.label)" }
 
     /// Hold, compare and level matching live in the daemon; these mirror its pushed state.
@@ -129,6 +142,36 @@ final class EqxStore {
     var fxPresetLabel: String { connected ? (fxPreset ?? "Custom") : "None" }
     var currentEqTypeLabel: String { eqType.label }
 
+    var isEqPlaying: Bool { connected && !settings.bypass && !deviceBypass }
+
+    var eqOffReason: String {
+        if !connected { return "eqx isn't running" }
+        if deviceBypass { return "off for this output" }
+        if settings.bypass { return "eqx is off" }
+        return ""
+    }
+
+    func isEqTypeFlat(_ t: EqType) -> Bool {
+        let bands = t == eqType ? settings.bands : eqSlots[t]
+        if t == .parametric {
+            return !bands.contains { b in
+                b.enabled && (abs(b.gain_db) >= 0.05 || b.kind == .LowPass || b.kind == .HighPass || b.kind == .Notch)
+            }
+        }
+        return bands.allSatisfy { abs($0.gain_db) < 0.05 }
+    }
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var undoActionName: String? {
+        guard let label = undoStack.last?.label, !label.isEmpty else { return nil }
+        return label
+    }
+    var redoActionName: String? {
+        guard let label = redoStack.last?.label, !label.isEmpty else { return nil }
+        return label
+    }
+
     func currentPresetName(for kind: PresetKind) -> String? {
         kind == .fx ? fxPreset : eqPreset
     }
@@ -142,13 +185,30 @@ final class EqxStore {
     }
 
     func userPresetsList(for kind: PresetKind) -> [String] {
-        kind == .fx ? userFxPresets : userEqPresets
+        let base = kind == .fx ? userFxPresets : userEqPresets
+        let savedOrder = kind == .fx ? fxUserOrder : eqUserOrder
+        let baseSet = Set(base)
+        var out = savedOrder.filter { baseSet.contains($0) }
+        for n in base where !out.contains(n) {
+            out.append(n)
+        }
+        return out
     }
 
     func builtinPresetsList(for kind: PresetKind) -> [String] {
         let builtins = kind == .fx ? BuiltinPresets.fxBuiltins : BuiltinPresets.eqBuiltins
         let available = Set(presetsList(for: kind))
-        return builtins.filter { available.contains($0) }
+        let filtered = builtins.filter { available.contains($0) }
+        return kind == .fx ? filtered : sortedEqPresets(filtered)
+    }
+
+    func sortedEqPresets(_ names: [String]) -> [String] {
+        let order = EqType.pickerOrder.map(\.label)
+        return names.enumerated().sorted { a, b in
+            let ra = order.firstIndex(of: presetNote(a.element, kind: .eq)) ?? order.count
+            let rb = order.firstIndex(of: presetNote(b.element, kind: .eq)) ?? order.count
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
     }
 
     func isUserPreset(_ name: String, kind: PresetKind) -> Bool {
@@ -156,10 +216,95 @@ final class EqxStore {
         return !builtins.contains(name)
     }
 
+    func menubarPresets(for kind: PresetKind) -> [String] {
+        let raw = supportsPresetOrder
+            ? (kind == .fx ? fxMenubarPresets : eqMenubarPresets)
+            : PinnedPresets.pinned(kind: kind)
+        let available = Set(presetsList(for: kind))
+        var out: [String] = []
+        for n in raw where available.contains(n) && !out.contains(n) {
+            out.append(n)
+        }
+        return out
+    }
+
+    func isInMenubar(_ name: String, kind: PresetKind) -> Bool {
+        menubarPresets(for: kind).contains(name)
+    }
+
     var pinRevision = 0
+    func toggleMenubarPreset(_ name: String, kind: PresetKind) {
+        let adding = !isInMenubar(name, kind: kind)
+        beginUndoGroup(label: adding ? "Show \(name) in menu bar" : "Remove \(name) from menu bar")
+        var list = menubarPresets(for: kind)
+        if let i = list.firstIndex(of: name) {
+            list.remove(at: i)
+        } else {
+            list.append(name)
+        }
+        setLocalMenubar(list, kind: kind)
+        if supportsPresetOrder {
+            sendPresetOrder(kind: kind, menubar: list, userOrder: nil)
+        }
+    }
+
     func togglePin(_ name: String, kind: PresetKind) {
-        PinnedPresets.toggle(name, kind: kind)
+        toggleMenubarPreset(name, kind: kind)
+    }
+
+    func moveMenubarPreset(kind: PresetKind, from: Int, to: Int) {
+        var list = menubarPresets(for: kind)
+        guard list.indices.contains(from), list.indices.contains(to), from != to else { return }
+        beginUndoGroup(label: "Reorder menu bar presets")
+        let moved = list.remove(at: from)
+        list.insert(moved, at: to)
+        setLocalMenubar(list, kind: kind)
+        if supportsPresetOrder {
+            sendPresetOrder(kind: kind, menubar: list, userOrder: nil)
+        }
+    }
+
+    func moveMenubarPresets(kind: PresetKind, fromOffsets: IndexSet, toOffset: Int) {
+        guard let from = fromOffsets.first else { return }
+        let dest = toOffset > from ? toOffset - 1 : toOffset
+        moveMenubarPreset(kind: kind, from: from, to: dest)
+    }
+
+    func moveUserPreset(kind: PresetKind, from: Int, to: Int) {
+        var list = userPresetsList(for: kind)
+        guard list.indices.contains(from), list.indices.contains(to), from != to else { return }
+        beginUndoGroup(label: "Reorder your presets")
+        let moved = list.remove(at: from)
+        list.insert(moved, at: to)
+        if kind == .fx { fxUserOrder = list } else { eqUserOrder = list }
+        if supportsPresetOrder {
+            sendPresetOrder(kind: kind, menubar: nil, userOrder: list)
+        }
+    }
+
+    func moveUserPresets(kind: PresetKind, fromOffsets: IndexSet, toOffset: Int) {
+        guard let from = fromOffsets.first else { return }
+        let dest = toOffset > from ? toOffset - 1 : toOffset
+        moveUserPreset(kind: kind, from: from, to: dest)
+    }
+
+    private func setLocalMenubar(_ list: [String], kind: PresetKind) {
+        if kind == .fx { fxMenubarPresets = list } else { eqMenubarPresets = list }
+        PinnedPresets.set(list, kind: kind)
         pinRevision &+= 1
+    }
+
+    private func sendPresetOrder(kind: PresetKind, menubar: [String]?, userOrder: [String]?) {
+        var payload: [String: Any] = ["cmd": "set_preset_order", "kind": kind.rawValue]
+        if let menubar { payload["menubar"] = menubar }
+        if let userOrder { payload["user_order"] = userOrder }
+        enqueue(payload) { [weak self] r in
+            guard let self else { return }
+            self.clientMessage(r, "Could not update preset order")
+            if let r, r.ok {
+                self.adoptPresetResponse(r)
+            }
+        }
     }
 
     var currentOutput: OutputItem? { outputs.first(where: { $0.is_default }) }
@@ -299,11 +444,66 @@ final class EqxStore {
         if st.output_uid != suggestionCheckedFor { checkSuggestion(uid: st.output_uid, name: st.output_name) }
     }
 
+    private func adoptPresetLists(
+        eq: [String]?,
+        legacyPresets: [String]?,
+        fx: [String]?,
+        eqMenubar: [String]?,
+        fxMenubar: [String]?,
+        eqUserOrder: [String]?,
+        fxUserOrder: [String]?
+    ) {
+        if let ep = eq { eqPresets = ep; presets = ep } else if let p = legacyPresets { presets = p; eqPresets = p }
+        if let fp = fx { fxPresets = fp }
+        if let m = eqMenubar { eqMenubarPresets = m }
+        if let m = fxMenubar { fxMenubarPresets = m }
+        if let u = eqUserOrder { self.eqUserOrder = u }
+        if let u = fxUserOrder { self.fxUserOrder = u }
+        if eqMenubar != nil || fxMenubar != nil {
+            migrateLegacyMenubarPresetsIfNeeded()
+        }
+    }
+
+    private func adoptPresetResponse(_ r: Response) {
+        adoptPresetLists(
+            eq: r.eq_presets,
+            legacyPresets: r.presets,
+            fx: r.fx_presets,
+            eqMenubar: r.eq_menubar_presets,
+            fxMenubar: r.fx_menubar_presets,
+            eqUserOrder: r.eq_user_order,
+            fxUserOrder: r.fx_user_order
+        )
+    }
+
+    private func migrateLegacyMenubarPresetsIfNeeded() {
+        guard supportsPresetOrder, !UserDefaults.standard.bool(forKey: "menubarPresetsMigrated") else { return }
+        UserDefaults.standard.set(true, forKey: "menubarPresetsMigrated")
+        let legacyEq = PinnedPresets.pinned(kind: .eq).filter { eqPresets.contains($0) }
+        if eqMenubarPresets.isEmpty && !legacyEq.isEmpty {
+            eqMenubarPresets = legacyEq
+            sendPresetOrder(kind: .eq, menubar: legacyEq, userOrder: nil)
+        }
+        let legacyFx = PinnedPresets.pinned(kind: .fx).filter { fxPresets.contains($0) }
+        if fxMenubarPresets.isEmpty && !legacyFx.isEmpty {
+            fxMenubarPresets = legacyFx
+            sendPresetOrder(kind: .fx, menubar: legacyFx, userOrder: nil)
+        }
+    }
+
     private func applyState(_ ev: StateEvent) {
         let full = awaitingFullState
         awaitingFullState = false
-        if let ep = ev.eq_presets { eqPresets = ep; presets = ep } else if let p = ev.presets { presets = p; eqPresets = p }
-        if let fp = ev.fx_presets { fxPresets = fp }
+        daemonProto = ev.proto ?? 0
+        adoptPresetLists(
+            eq: ev.eq_presets,
+            legacyPresets: ev.presets,
+            fx: ev.fx_presets,
+            eqMenubar: ev.eq_menubar_presets,
+            fxMenubar: ev.fx_menubar_presets,
+            eqUserOrder: ev.eq_user_order,
+            fxUserOrder: ev.fx_user_order
+        )
         if let c = ev.corrections { corrections = c }
         if let l = ev.library { library = l }
         if let d = ev.device_profiles { deviceProfiles = d }
@@ -607,18 +807,31 @@ final class EqxStore {
     // MARK: Editing
 
     /// The settings with the type, all slots and preamps, and active preset names.
-    func snapshot() -> EqSnapshot {
+    func snapshot(label: String = "") -> EqSnapshot {
         var slots = eqSlots
         slots[eqType] = settings.bands
         var preamps = eqPreamps
         preamps[eqType] = PreampSlot(preamp_db: settings.preamp_db, auto_preamp: settings.auto_preamp)
-        return EqSnapshot(settings: settings, eqType: eqType, eqSlots: slots, eqPreamps: preamps, eqPreset: eqPreset, fxPreset: fxPreset)
+        return EqSnapshot(
+            settings: settings,
+            eqType: eqType,
+            eqSlots: slots,
+            eqPreamps: preamps,
+            eqPreset: eqPreset,
+            fxPreset: fxPreset,
+            eqMenubarPresets: eqMenubarPresets,
+            fxMenubarPresets: fxMenubarPresets,
+            eqUserOrder: eqUserOrder,
+            fxUserOrder: fxUserOrder,
+            label: label
+        )
     }
 
-    func beginUndoGroup() {
-        undoStack.append(snapshot())
+    func beginUndoGroup(label: String = "") {
+        undoStack.append(snapshot(label: label))
         if undoStack.count > 100 { undoStack.removeFirst() }
         redoStack.removeAll()
+        typeFeedback = nil
     }
 
     func mutate(_ block: (inout EqSettings) -> Void, recordUndo: Bool = true) {
@@ -629,24 +842,40 @@ final class EqxStore {
 
     func undo() {
         guard let prev = undoStack.popLast() else { return }
-        redoStack.append(snapshot())
+        redoStack.append(snapshot(label: prev.label))
+        typeFeedback = nil
         restore(prev)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(snapshot())
+        undoStack.append(snapshot(label: next.label))
+        typeFeedback = nil
         restore(next)
     }
 
     /// Restores a snapshot through one `set` carrying the type, every slot/preamp, and preset names.
     private func restore(_ snap: EqSnapshot) {
+        let eqOrderChanged = snap.eqMenubarPresets != eqMenubarPresets || snap.eqUserOrder != eqUserOrder
+        let fxOrderChanged = snap.fxMenubarPresets != fxMenubarPresets || snap.fxUserOrder != fxUserOrder
         settings = keepingCorrection(snap.settings)
         eqType = snap.eqType
         eqSlots = snap.eqSlots
         eqPreamps = snap.eqPreamps
         eqPreset = snap.eqPreset
         fxPreset = snap.fxPreset
+        if supportsPresetOrder {
+            if eqOrderChanged {
+                setLocalMenubar(snap.eqMenubarPresets, kind: .eq)
+                eqUserOrder = snap.eqUserOrder
+                sendPresetOrder(kind: .eq, menubar: snap.eqMenubarPresets, userOrder: snap.eqUserOrder)
+            }
+            if fxOrderChanged {
+                setLocalMenubar(snap.fxMenubarPresets, kind: .fx)
+                fxUserOrder = snap.fxUserOrder
+                sendPresetOrder(kind: .fx, menubar: snap.fxMenubarPresets, userOrder: snap.fxUserOrder)
+            }
+        }
         if supportsEqTypes { pendingEq = snap }
         scheduleSend(after: 0)
     }
@@ -729,7 +958,7 @@ final class EqxStore {
 
     func setEqType(_ t: EqType) {
         guard supportsEqTypes, t != eqType else { return }
-        sendEqChange(["cmd": "set_eq_type", "type": t.rawValue], to: t)
+        sendEqChange(["cmd": "set_eq_type", "type": t.rawValue], to: t, undoLabel: "Switch to \(t.label)")
     }
 
     /// Switches to the 10, 15 or 31-band graphic EQ.
@@ -747,7 +976,7 @@ final class EqxStore {
     }
 
     func copyToParametric() {
-        sendEqChange(["cmd": "copy_to_parametric"], to: .parametric)
+        sendEqChange(["cmd": "copy_to_parametric"], to: .parametric, undoLabel: "Copy to Parametric", isCopyToParametric: true)
     }
 
     /// Resets the active type's bands (and the preamp); the other types keep theirs.
@@ -781,12 +1010,28 @@ final class EqxStore {
         selectedBandIndex = n == 0 ? nil : min(idx, n - 1)
     }
 
-    private func sendEqChange(_ payload: [String: Any], to t: EqType) {
+    private func typeSwitchTeSentence(for t: EqType) -> String {
+        let flat = isEqTypeFlat(t) ? " (flat)" : ""
+        if isEqPlaying {
+            return "Now playing \(t.label)\(flat)."
+        }
+        let reason = eqOffReason
+        let tail = reason == "eqx is off" ? "eqx is off" : (reason.hasPrefix("eqx ") ? reason : "eqx is \(reason)")
+        return "Switched to \(t.label)\(flat). \(tail)."
+    }
+
+    private func typeSwitchNativeSentence(for t: EqType) -> String {
+        let flat = isEqTypeFlat(t) ? " (flat)" : ""
+        return isEqPlaying ? "Now playing \(t.label)\(flat)" : "Switched to \(t.label)\(flat)"
+    }
+
+    private func sendEqChange(_ payload: [String: Any], to t: EqType, undoLabel: String, isCopyToParametric: Bool = false) {
         enqueue(payload) { [weak self] r in
             guard let self else { return }
             self.clientMessage(r, "Could not switch to \(t.label)")
             guard let r, r.ok else { return }
-            self.beginUndoGroup()
+            let prevType = self.eqType
+            self.beginUndoGroup(label: undoLabel)
             self.eqSlots[self.eqType] = self.settings.bands
             self.eqPreamps[self.eqType] = PreampSlot(preamp_db: self.settings.preamp_db, auto_preamp: self.settings.auto_preamp)
             self.eqType = t
@@ -795,6 +1040,22 @@ final class EqxStore {
             self.eqSlots[t] = self.settings.bands
             self.eqPreamps[t] = PreampSlot(preamp_db: self.settings.preamp_db, auto_preamp: self.settings.auto_preamp)
             self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
+            if isCopyToParametric {
+                let tail = self.isEqPlaying
+                    ? self.typeSwitchTeSentence(for: t)
+                    : "\(self.eqOffReason == "eqx is off" ? "eqx is off" : "eqx is \(self.eqOffReason)")."
+                self.typeFeedback = TypeSwitchFeedback(
+                    teMessage: "Copied to Parametric. \(tail) \(prevType.label) is unchanged.",
+                    nativeMessage: "Copied to Parametric. \(prevType.label) is unchanged",
+                    canUndo: true
+                )
+            } else {
+                self.typeFeedback = TypeSwitchFeedback(
+                    teMessage: self.typeSwitchTeSentence(for: t),
+                    nativeMessage: self.typeSwitchNativeSentence(for: t),
+                    canUndo: true
+                )
+            }
         }
     }
 
@@ -809,7 +1070,7 @@ final class EqxStore {
             guard let self else { return }
             self.clientMessage(r, "Could not reset")
             guard let r, r.ok else { return }
-            self.beginUndoGroup()
+            self.beginUndoGroup(label: scope == "effects" ? "Reset Effects" : "Reset \(self.eqType.label)")
             self.accept(r)
             if scope != "effects" { self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0 }
         }
@@ -820,11 +1081,24 @@ final class EqxStore {
             guard let self else { return }
             self.clientMessage(r, "Could not load \(name)")
             guard let r, r.ok else { return }
-            self.beginUndoGroup()
+            let prevType = self.eqType
+            self.beginUndoGroup(label: "Load \(name)")
             self.accept(r)
             if kind == .eq {
                 self.eqPreset = name
                 self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
+                if self.eqType != prevType {
+                    let teTypeMsg = self.typeSwitchTeSentence(for: self.eqType).replacingOccurrences(
+                        of: "Switched to ",
+                        with: "EQ type is now "
+                    )
+                    let nativeTypeMsg = self.isEqPlaying ? "Now playing \(self.eqType.label)" : "Switched to \(self.eqType.label)"
+                    self.typeFeedback = TypeSwitchFeedback(
+                        teMessage: "Loaded \(name). \(teTypeMsg)",
+                        nativeMessage: "Loaded \(name). \(nativeTypeMsg)",
+                        canUndo: true
+                    )
+                }
             } else {
                 self.fxPreset = name
             }
@@ -837,8 +1111,7 @@ final class EqxStore {
             self.clientMessage(r, "Could not save preset")
             if let r, r.ok {
                 if kind == .eq { self.eqPreset = name } else { self.fxPreset = name }
-                if let ep = r.eq_presets { self.eqPresets = ep; self.presets = ep }
-                if let fp = r.fx_presets { self.fxPresets = fp }
+                self.adoptPresetResponse(r)
             }
         }
     }
@@ -848,8 +1121,7 @@ final class EqxStore {
             guard let self else { return }
             self.clientMessage(r, "Could not delete preset")
             if let r, r.ok {
-                if let ep = r.eq_presets { self.eqPresets = ep; self.presets = ep }
-                if let fp = r.fx_presets { self.fxPresets = fp }
+                self.adoptPresetResponse(r)
             }
         }
     }
@@ -864,8 +1136,7 @@ final class EqxStore {
             } else if r == nil {
                 self.message = "eqx is not running"
             } else if let r {
-                if let ep = r.eq_presets { self.eqPresets = ep; self.presets = ep }
-                else if let p = r.presets { self.presets = p; self.eqPresets = p }
+                self.adoptPresetResponse(r)
             }
             completion?(r)
         }
@@ -876,7 +1147,7 @@ final class EqxStore {
     var userPresets: [String] { userEqPresets }
 
     func stepPreset(delta: Int, kind: PresetKind) {
-        let list = presetsList(for: kind)
+        let list = userPresetsList(for: kind) + builtinPresetsList(for: kind)
         guard !list.isEmpty else { return }
         let cur = currentPresetName(for: kind)
         let i = cur.flatMap { list.firstIndex(of: $0) } ?? (delta >= 0 ? -1 : 0)

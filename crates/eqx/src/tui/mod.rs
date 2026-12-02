@@ -129,7 +129,7 @@ pub fn run() -> i32 {
     let mut app = App::new(settings);
     app.theme = load_theme();
     if let Ok(r) = client.call(&Request::ListPresets) {
-        app.eq_presets = r.eq_presets.or(r.presets).unwrap_or_default();
+        app.eq_presets = input::sort_eq_presets(r.eq_presets.or(r.presets).unwrap_or_default());
         app.fx_presets = r.fx_presets.unwrap_or_default();
     }
 

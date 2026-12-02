@@ -62,6 +62,7 @@ final class NativeUiState {
     var hudIcon: String = "checkmark"
     var graphicLockHintUntil: Date = .distantPast
     var copiedMessage: String? = nil
+    var openTypePickerTrigger = 0
 
     private var hudTask: Task<Void, Never>? = nil
 

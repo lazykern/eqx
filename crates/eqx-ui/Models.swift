@@ -509,6 +509,10 @@ struct StateEvent: Decodable, Sendable {
     var presets: [String]?
     var eq_presets: [String]?
     var fx_presets: [String]?
+    var eq_menubar_presets: [String]?
+    var fx_menubar_presets: [String]?
+    var eq_user_order: [String]?
+    var fx_user_order: [String]?
     var corrections: [String: Correction]?
     var library: [String: Correction]?
     var device_profiles: [String: String]?
@@ -533,6 +537,8 @@ struct StateEvent: Decodable, Sendable {
 enum EqType: String, CaseIterable, Sendable {
     case simple, graphic10, graphic15, graphic31, parametric
 
+    static let pickerOrder: [EqType] = [.simple, .graphic10, .graphic15, .graphic31, .parametric]
+
     var label: String {
         switch self {
         case .simple: return "Simple"
@@ -540,6 +546,14 @@ enum EqType: String, CaseIterable, Sendable {
         case .graphic15: return "Graphic 15"
         case .graphic31: return "Graphic 31"
         case .parametric: return "Parametric"
+        }
+    }
+
+    var pickerDescription: String {
+        switch self {
+        case .simple: return "Bass, mids and treble"
+        case .graphic10, .graphic15, .graphic31: return "Fixed sliders"
+        case .parametric: return "Free bands"
         }
     }
 
@@ -689,6 +703,11 @@ struct EqSnapshot: Equatable, Sendable {
     var eqPreamps: EqPreamps
     var eqPreset: String?
     var fxPreset: String?
+    var eqMenubarPresets: [String] = []
+    var fxMenubarPresets: [String] = []
+    var eqUserOrder: [String] = []
+    var fxUserOrder: [String] = []
+    var label: String = ""
 }
 
 struct AppInfo: Codable, Identifiable, Equatable, Sendable {
@@ -726,6 +745,10 @@ struct Response: Codable, Sendable {
     var presets: [String]?
     var eq_presets: [String]?
     var fx_presets: [String]?
+    var eq_menubar_presets: [String]?
+    var fx_menubar_presets: [String]?
+    var eq_user_order: [String]?
+    var fx_user_order: [String]?
     var status: Status?
     var apps: [AppInfo]?
     var outputs: [OutputItem]?

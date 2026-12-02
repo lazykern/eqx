@@ -133,19 +133,34 @@ final class TeUiState {
     var dbRange: Double = 12.0
     var graphicHintUntil: Date = .distantPast
     var toastText: String? = nil
+    var toastUndoAction: (() -> Void)? = nil
+    var toastHovering = false
+    var openTypePickerTrigger = 0
     var importPreview: EqxStore.ApoImportPreview? = nil
 
     private var toastTask: Task<Void, Never>? = nil
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, undo: (() -> Void)? = nil) {
         toastText = message
+        toastUndoAction = undo
         toastTask?.cancel()
+        let timeout: Double = undo != nil ? 5.0 : 2.2
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.2))
+            try? await Task.sleep(for: .seconds(timeout))
+            while !Task.isCancelled, let self, self.toastHovering {
+                try? await Task.sleep(for: .seconds(1.0))
+            }
             if !Task.isCancelled {
                 self?.toastText = nil
+                self?.toastUndoAction = nil
             }
         }
+    }
+
+    func dismissToast() {
+        toastTask?.cancel()
+        toastText = nil
+        toastUndoAction = nil
     }
 
     func showLockedHint() {
@@ -258,7 +273,7 @@ struct TeKeycap: View {
 // MARK: - Pictograms
 
 enum TeIconKind {
-    case sound, effects, phones, apps, settings, power, search, caret, pin, plus, play, laptop, jack, doc, phone, plug, lock, warn
+    case sound, effects, phones, apps, settings, power, search, caret, grip, plus, play, laptop, jack, doc, phone, plug, lock, warn
     case fx(EffectKind)
     case filter(FilterType)
 }
@@ -338,14 +353,14 @@ struct TePictogram: View {
                 p.move(to: CGPoint(x: 0, y: 0)); p.addLine(to: CGPoint(x: 8, y: 0)); p.addLine(to: CGPoint(x: 4, y: 5)); p.closeSubpath()
                 ctx.fill(p, with: .color(color))
             }.frame(width: 8, height: 5)
-        case .pin:
+        case .grip:
             Canvas { ctx, _ in
-                var p = Path()
-                p.move(to: CGPoint(x: 4, y: 1)); p.addLine(to: CGPoint(x: 8, y: 1))
-                p.move(to: CGPoint(x: 5, y: 1)); p.addLine(to: CGPoint(x: 5, y: 5)); p.addLine(to: CGPoint(x: 3, y: 7)); p.addLine(to: CGPoint(x: 9, y: 7)); p.addLine(to: CGPoint(x: 7, y: 5)); p.addLine(to: CGPoint(x: 7, y: 1))
-                p.move(to: CGPoint(x: 6, y: 7)); p.addLine(to: CGPoint(x: 6, y: 11))
-                ctx.stroke(p, with: .color(color), lineWidth: 1.2)
-            }.frame(width: 12, height: 12)
+                for row in 0..<3 {
+                    let y = CGFloat(1 + row * 5)
+                    ctx.fill(Path(CGRect(x: 1, y: y, width: 2, height: 2)), with: .color(color))
+                    ctx.fill(Path(CGRect(x: 7, y: y, width: 2, height: 2)), with: .color(color))
+                }
+            }.frame(width: 10, height: 14)
         case .plus:
             Canvas { ctx, _ in
                 var p = Path()
@@ -832,6 +847,7 @@ struct TeDropdownItem: Identifiable, Hashable {
     var id: String { "\(isHeader ? "H:" : "")\(value):\(label)" }
     var label: String
     var value: String
+    var description: String? = nil
     var note: String? = nil
     var isHeader: Bool = false
     var isSelected: Bool = false
@@ -863,12 +879,29 @@ final class TeDropdownCoordinator {
         hostWindow = nil
     }
 
-    func show(anchorRectInScreen: NSRect, hostWindow: NSWindow?, title: String, items: [TeDropdownItem], width: CGFloat = 240, onSelect: @escaping (String) -> Void) {
+    func show(
+        anchorRectInScreen: NSRect,
+        hostWindow: NSWindow?,
+        title: String,
+        items: [TeDropdownItem],
+        width: CGFloat = 240,
+        labelColumnWidth: CGFloat? = nil,
+        useCheckmark: Bool = false,
+        footerText: String? = nil,
+        onSelect: @escaping (String) -> Void
+    ) {
         dismiss()
         self.hostWindow = hostWindow
         self.previousFirstResponder = hostWindow?.firstResponder
 
-        let controller = DropdownListController(title: title, items: items, width: width) { [weak self] val in
+        let controller = DropdownListController(
+            title: title,
+            items: items,
+            width: width,
+            labelColumnWidth: labelColumnWidth,
+            useCheckmark: useCheckmark,
+            footerText: footerText
+        ) { [weak self] val in
             self?.dismiss()
             onSelect(val)
         }
@@ -941,15 +974,29 @@ final class DropdownListController {
     let title: String
     let items: [TeDropdownItem]
     let width: CGFloat
+    let labelColumnWidth: CGFloat?
+    let useCheckmark: Bool
+    let footerText: String?
     let onSelect: (String) -> Void
     var focusedIndex: Int?
     private var typeAhead = ""
     private var typeAheadTime = Date.distantPast
 
-    init(title: String, items: [TeDropdownItem], width: CGFloat, onSelect: @escaping (String) -> Void) {
+    init(
+        title: String,
+        items: [TeDropdownItem],
+        width: CGFloat,
+        labelColumnWidth: CGFloat? = nil,
+        useCheckmark: Bool = false,
+        footerText: String? = nil,
+        onSelect: @escaping (String) -> Void
+    ) {
         self.title = title
         self.items = items
         self.width = width
+        self.labelColumnWidth = labelColumnWidth
+        self.useCheckmark = useCheckmark
+        self.footerText = footerText
         self.onSelect = onSelect
         self.focusedIndex = items.firstIndex(where: { $0.isSelected && !$0.disabled && !$0.isHeader })
             ?? items.firstIndex(where: { !$0.disabled && !$0.isHeader })
@@ -966,7 +1013,8 @@ final class DropdownListController {
             if it.isHeader { return acc + (it.label.isEmpty ? 9 : 22) }
             return acc + 26
         }
-        return min(300, 26 + rowsH + 10)
+        let footH: CGFloat = footerText != nil ? 44 : 0
+        return min(340, 26 + rowsH + footH + 10)
     }
 
     func move(_ delta: Int) {
@@ -1049,13 +1097,39 @@ private struct TeDropdownListView: View {
                                     if !item.disabled { controller.onSelect(item.value) }
                                 } label: {
                                     HStack(spacing: 10) {
-                                        Circle()
-                                            .fill(item.isSelected ? TeColor.text : Color.clear)
-                                            .frame(width: 7, height: 7)
-                                        Text(item.label)
-                                            .font(TeFont.body)
-                                            .foregroundStyle(item.disabled ? TeColor.dim : TeColor.text)
-                                            .lineLimit(1)
+                                        if controller.useCheckmark {
+                                            Canvas { ctx, _ in
+                                                guard item.isSelected else { return }
+                                                var p = Path()
+                                                p.move(to: CGPoint(x: 1, y: 4))
+                                                p.addLine(to: CGPoint(x: 4, y: 7))
+                                                p.addLine(to: CGPoint(x: 9, y: 1))
+                                                ctx.stroke(p, with: .color(TeColor.text), lineWidth: 1.5)
+                                            }
+                                            .frame(width: 10, height: 8)
+                                        } else {
+                                            Circle()
+                                                .fill(item.isSelected ? TeColor.text : Color.clear)
+                                                .frame(width: 7, height: 7)
+                                        }
+                                        if let colW = controller.labelColumnWidth {
+                                            Text(item.label)
+                                                .font(TeFont.body)
+                                                .foregroundStyle(item.disabled ? TeColor.dim : TeColor.text)
+                                                .lineLimit(1)
+                                                .frame(width: colW, alignment: .leading)
+                                        } else {
+                                            Text(item.label)
+                                                .font(TeFont.body)
+                                                .foregroundStyle(item.disabled ? TeColor.dim : TeColor.text)
+                                                .lineLimit(1)
+                                        }
+                                        if let desc = item.description, !desc.isEmpty {
+                                            Text(desc)
+                                                .font(TeFont.body)
+                                                .foregroundStyle(TeColor.dim)
+                                                .lineLimit(1)
+                                        }
                                         Spacer(minLength: 10)
                                         if let note = item.note, !note.isEmpty {
                                             Text(note)
@@ -1087,6 +1161,15 @@ private struct TeDropdownListView: View {
                 .onChange(of: controller.focusedIndex) { _, idx in
                     if let idx { proxy.scrollTo(idx, anchor: .center) }
                 }
+            }
+            if let footer = controller.footerText, !footer.isEmpty {
+                Rectangle().fill(TeColor.line).frame(height: 1)
+                Text(footer)
+                    .font(TeFont.body)
+                    .foregroundStyle(TeColor.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

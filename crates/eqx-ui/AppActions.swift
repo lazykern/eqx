@@ -25,9 +25,13 @@ enum PinnedPresets {
     }
 
     static func toggle(_ name: String, kind: PresetKind = .eq) {
-        let k = kind == .fx ? fxKey : key
         var names = pinned(kind: kind)
         if let i = names.firstIndex(of: name) { names.remove(at: i) } else { names.append(name) }
+        set(names, kind: kind)
+    }
+
+    static func set(_ names: [String], kind: PresetKind) {
+        let k = kind == .fx ? fxKey : key
         UserDefaults.standard.set(encode(names), forKey: k)
     }
 }

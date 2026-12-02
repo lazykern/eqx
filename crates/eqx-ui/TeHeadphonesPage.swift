@@ -427,9 +427,8 @@ struct TeHeadphonesPage: View {
             TeDropdownButton(
                 title: title,
                 items: {
-                    let list = store.presetsList(for: kind)
-                    let yours = list.filter { store.isUserPreset($0, kind: kind) }
-                    let builtIn = list.filter { !store.isUserPreset($0, kind: kind) }
+                    let yours = store.userPresetsList(for: kind)
+                    let builtIn = store.builtinPresetsList(for: kind)
                     var items = [TeDropdownItem(label: "Keep current", value: "", isSelected: current == nil)]
                     if !yours.isEmpty {
                         items.append(.group(kind == .fx ? "Your effect presets" : "Your EQ presets"))

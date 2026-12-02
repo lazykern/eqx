@@ -43,7 +43,7 @@ final class GlobalHotKeys {
 
 @main
 @MainActor
-final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let store = EqxStore()
     var window: NSWindow?
     var statusItem: NSStatusItem?
@@ -52,11 +52,41 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var managed = false
     var hotKeys: GlobalHotKeys?
     var iconTimer: Timer?
+    private var undoMenuItem: NSMenuItem?
+    private var redoMenuItem: NSMenuItem?
+    private var changeTypeMenuItem: NSMenuItem?
+    nonisolated(unsafe) private static var instanceLockFd: Int32 = -1
+    private static var instanceLockPath: String = ""
+
+    private static func acquireSingleInstanceLock(isAgent: Bool) {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let dir = URL(fileURLWithPath: home).appendingPathComponent(".config/eqx", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockPath = dir.appendingPathComponent("ui.lock").path
+        instanceLockPath = lockPath
+        let fd = open(lockPath, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            if !isAgent {
+                DistributedNotificationCenter.default().postNotificationName(
+                    .eqxOpenWindowDistributed,
+                    object: lockPath,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+            }
+            exit(0)
+        }
+        instanceLockFd = fd
+    }
 
     static func main() {
         if let i = CommandLine.arguments.firstIndex(of: "--write-iconset"), i + 1 < CommandLine.arguments.count {
             exit(PixelArt.writeIconset(to: URL(fileURLWithPath: CommandLine.arguments[i + 1])) ? 0 : 1)
         }
+        let isAgent = CommandLine.arguments.contains("--agent")
+        acquireSingleInstanceLock(isAgent: isAgent)
         if let i = CommandLine.arguments.firstIndex(of: "--ui"), i + 1 < CommandLine.arguments.count,
            let style = UiStyle(rawValue: CommandLine.arguments[i + 1].lowercased()) {
             UiPrefs.shared.overrideUiStyle(style)
@@ -66,7 +96,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let app = NSApplication.shared
         let delegate = EqxUiApp()
-        delegate.isAgent = CommandLine.arguments.contains("--agent")
+        delegate.isAgent = isAgent
         delegate.managed = CommandLine.arguments.contains("--managed")
         app.delegate = delegate
         app.setActivationPolicy(delegate.isAgent ? .accessory : .regular)
@@ -76,6 +106,15 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         syncAppearance()
         PixelFont.register()
+        if !Self.instanceLockPath.isEmpty {
+            DistributedNotificationCenter.default().addObserver(
+                forName: .eqxOpenWindowDistributed,
+                object: Self.instanceLockPath,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.openWindow() }
+            }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             UiPrefs.shared.reload()
             MainActor.assumeIsolated { self?.syncAppearance() }
@@ -101,7 +140,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if getppid() == 1 { DispatchQueue.main.async { NSApp.terminate(nil) } }
                 }
             }
-            if !UserDefaults.standard.bool(forKey: "onboarded") { openWindow() }
+            if !UserDefaults.standard.bool(forKey: "onboarded") || CommandLine.arguments.contains("--open") {
+                openWindow()
+            }
         } else {
             openWindow()
         }
@@ -116,6 +157,11 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         !isAgent
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openWindow()
+        return true
+    }
+
     func windowWillClose(_ notification: Notification) {
         store.endTransientModes(sync: !isAgent)
         if isAgent {
@@ -124,8 +170,34 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func windowDidResize(_ notification: Notification) { layoutTrafficLightsSoon() }
+    func windowDidEndLiveResize(_ notification: Notification) { layoutTrafficLightsSoon() }
+    func windowDidBecomeKey(_ notification: Notification) { layoutTrafficLightsSoon() }
+    func windowDidExitFullScreen(_ notification: Notification) { layoutTrafficLightsSoon() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item === undoMenuItem {
+            item.title = store.undoActionName.map { "Undo \($0)" } ?? "Undo"
+            return store.canUndo
+        }
+        if item === redoMenuItem {
+            item.title = store.redoActionName.map { "Redo \($0)" } ?? "Redo"
+            return store.canRedo
+        }
+        if item === changeTypeMenuItem {
+            return store.connected
+        }
+        return true
+    }
+
     @objc private func performUndo(_ sender: Any?) { store.undo() }
     @objc private func performRedo(_ sender: Any?) { store.redo() }
+    @objc private func changeEqType(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .eqxOpenTypePicker, object: nil)
+        }
+    }
     @objc private func showSetup(_ sender: Any?) {
         openWindow()
         NotificationCenter.default.post(name: .eqxShowOnboarding, object: nil)
@@ -177,9 +249,11 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let editMenu = NSMenu(title: "Edit")
         let undo = NSMenuItem(title: "Undo", action: #selector(performUndo(_:)), keyEquivalent: "z")
         undo.target = self
+        undoMenuItem = undo
         editMenu.addItem(undo)
         let redo = NSMenuItem(title: "Redo", action: #selector(performRedo(_:)), keyEquivalent: "Z")
         redo.target = self
+        redoMenuItem = redo
         editMenu.addItem(redo)
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
@@ -189,13 +263,26 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editItem.submenu = editMenu
         main.addItem(editItem)
 
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        let changeType = NSMenuItem(title: "Change EQ Type…", action: #selector(changeEqType(_:)), keyEquivalent: "")
+        changeType.target = self
+        changeTypeMenuItem = changeType
+        viewMenu.addItem(changeType)
+        viewMenu.addItem(.separator())
+        let viewPalette = NSMenuItem(title: "Command Palette…", action: #selector(showPalette(_:)), keyEquivalent: "k")
+        viewPalette.target = self
+        viewMenu.addItem(viewPalette)
+        viewItem.submenu = viewMenu
+        main.addItem(viewItem)
+
         let ctlItem = NSMenuItem()
         let ctlMenu = NSMenu(title: "Controls")
         let toggle = NSMenuItem(title: "Turn eqx On/Off", action: #selector(toggleEnabled(_:)), keyEquivalent: "e")
         toggle.keyEquivalentModifierMask = [.command, .option, .control]
         toggle.target = self
         ctlMenu.addItem(toggle)
-        let palette = NSMenuItem(title: "Command Palette…", action: #selector(showPalette(_:)), keyEquivalent: "k")
+        let palette = NSMenuItem(title: "Command Palette…", action: #selector(showPalette(_:)), keyEquivalent: "")
         palette.target = self
         ctlMenu.addItem(palette)
         ctlItem.submenu = ctlMenu
@@ -226,9 +313,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             DispatchQueue.main.async { self?.openWindow() }
         }
-        controller.onClose = { [weak self] in
-            DispatchQueue.main.async {
-                guard let self, self.window?.isVisible != true else { return }
+        controller.onClose = { [weak self, weak controller] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                guard let self, controller?.openingEditor != true, self.window?.isVisible != true else { return }
                 self.store.message = ""
                 self.store.stop()
             }
@@ -253,6 +340,36 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let isNative = UiPrefs.shared.uiStyle == .native
         NSApp.appearance = isNative ? nil : NSAppearance(named: .darkAqua)
         window?.backgroundColor = isNative ? .windowBackgroundColor : .black
+        layoutTrafficLightsSoon()
+    }
+
+    private func layoutTrafficLightsSoon() {
+        DispatchQueue.main.async { [weak self] in
+            self?.layoutTrafficLights()
+        }
+    }
+
+    private func layoutTrafficLights() {
+        guard let w = window, !w.styleMask.contains(.fullScreen) else { return }
+        let style = UiPrefs.shared.uiStyle
+        guard style != .classic else { return }
+        let headerH: CGFloat = style == .native ? 52 : 44
+        guard let close = w.standardWindowButton(.closeButton),
+              let mini = w.standardWindowButton(.miniaturizeButton),
+              let zoom = w.standardWindowButton(.zoomButton),
+              let titlebarView = close.superview else { return }
+        if let container = titlebarView.superview {
+            var cf = container.frame
+            cf.size.height = headerH
+            cf.origin.y = w.frame.height - headerH
+            container.frame = cf
+            titlebarView.frame = container.bounds
+        }
+        let xs: [CGFloat] = style == .native ? [18, 38, 58] : [16, 36, 56]
+        for (idx, btn) in [close, mini, zoom].enumerated() {
+            let y = ((headerH - btn.frame.height) / 2.0).rounded()
+            btn.setFrameOrigin(NSPoint(x: xs[idx], y: y))
+        }
     }
 
     private func openWindow() {
@@ -260,8 +377,13 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if isAgent { NSApp.setActivationPolicy(.regular) }
         if let w = window {
             syncAppearance()
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            if !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) {
+                w.center()
+            }
+            w.orderFrontRegardless()
             w.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            activateWindow(w)
             return
         }
         let host = NSHostingController(rootView: EqxRootView(store: store))
@@ -277,10 +399,26 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.setFrameAutosaveName("eqxMainWindow")
         w.isReleasedWhenClosed = false
         w.delegate = self
-        if w.frame.origin == .zero { w.center() }
+        if w.frame.origin == .zero || !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) {
+            w.center()
+        }
+        w.orderFrontRegardless()
         w.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        activateWindow(w)
         window = w
+        layoutTrafficLights()
+        layoutTrafficLightsSoon()
+    }
+
+    private func activateWindow(_ w: NSWindow) {
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak w] in
+            w?.makeKeyAndOrderFront(nil)
+            self?.layoutTrafficLights()
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
 
@@ -291,4 +429,6 @@ extension Notification.Name {
     static let eqxCopyParametric = Notification.Name("eqxCopyParametric")
     static let eqxOpenSettings = Notification.Name("eqxOpenSettings")
     static let eqxUiStyleChanged = Notification.Name("eqxUiStyleChanged")
+    static let eqxOpenTypePicker = Notification.Name("eqxOpenTypePicker")
+    static let eqxOpenWindowDistributed = Notification.Name("com.eqx.openWindow")
 }

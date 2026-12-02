@@ -5,6 +5,10 @@ struct NativeSoundPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showTypePicker = false
+    @State private var fadedFeedbackId: UUID? = nil
+    @State private var fadeTask: Task<Void, Never>? = nil
+    @State private var tstatHovering = false
 
     private var mode: SoundMode { store.eqType.soundMode }
 
@@ -20,10 +24,58 @@ struct NativeSoundPage: View {
                 }
             }
 
-            Text("Only the selected EQ plays. The others keep their settings.")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 6)
+            HStack(spacing: 8) {
+                Text("EQ type")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 62, alignment: .leading)
+                Text(store.eqType.label)
+                    .font(.system(size: 13, weight: .semibold))
+                if !store.isEqPlaying {
+                    Text("(\(store.eqOffReason))")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+                Button("Change…") {
+                    showTypePicker = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!store.connected)
+                .padding(.leading, 4)
+                .popover(isPresented: $showTypePicker, arrowEdge: .bottom) {
+                    NativeEqTypePickerPopover(store: store, isPresented: $showTypePicker)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 26)
+
+            let activeFeedback = (store.typeFeedback != nil && fadedFeedbackId != store.typeFeedback?.id) ? store.typeFeedback : nil
+            HStack(spacing: 4) {
+                if let fb = activeFeedback {
+                    Text(fb.nativeMessage)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    if fb.canUndo {
+                        Button {
+                            store.undo()
+                        } label: {
+                            Text("Undo")
+                                .font(.system(size: 12))
+                                .underline()
+                                .foregroundStyle(.primary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 70)
+            .frame(minHeight: 22)
+            .opacity(activeFeedback == nil ? 0 : 1)
+            .animation(.easeOut(duration: 0.3), value: fadedFeedbackId)
+            .onHover { tstatHovering = $0 }
+            .padding(.bottom, 4)
 
             NativeEqGraphView(store: store, ui: ui)
                 .frame(height: 256)
@@ -45,6 +97,34 @@ struct NativeSoundPage: View {
             }
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .onChange(of: ui.openTypePickerTrigger) { _, _ in
+            if store.connected { showTypePicker = true }
+        }
+        .onChange(of: store.typeFeedback?.id) { _, newId in
+            fadeTask?.cancel()
+            fadedFeedbackId = nil
+            guard let newId else { return }
+            fadeTask = Task {
+                try? await Task.sleep(for: .seconds(4.0))
+                while !Task.isCancelled && tstatHovering {
+                    try? await Task.sleep(for: .seconds(1.0))
+                }
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    withAnimation(.easeOut(duration: 0.3)) {
+                        fadedFeedbackId = newId
+                    }
+                }
+                try? await Task.sleep(for: .seconds(0.35))
+                if !Task.isCancelled {
+                    await MainActor.run {
+                        if store.typeFeedback?.id == newId {
+                            store.typeFeedback = nil
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -117,16 +197,7 @@ struct NativeSoundPage: View {
         } else if mode == .graphic {
             let count = store.eqType.graphicCount ?? 10
             VStack(alignment: .leading, spacing: 0) {
-                editorHeader("Graphic EQ") {
-                    Text("Bands").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Picker("", selection: Binding(get: { count }, set: { store.setGraphicCount($0) })) {
-                        Text("10").tag(10)
-                        Text("15").tag(15)
-                        Text("31").tag(31)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 120)
-                }
+                editorHeader("Graphic EQ, \(count) bands")
 
                 if ui.graphicLockHintUntil > Date() {
                     HStack(spacing: 6) {
@@ -346,7 +417,6 @@ struct NativeSoundPage: View {
             if mode != .parametric {
                 Button("Copy to Parametric") {
                     store.copyToParametric()
-                    ui.showHud("Copied to Parametric")
                 }
                 .controlSize(.small)
             }
@@ -859,5 +929,108 @@ private struct NativeGraphicSliders: View {
         }
         .padding(.horizontal, dense ? 10 : 18)
         .padding(.vertical, 10)
+    }
+}
+
+private struct NativeEqTypePickerPopover: View {
+    @Bindable var store: EqxStore
+    @Binding var isPresented: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var highlightedIndex: Int = 0
+    @State private var keyMonitor: Any? = nil
+
+    private let types = EqType.pickerOrder
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(types.enumerated()), id: \.offset) { idx, t in
+                let selected = t == store.eqType
+                let highlighted = highlightedIndex == idx
+                let flat = store.isEqTypeFlat(t)
+                Button {
+                    select(t)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .opacity(selected ? 1 : 0)
+                            .frame(width: 14, alignment: .center)
+
+                        Text(t.label)
+                            .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                            .frame(width: 82, alignment: .leading)
+
+                        Text(t.pickerDescription)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 10)
+
+                        if flat {
+                            Text("flat")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        highlighted ? NativeColors.fillBg(for: colorScheme) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside { highlightedIndex = idx }
+                }
+            }
+
+            Divider()
+                .padding(.vertical, 4)
+
+            Text("Each type keeps its own settings. Only the selected one plays.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 32)
+                .padding(.trailing, 10)
+                .padding(.bottom, 4)
+        }
+        .padding(8)
+        .frame(width: 310)
+        .onAppear {
+            highlightedIndex = types.firstIndex(of: store.eqType) ?? 0
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+                switch ev.keyCode {
+                case 125: // Down
+                    highlightedIndex = min(types.count - 1, highlightedIndex + 1)
+                    return nil
+                case 126: // Up
+                    highlightedIndex = max(0, highlightedIndex - 1)
+                    return nil
+                case 36, 76, 49: // Return / Enter / Space
+                    select(types[highlightedIndex])
+                    return nil
+                case 53: // Esc
+                    isPresented = false
+                    return nil
+                default:
+                    return ev
+                }
+            }
+        }
+        .onDisappear {
+            if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        }
+    }
+
+    private func select(_ t: EqType) {
+        isPresented = false
+        store.setEqType(t)
     }
 }

@@ -4,10 +4,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use crate::proto::{EngineState, PresetKind};
+use crate::proto::{EngineState, EqType, PresetKind};
 use crate::tui::input::{adjust_label, current_output_name, help_chain, palette_matches, picker, tab_chain};
 use crate::tui::keymap::{self, Action, Ctx, HelpLine};
-use crate::tui::state::{App, EditKind, EqViewMode, Modal, Tab, channel_short, type_name};
+use crate::tui::state::{App, EQ_TYPES, EditKind, EqViewMode, Modal, Tab, channel_short, type_name};
 use crate::tui::widgets::{draw_chain_bar, draw_graphic_eq, draw_hero_canvas, draw_stereo_meters};
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -444,11 +444,23 @@ fn draw_preset_list(f: &mut Frame, area: Rect, app: &App, kind: PresetKind) -> u
             } else {
                 Style::default().fg(th.fg)
             };
-            Row::new([Cell::from(if is_cur { "▶" } else { " " }), Cell::from(name.clone())]).style(style)
+            let tag = if kind == PresetKind::Eq {
+                crate::presets::eq_preset_type(name).map_or("", EqType::label)
+            } else {
+                ""
+            };
+            let tag_style = if sel { style } else { Style::default().fg(th.muted) };
+            Row::new([
+                Cell::from(if is_cur { "▶" } else { " " }),
+                Cell::from(name.clone()),
+                Cell::from(Span::styled(tag, tag_style)),
+            ])
+            .style(style)
         })
         .collect();
     let border = if focused { th.border_active } else { th.border_idle };
-    let table = Table::new(rows, [Constraint::Length(2), Constraint::Min(15)]).block(
+    let tag_w = if kind == PresetKind::Eq { Constraint::Length(12) } else { Constraint::Length(0) };
+    let table = Table::new(rows, [Constraint::Length(2), Constraint::Min(15), tag_w]).block(
         Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(border)).title(title),
     );
     let mut state = TableState::default().with_selected(Some(sel_idx.min(names.len().saturating_sub(1))));
@@ -748,6 +760,34 @@ fn draw_modal(f: &mut Frame, area: Rect, app: &App) {
                 ok_cancel.clone()
             };
             prompt_box(f, area, app, " Edit value ", format!(" {}: {}_", edit_label(app, e.kind), e.buf), &hint);
+        }
+        Modal::EqTypePicker { sel } => {
+            let r = centered(area, 64, 10);
+            f.render_widget(Clear, r);
+            let mut lines = Vec::with_capacity(7);
+            for (i, &t) in EQ_TYPES.iter().enumerate() {
+                let is_cur = t == app.eq_type;
+                let is_sel = i == *sel;
+                let desc = match t {
+                    EqType::Simple => "Bass, mids and treble",
+                    EqType::Parametric => "Free bands",
+                    _ => "Fixed sliders",
+                };
+                let flat = if app.is_eq_type_flat(t) { "flat" } else { "" };
+                let row_text = format!(" {} {:<12} {:<24} {:>5} ", if is_cur { "✓" } else { " " }, t.label(), desc, flat);
+                let style = if is_sel { Style::default().bg(th.sel_bg).fg(th.sel_fg) } else { Style::default().fg(th.fg) };
+                lines.push(Line::styled(row_text, style));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::styled(
+                " Each type keeps its own settings. Only the selected one plays.",
+                Style::default().fg(th.muted),
+            ));
+            let title = format!(" EQ type · {} ", keymap::hint_for(Ctx::Prompt, &[Action::Next, Action::Prev, Action::Apply, Action::Cancel]));
+            f.render_widget(
+                Paragraph::new(lines).block(Block::default().borders(Borders::ALL).border_type(th.border_type).border_style(Style::default().fg(th.border_active)).title(title)),
+                r,
+            );
         }
         _ => {
             let Some(p) = picker(app) else { return };

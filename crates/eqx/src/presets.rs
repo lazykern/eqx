@@ -122,6 +122,10 @@ pub fn list(kind: PresetKind) -> Vec<String> {
     }
 }
 
+pub fn eq_preset_type(name: &str) -> Option<EqType> {
+    load_eq_preset(name).ok().map(|p| p.eq_type)
+}
+
 pub fn load_eq_preset(name: &str) -> Result<EqPreset, String> {
     if !valid_name(name) {
         return Err("invalid preset name".into());

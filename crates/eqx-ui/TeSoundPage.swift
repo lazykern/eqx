@@ -8,6 +8,7 @@ struct TeSoundPage: View {
     var wide: Bool
 
     @AppStorage("teShowGrid") private var showGrid = true
+    @State private var typePickerAnchor = TeAnchorRef()
 
     private var mode: SoundMode { store.eqType.soundMode }
 
@@ -64,32 +65,34 @@ struct TeSoundPage: View {
                 }
             }
         }
+        .onChange(of: ui.openTypePickerTrigger) { _, _ in
+            openTypePicker()
+        }
     }
 
     // MARK: - Sub Bar (40px)
 
     private func subBar(inset: CGFloat) -> some View {
-        let gCount = store.eqType.graphicCount ?? 10
-        return HStack(spacing: narrow ? 12 : 18) {
-            Text("EQ")
-                .font(TeFont.body)
-                .foregroundStyle(TeColor.dim)
-
-            HStack(spacing: 18) {
-                ForEach(SoundMode.allCases) { m in
-                    let sel = mode == m
-                    Button {
-                        store.setSoundMode(m)
-                    } label: {
-                        Text(m.rawValue)
-                            .font(TeFont.body)
-                            .foregroundStyle(sel ? TeColor.text : TeColor.dim)
-                            .frame(height: 40)
-                            .overlay(alignment: .bottom) {
-                                Rectangle().fill(sel ? TeColor.text : Color.clear).frame(height: 2)
-                            }
-                    }
-                    .buttonStyle(.plain)
+        HStack(spacing: narrow ? 12 : 18) {
+            HStack(spacing: 10) {
+                Text("EQ type")
+                    .font(TeFont.body)
+                    .foregroundStyle(TeColor.dim)
+                    .fixedSize()
+                Text(store.eqType.label)
+                    .font(TeFont.body)
+                    .foregroundStyle(TeColor.text)
+                    .frame(minWidth: 84, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                TeButton(title: "Change…", small: true, disabled: !store.connected, helpText: "Change which EQ type plays") {
+                    openTypePicker()
+                }
+                .background(TeWindowRectReader(anchor: typePickerAnchor))
+                if !store.isEqPlaying && store.connected {
+                    Text("(\(store.eqOffReason))")
+                        .font(TeFont.body)
+                        .foregroundStyle(TeColor.dim)
+                        .lineLimit(1)
                 }
             }
 
@@ -116,17 +119,6 @@ struct TeSoundPage: View {
                         .font(TeFont.body)
                         .foregroundStyle(TeColor.dim)
                         .lineLimit(1)
-                }
-            }
-
-            if mode == .graphic {
-                HStack(spacing: 6) {
-                    Text("Bands").font(TeFont.body).foregroundStyle(TeColor.dim)
-                    ForEach([10, 15, 31], id: \.self) { count in
-                        TeButton(title: "\(count)", isOn: gCount == count, small: true, width: 40) {
-                            store.setGraphicCount(count)
-                        }
-                    }
                 }
             }
 
@@ -240,14 +232,41 @@ struct TeSoundPage: View {
                     small: true,
                     helpText: "Copies the current bands into Parametric and switches to it. \(store.eqType.label) stays as it is."
                 ) {
-                    let from = store.eqType.label
                     store.copyToParametric()
-                    ui.showToast("Copied to Parametric. \(from) is unchanged.")
                 }
             }
         }
         .padding(.horizontal, inset)
         .frame(height: 40)
+    }
+
+    private func openTypePicker() {
+        guard store.connected else { return }
+        let (rect, win) = typePickerAnchor.screenRect()
+        guard rect.width > 0 else { return }
+        let items = EqType.pickerOrder.map { t in
+            TeDropdownItem(
+                label: t.label,
+                value: t.rawValue,
+                description: t.pickerDescription,
+                note: store.isEqTypeFlat(t) ? "flat" : nil,
+                isSelected: t == store.eqType
+            )
+        }
+        TeDropdownCoordinator.shared.show(
+            anchorRectInScreen: rect,
+            hostWindow: win,
+            title: "EQ type",
+            items: items,
+            width: 340,
+            labelColumnWidth: 92,
+            useCheckmark: true,
+            footerText: "Each type keeps its own settings. Only the selected one plays."
+        ) { val in
+            if let t = EqType(rawValue: val) {
+                store.setEqType(t)
+            }
+        }
     }
 }
 

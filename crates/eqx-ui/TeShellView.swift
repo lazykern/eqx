@@ -101,16 +101,25 @@ struct TeRootView: View {
             if let toast = ui.toastText {
                 VStack {
                     Spacer()
-                    Text(toast)
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.text)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(TeColor.canvas)
-                        .overlay(Rectangle().strokeBorder(Color(hex: 0x34343A), lineWidth: 1))
-                        .padding(.bottom, 78)
+                    HStack(spacing: 12) {
+                        Text(toast)
+                            .font(TeFont.body)
+                            .foregroundStyle(TeColor.text)
+                        if let undoAct = ui.toastUndoAction {
+                            TeButton(title: "Undo", small: true) {
+                                undoAct()
+                                ui.dismissToast()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(TeColor.canvas)
+                    .overlay(Rectangle().strokeBorder(Color(hex: 0x34343A), lineWidth: 1))
+                    .onHover { ui.toastHovering = $0 }
+                    .padding(.bottom, 78)
                 }
-                .allowsHitTesting(false)
+                .allowsHitTesting(ui.toastUndoAction != nil)
             }
 
             if let ov = ui.overlay {
@@ -161,6 +170,21 @@ struct TeRootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .eqxOpenSettings)) { _ in
             setPage(.settings)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eqxOpenTypePicker)) { _ in
+            guard engineReady else { return }
+            setPage(.sound)
+            ui.manageKind = nil
+            DispatchQueue.main.async {
+                ui.openTypePickerTrigger &+= 1
+            }
+        }
+        .onChange(of: store.typeFeedback?.id) { _, _ in
+            if let fb = store.typeFeedback {
+                ui.showToast(fb.teMessage, undo: fb.canUndo ? { store.undo() } : nil)
+            } else if ui.toastUndoAction != nil {
+                ui.dismissToast()
+            }
         }
         .onChange(of: store.eqType) { _, _ in
             if let n = store.eqType.graphicCount {
@@ -375,7 +399,6 @@ struct TeRootView: View {
         let fxMode = page == .effects
         let kind: PresetKind = fxMode ? .fx : .eq
         let activeLabel = fxMode ? store.fxPresetLabel : store.eqPresetLabel
-        let subLabel = fxMode ? "" : store.eqType.label
         let corr = store.settings.correction
 
         return HStack(spacing: 0) {
@@ -386,22 +409,14 @@ struct TeRootView: View {
                         if fxMode {
                             Text("Effects")
                         } else if store.comparing {
-                            Text("EQ in slot \(store.compareIsB ? "B" : "A")")
+                            Text("EQ preset in slot \(store.compareIsB ? "B" : "A")")
                         } else {
-                            Text("EQ")
+                            Text("EQ preset")
                         }
                     }
                     .font(TeFont.body)
                     .foregroundStyle(TeColor.dim)
                     .fixedSize(horizontal: true, vertical: false)
-
-                    if !subLabel.isEmpty && !off {
-                        Text("(\(subLabel))")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.mid)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
 
                     Spacer(minLength: 4)
 
@@ -430,6 +445,15 @@ struct TeRootView: View {
                 } label: {
                     HStack(spacing: 8) {
                         TeMarquee(text: off ? "None" : activeLabel, font: TeFont.big, color: off ? TeColor.dim : TeColor.text)
+                        if !fxMode && !off {
+                            Text(store.eqType.label)
+                                .font(TeFont.body)
+                                .foregroundStyle(TeColor.mid)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                                .fixedSize()
+                        }
                         TePictogram(kind: .caret, color: TeColor.dim)
                     }
                     .contentShape(Rectangle())
@@ -650,10 +674,9 @@ struct TeRootView: View {
     }
 
     private func openPresetDropdown(kind: PresetKind) {
-        let list = store.presetsList(for: kind)
         let cur = store.currentPresetName(for: kind)
-        let yours = list.filter { store.isUserPreset($0, kind: kind) }
-        let builtIn = list.filter { !store.isUserPreset($0, kind: kind) }
+        let yours = store.userPresetsList(for: kind)
+        let builtIn = store.builtinPresetsList(for: kind)
         var items: [TeDropdownItem] = []
         if !yours.isEmpty {
             items.append(.group(kind == .fx ? "Your effect presets" : "Your EQ presets"))

@@ -28,6 +28,26 @@ Merged `te-build` into `main` via fast-forward (`9542ee6..ce3b292`).
 - `./bundle.sh`: built universal (`arm64` + `x86_64`) `target/eqx.app` cleanly without installing to `~/Applications` or `~/.local/bin`.
 - UI screenshot comparison: verified TE (`te-v12.html`) and Native dark/light (`native-v7.html`) pages rendered via `NSHostingView` connected live to an isolated daemon (`HOME=/tmp/eqx-verify-home`, cleaned up afterwards).
 
+## Follow-up Updates on `main`
+
+- **Titlebar & Menu Bar Lifecycle Fixes:**
+  - Integrated TE (`44pt`) and Native (`52pt`) headers into the macOS titlebar with vertically centered traffic lights (`layoutTrafficLights()`), aligned sidebar collapse control, and drag-to-move regions (`TeShellView`, `NativeShellView`, `main.swift`).
+  - Fixed TE borderless `NSPanel` dropdown sizing (`NSHostingView` with explicit frame and live screen anchor lookup) so dropdowns render full-sized menus instead of collapsing (`TeTheme`).
+  - Removed live-rebuild timer inside `StatusMenuController` so the menu bar popup no longer collapses into a blank box while open, fixed `Open eqx…` window activation ordering, added a per-`HOME` `flock` single-instance guard with `DistributedNotificationCenter` window wake, and fixed bundle/Spotlight launches (`daemon::run_bundle()` + `--open`) so opening `eqx.app` reveals/opens the window even when the daemon is already running.
+- **EQ Type Picker (`te-v13` / `native-v8`):**
+  - Replaced Sound page mode segments and the separate Graphic band-count control with `"EQ type  <active>  Change…"` and an explicit 5-row picker (`Simple`, `Graphic 10`, `Graphic 15`, `Graphic 31`, `Parametric`) showing descriptions, neutral checkmark on the playing type, `"flat"` on empty/all-0 dB slots, and one-step labeled undo (`Edit > Undo Switch to …`, TE toast with `Undo`, Native inline fade status line).
+  - Updated preset labels to `"EQ preset"` with type tags in-window and in the menu bar; menu bar now displays read-only `"EQ type: …"` with no type switch; `View > Change EQ Type…` and Command Palette open the picker; TUI `T` / `:eq` opens `Modal::EqTypePicker` instead of cycling and displays preset type tags.
+- **Menu Bar Wording & Reorderable Preset Lists (`te-v14`/`te-v15` & `native-v9`/`native-v10`, `PROTO_VERSION = 4`):**
+  - Persisted per-kind menu bar preset order (`eq_menubar_presets`, `fx_menubar_presets`) and user preset order (`eq_user_order`, `fx_user_order`) in daemon prefs (`SetPresetOrder` / `daemon.json`), migrating legacy user-defaults pins cleanly.
+  - Renamed all user-visible `"Pin"`/`"Pinned"` references to menu bar wording (`"Show in menu bar"` / `"In menu bar"`, `"In the menu bar"` section, `"Show in Menu Bar"`, `"<name> added to the menu bar"` / `"removed from the menu bar"`) and replaced the pin icon with a drag grip.
+  - Made both `"In the menu bar"` and `"Yours"` sections reorderable (drag + `Option+Up`/`Option+Down` + VoiceOver announcement + one undo step), appended new saved/imported presets to the end of `Yours` (preserving position and menu bar state on overwrite), and kept `"Built in"` stably sorted by EQ type (`Simple` -> `Graphic 10` -> `Graphic 15` -> `Graphic 31` -> `Parametric`).
+- **Latest Verification & Install:**
+  - `swiftc -typecheck -parse-as-library -target arm64-apple-macosx14.2 ... crates/eqx-ui/*.swift`: passed (exit 0).
+  - `cargo clippy --all-targets -- -D warnings`: passed (exit 0).
+  - `cargo test --workspace`: passed (`eqx`: 167 passed, 1 ignored; `eqx-dsp`: 77 passed, 1 ignored; `eqx-engine`: 34 passed; 0 failed).
+  - `./bundle.sh install`: built universal (`arm64` + `x86_64`) `target/eqx.app` and installed `~/Applications/eqx.app` and `~/.local/bin/eqx` (exit 0).
+  - Isolated live verification (`HOME=/tmp/eqx-verify-v15`, cleaned up afterwards): confirmed single-instance + bundle launch wakes the running agent without spawning a second `eqx-ui`, and visually inspected live TE/Native titlebar alignment, Sound page, and TE Manage Presets (`In the menu bar` / `Yours` / `Built in`).
+
 ## Not Done / Notes
 
 - `screencapture` / `orca computer` window capture returned `screen_locked` because the host display was locked, so visual screenshot verification used an offscreen `NSHostingView.cacheDisplay` runner bound live to the isolated daemon instead of on-screen interaction.

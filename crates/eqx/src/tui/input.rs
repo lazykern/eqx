@@ -8,7 +8,7 @@ use crate::eqmodel::PreampSlot;
 use crate::presets;
 use crate::proto::{AutoEqHit, EqPreamps, EqSlots, EqType, OutputItem, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::keymap::{self, Action, Bind, Cmd, Ctx, Key, Lookup, key_of, lookup, show_seq};
-use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, Edit, EditKind, EqViewMode, Modal, Snap, TYPES, Tab, x_to_freq};
+use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, EQ_TYPES, Edit, EditKind, EqViewMode, Modal, Snap, TYPES, Tab, x_to_freq};
 use crate::tui::theme::save_theme;
 
 pub fn adopt(app: &mut App, settings: EqSettings) {
@@ -148,7 +148,7 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
         st.fx_preset = ev.fx_preset;
     }
     if let Some(p) = ev.eq_presets.or(ev.presets) {
-        app.eq_presets = p;
+        app.eq_presets = sort_eq_presets(p);
         app.preset_sel = app.preset_sel.min(app.eq_presets.len().saturating_sub(1));
     }
     if let Some(p) = ev.fx_presets {
@@ -369,8 +369,17 @@ fn type_key(app: &mut App, k: Key) {
     let any: fn(char) -> bool = |_| true;
     let is_cmd = matches!(app.modal, Some(Modal::Command(_)));
     let Some(modal) = app.modal.as_mut() else { return };
+    if let Modal::EqTypePicker { sel } = modal {
+        match ch {
+            Some('j') => *sel = (*sel + 1).min(EQ_TYPES.len().saturating_sub(1)),
+            Some('k') => *sel = sel.saturating_sub(1),
+            Some('q') => app.modal = None,
+            _ => {}
+        }
+        return;
+    }
     let (buf, max, ok): (&mut String, usize, fn(char) -> bool) = match modal {
-        Modal::Help => return,
+        Modal::Help | Modal::EqTypePicker { .. } => return,
         Modal::SavePreset { buf, .. } => (buf, 64, |c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')),
         Modal::Command(b) => (b, 96, any),
         Modal::Edit(e) => (&mut e.buf, 16, |c| c.is_ascii_digit() || ".-+kKhHzZdbB%".contains(c)),
@@ -484,20 +493,17 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
             None => app.message = "nothing to redo".into(),
         },
         Action::EqType => {
+            if arg.trim().is_empty() {
+                let sel = EQ_TYPES.iter().position(|&t| t == app.eq_type).unwrap_or(0);
+                app.modal = Some(Modal::EqTypePicker { sel });
+                return false;
+            }
             let graphic = if app.eq_type.graphic_count().is_some() { app.eq_type } else { EqType::Graphic10 };
-            let t = if arg.is_empty() {
-                match app.eq_type {
-                    EqType::Simple => graphic,
-                    EqType::Parametric => EqType::Simple,
-                    _ => EqType::Parametric,
-                }
-            } else if let Some(t) = EqType::parse(arg, graphic) {
-                t
+            if let Some(t) = EqType::parse(arg, graphic) {
+                switch_eq(app, client, Request::SetEqType { eq_type: t });
             } else {
                 app.message = "usage: :eq simple|graphic|parametric".into();
-                return false;
-            };
-            switch_eq(app, client, Request::SetEqType { eq_type: t });
+            }
         }
         Action::GraphicBands => match arg.trim().parse().ok().and_then(EqType::graphic) {
             Some(t) => switch_eq(app, client, Request::SetEqType { eq_type: t }),
@@ -1159,9 +1165,28 @@ fn default_kind(app: &App) -> PresetKind {
     }
 }
 
+pub fn sort_eq_presets(names: Vec<String>) -> Vec<String> {
+    let builtins: std::collections::HashSet<&'static str> = presets::builtin_eq().into_iter().map(|(n, _)| n).collect();
+    let rank = |name: &str| match presets::eq_preset_type(name) {
+        Some(EqType::Simple) => 0,
+        Some(EqType::Graphic10) => 1,
+        Some(EqType::Graphic15) => 2,
+        Some(EqType::Graphic31) => 3,
+        Some(EqType::Parametric) => 4,
+        None => 5,
+    };
+    let mut yours: Vec<String> = names.iter().filter(|n| !builtins.contains(n.as_str())).cloned().collect();
+    let mut built_in: Vec<String> = names.into_iter().filter(|n| builtins.contains(n.as_str())).collect();
+    built_in.sort_by_key(|n| rank(n));
+    let mut out = Vec::with_capacity(yours.len() + built_in.len());
+    out.append(&mut yours);
+    out.extend(built_in);
+    out
+}
+
 fn preset_list(app: &App, kind: PresetKind) -> Vec<String> {
     match kind {
-        PresetKind::Eq => if app.eq_presets.is_empty() { presets::list_eq() } else { app.eq_presets.clone() },
+        PresetKind::Eq => sort_eq_presets(if app.eq_presets.is_empty() { presets::list_eq() } else { app.eq_presets.clone() }),
         PresetKind::Fx => if app.fx_presets.is_empty() { presets::list_fx() } else { app.fx_presets.clone() },
     }
 }
@@ -1172,7 +1197,7 @@ fn refresh_presets(app: &mut App, client: &mut impl Api) {
     }
     if let Ok(r) = client.call(&Request::ListPresets) {
         if let Some(list) = r.eq_presets.or(r.presets) {
-            app.eq_presets = list;
+            app.eq_presets = sort_eq_presets(list);
             app.preset_sel = app.preset_sel.min(app.eq_presets.len().saturating_sub(1));
         }
         if let Some(list) = r.fx_presets {
@@ -1404,7 +1429,23 @@ pub fn picker(app: &App) -> Option<Picker> {
                 PresetKind::Eq => "EQ",
                 PresetKind::Fx => "FX",
             };
-            (format!(" Load {s} preset · Tab switches "), "Filter", filter, named(preset_list(app, *kind), filter), *sel)
+            let list = preset_list(app, *kind)
+                .into_iter()
+                .filter(|n| hit(filter, n))
+                .map(|n| {
+                    let label = if *kind == PresetKind::Eq {
+                        if let Some(t) = presets::eq_preset_type(&n) {
+                            format!("{n}  [{}]", t.label())
+                        } else {
+                            n.clone()
+                        }
+                    } else {
+                        n.clone()
+                    };
+                    (label, n)
+                })
+                .collect();
+            (format!(" Load {s} preset · Tab switches "), "Filter", filter, list, *sel)
         }
         Modal::QuickOutput { items, sel, filter } => (
             " Output ".to_string(),
@@ -1469,6 +1510,10 @@ fn modal_move(app: &mut App, d: isize) {
             None => 0,
             Some(i) => (i as isize + d).clamp(0, len.saturating_sub(1) as isize) as usize,
         });
+        return;
+    }
+    if let Some(Modal::EqTypePicker { sel }) = app.modal.as_mut() {
+        *sel = (*sel as isize + d).clamp(0, EQ_TYPES.len().saturating_sub(1) as isize) as usize;
         return;
     }
     let Some(p) = picker(app) else { return };
@@ -1567,6 +1612,12 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
                 }
             }
             app.modal = None;
+        }
+        Modal::EqTypePicker { sel } => {
+            app.modal = None;
+            if let Some(&t) = EQ_TYPES.get(sel) {
+                switch_eq(app, client, Request::SetEqType { eq_type: t });
+            }
         }
         Modal::Import(buf) => {
             app.modal = None;

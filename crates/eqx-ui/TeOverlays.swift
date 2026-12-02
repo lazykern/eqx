@@ -9,12 +9,15 @@ struct TePresetsManagePage: View {
     var kind: PresetKind
     var onClose: () -> Void
 
+    @State private var focusedRowId: String? = nil
+    @State private var keyMonitor: Any? = nil
+
     var body: some View {
         let fx = kind == .fx
-        let list = store.presetsList(for: kind)
         let cur = store.currentPresetName(for: kind)
-        let own = list.filter { store.isUserPreset($0, kind: kind) }
-        let builtIn = list.filter { !store.isUserPreset($0, kind: kind) }
+        let menubar = store.menubarPresets(for: kind)
+        let own = store.userPresetsList(for: kind)
+        let builtIn = store.builtinPresetsList(for: kind)
         let _ = store.pinRevision
 
         VStack(spacing: 0) {
@@ -23,7 +26,7 @@ struct TePresetsManagePage: View {
                     .font(TeFont.body).foregroundStyle(TeColor.text)
                 Text(fx
                      ? "An effect preset sets the effects chain. Loading one never changes the EQ."
-                     : "An EQ preset sets one EQ type and its bands. Loading one changes only that type.")
+                     : "An EQ preset sets one EQ type and its bands. Loading one plays that type. The other types keep their settings.")
                     .font(TeFont.body).foregroundStyle(TeColor.mid).lineLimit(1)
                 Spacer()
                 if !fx {
@@ -41,44 +44,121 @@ struct TePresetsManagePage: View {
             Rectangle().fill(TeColor.line).frame(height: 1)
 
             ScrollView {
-                HStack(alignment: .top, spacing: 40) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        TeSectionHeader(fx ? "Your effect presets" : "Your EQ presets")
-                        if own.isEmpty {
-                            Text("None yet. Save the current \(fx ? "effects" : "EQ") to make one.")
-                                .font(TeFont.body).foregroundStyle(TeColor.dim)
-                                .padding(10)
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        TeSectionHeader("In the menu bar")
+                        if menubar.isEmpty {
+                            Text("Presets you show in the menu bar appear here. Drag to change their order.")
+                                .font(TeFont.body)
+                                .foregroundStyle(TeColor.dim)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 12)
+                                .overlay(
+                                    Rectangle().strokeBorder(TeColor.faint, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                                )
                         } else {
-                            ForEach(own, id: \.self) { name in
-                                presetRow(name, isOwn: true, isPlaying: cur == name)
+                            reorderableSection(
+                                scope: "mb",
+                                names: menubar,
+                                cur: cur,
+                                allowDelete: false
+                            ) { from, to in
+                                store.moveMenubarPreset(kind: kind, from: from, to: to)
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        TeSectionHeader("Built in")
-                        ForEach(builtIn, id: \.self) { name in
-                            presetRow(name, isOwn: false, isPlaying: cur == name)
+                    HStack(alignment: .top, spacing: 40) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            TeSectionHeader(fx ? "Your effect presets" : "Your EQ presets")
+                            if own.isEmpty {
+                                Text("None yet. Save the current \(fx ? "effects" : "EQ") to make one.")
+                                    .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                    .padding(10)
+                            } else {
+                                reorderableSection(
+                                    scope: "own",
+                                    names: own,
+                                    cur: cur,
+                                    allowDelete: true
+                                ) { from, to in
+                                    store.moveUserPreset(kind: kind, from: from, to: to)
+                                }
+                            }
                         }
-                        Text("Built-in presets can be pinned but not deleted.")
-                            .font(TeFont.body).foregroundStyle(TeColor.dim)
-                            .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            TeSectionHeader("Built in")
+                            ForEach(builtIn, id: \.self) { name in
+                                presetRow(name, isOwn: false, isPlaying: cur == name, showGrip: false, scope: "bi")
+                            }
+                            Text("Built-in presets can be shown in the menu bar but not deleted.")
+                                .font(TeFont.body).foregroundStyle(TeColor.dim)
+                                .padding(10)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 18)
             }
         }
+        .onAppear { installKeyboardReorderMonitor() }
+        .onDisappear {
+            if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        }
     }
 
-    private func presetRow(_ name: String, isOwn: Bool, isPlaying: Bool) -> some View {
-        let pinned = PinnedPresets.isPinned(name, kind: kind)
+    @ViewBuilder
+    private func reorderableSection(
+        scope: String,
+        names: [String],
+        cur: String?,
+        allowDelete: Bool,
+        onMove: @escaping (Int, Int) -> Void
+    ) -> some View {
+        TeReorderablePresetList(
+            names: names,
+            onMove: { from, to in
+                onMove(from, to)
+                announceMove(name: names[from], toIndex: to, total: names.count)
+            }
+        ) { name, isDragging in
+            presetRow(name, isOwn: allowDelete, isPlaying: cur == name, showGrip: true, scope: scope, isDragging: isDragging)
+        }
+    }
+
+    private func presetRow(
+        _ name: String,
+        isOwn: Bool,
+        isPlaying: Bool,
+        showGrip: Bool,
+        scope: String,
+        isDragging: Bool = false
+    ) -> some View {
+        let inMb = store.isInMenubar(name, kind: kind)
+        let rowKey = "\(scope)|\(name)"
+        let isFocused = focusedRowId == rowKey
         return HStack(spacing: 12) {
+            if showGrip {
+                Button {
+                    focusedRowId = rowKey
+                } label: {
+                    TePictogram(kind: .grip, color: isDragging || isFocused ? TeColor.text : TeColor.dim)
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Drag or press Option+Up/Down to reorder \(name)")
+                .accessibilityLabel("Reorder \(name). Press Option+Up or Option+Down.")
+            }
+
             Circle().fill(isPlaying ? TeColor.text : Color.clear).frame(width: 7, height: 7)
 
             Button {
+                focusedRowId = rowKey
                 store.loadPreset(name, kind: kind)
                 onClose()
                 ui.showToast("\(kind == .fx ? "Effects" : "EQ"): \(name) loaded")
@@ -100,22 +180,131 @@ struct TePresetsManagePage: View {
                 .foregroundStyle(TeColor.mid)
                 .frame(width: 110, alignment: .trailing)
 
-            TeButton(title: pinned ? "Pinned" : "Pin", isOn: pinned, small: true, width: 80) {
-                store.togglePin(name, kind: kind)
-                ui.showToast(pinned ? "\(name) unpinned" : "\(name) pinned to the menu bar")
+            TeButton(title: inMb ? "In menu bar" : "Show in menu bar", isOn: inMb, small: true, width: 132) {
+                store.toggleMenubarPreset(name, kind: kind)
+                ui.showToast(inMb ? "\(name) removed from the menu bar" : "\(name) added to the menu bar")
             }
 
             if isOwn {
                 TeButton(title: "Delete", small: true) {
                     ui.overlay = .delete(name, kind)
                 }
-            } else {
+            } else if scope != "mb" {
                 Color.clear.frame(width: 58, height: 1)
             }
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
-        .background(isPlaying ? TeColor.sel : Color.clear)
+        .background(isDragging ? Color(hex: 0x0C0C0E) : (isPlaying ? TeColor.sel : TeColor.canvas))
+        .overlay(
+            isDragging ? Rectangle().strokeBorder(TeColor.text, lineWidth: 1)
+                : (isFocused ? Rectangle().strokeBorder(TeColor.dim, lineWidth: 1) : nil)
+        )
+        .onTapGesture {
+            if showGrip { focusedRowId = rowKey }
+        }
+    }
+
+    private func installKeyboardReorderMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            guard let key = focusedRowId else { return ev }
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return ev }
+            let scope = parts[0], name = parts[1]
+            let delta: Int?
+            switch ev.keyCode {
+            case 126: delta = -1 // Up
+            case 125: delta = 1  // Down
+            default: delta = nil
+            }
+            guard let delta else { return ev }
+            let list = scope == "mb" ? store.menubarPresets(for: kind) : store.userPresetsList(for: kind)
+            guard let idx = list.firstIndex(of: name) else { return ev }
+            if ev.modifierFlags.contains(.option) {
+                let target = idx + delta
+                guard list.indices.contains(target) else {
+                    announce("\(name) is already \(delta < 0 ? "first" : "last")")
+                    return nil
+                }
+                if scope == "mb" {
+                    store.moveMenubarPreset(kind: kind, from: idx, to: target)
+                } else {
+                    store.moveUserPreset(kind: kind, from: idx, to: target)
+                }
+                announceMove(name: name, toIndex: target, total: list.count)
+                return nil
+            } else {
+                let nextIdx = min(max(idx + delta, 0), list.count - 1)
+                focusedRowId = "\(scope)|\(list[nextIdx])"
+                return nil
+            }
+        }
+    }
+
+    private func announceMove(name: String, toIndex: Int, total: Int) {
+        announce("Moved \(name) to position \(toIndex + 1) of \(total)")
+    }
+
+    private func announce(_ message: String) {
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+    }
+}
+
+private struct TeReorderablePresetList<Row: View>: View {
+    var names: [String]
+    var onMove: (Int, Int) -> Void
+    @ViewBuilder var rowContent: (String, Bool) -> Row
+
+    @State private var draggingName: String? = nil
+    @State private var dragOffsetY: CGFloat = 0
+    @State private var targetIndex: Int? = nil
+
+    private let rowStride: CGFloat = 36
+
+    var body: some View {
+        let fromIdx = draggingName.flatMap { names.firstIndex(of: $0) }
+        VStack(spacing: 2) {
+            ForEach(Array(names.enumerated()), id: \.element) { idx, name in
+                let isDragging = draggingName == name
+                let visualOffset: CGFloat = {
+                    if isDragging { return dragOffsetY }
+                    guard let from = fromIdx, let to = targetIndex, from != to else { return 0 }
+                    if from < to && idx > from && idx <= to { return -rowStride }
+                    if from > to && idx >= to && idx < from { return rowStride }
+                    return 0
+                }()
+                rowContent(name, isDragging)
+                    .offset(y: visualOffset)
+                    .zIndex(isDragging ? 2 : 0)
+                    .gesture(
+                        DragGesture(minimumDistance: 3)
+                            .onChanged { val in
+                                if draggingName == nil { draggingName = name }
+                                dragOffsetY = val.translation.height
+                                let raw = idx + Int((val.translation.height / rowStride).rounded())
+                                targetIndex = min(max(raw, 0), max(0, names.count - 1))
+                            }
+                            .onEnded { _ in
+                                let from = names.firstIndex(of: name) ?? idx
+                                let to = targetIndex ?? from
+                                draggingName = nil
+                                dragOffsetY = 0
+                                targetIndex = nil
+                                if from != to {
+                                    onMove(from, to)
+                                }
+                            }
+                    )
+            }
+        }
     }
 }
 
@@ -185,19 +374,15 @@ struct TeCommandPalette: View {
         for (i, p) in Page.allCases.enumerated() {
             out.append(ActionItem(category: "Go to", label: p == .headphones ? "Headphones" : p.short, shortcut: "⌘ \(i + 1)") { setPage(p) })
         }
-        for mode in SoundMode.allCases {
-            out.append(ActionItem(category: "EQ", label: "EQ: \(mode.rawValue)", shortcut: "") {
-                setPage(.sound); store.setSoundMode(mode)
+        if store.connected {
+            out.append(ActionItem(category: "EQ", label: "Change EQ type…", shortcut: "") {
+                onClose()
+                NotificationCenter.default.post(name: .eqxOpenTypePicker, object: nil)
             })
         }
         if store.eqType != .parametric {
             out.append(ActionItem(category: "EQ", label: "Copy to Parametric", shortcut: "") {
                 setPage(.sound); store.copyToParametric()
-            })
-        }
-        for n in [10, 15, 31] {
-            out.append(ActionItem(category: "EQ", label: "Graphic \(n) bands", shortcut: "") {
-                setPage(.sound); store.setGraphicCount(n)
             })
         }
         out.append(ActionItem(category: "Settings", label: store.settings.graphic_compensation ? "Stop matching graphic sliders exactly" : "Match graphic sliders exactly", shortcut: "") {
@@ -253,15 +438,27 @@ struct TeCommandPalette: View {
             setPage(.effects); ui.manageKind = .fx
         })
 
-        for p in store.eqPresets {
+        for p in (store.userPresetsList(for: .eq) + store.builtinPresetsList(for: .eq)) {
             out.append(ActionItem(category: "EQ preset", label: "Load EQ preset \(p)", shortcut: "") { store.loadPreset(p, kind: .eq) })
-            let pin = PinnedPresets.isPinned(p, kind: .eq)
-            out.append(ActionItem(category: "EQ preset", label: "\(pin ? "Unpin" : "Pin") EQ preset \(p)", shortcut: "") { store.togglePin(p, kind: .eq) })
+            let inMb = store.isInMenubar(p, kind: .eq)
+            out.append(ActionItem(
+                category: "EQ preset",
+                label: inMb ? "Remove EQ preset \(p) from the menu bar" : "Show EQ preset \(p) in the menu bar",
+                shortcut: ""
+            ) {
+                store.toggleMenubarPreset(p, kind: .eq)
+            })
         }
-        for p in store.fxPresets {
+        for p in (store.userPresetsList(for: .fx) + store.builtinPresetsList(for: .fx)) {
             out.append(ActionItem(category: "Effect preset", label: "Load effect preset \(p)", shortcut: "") { store.loadPreset(p, kind: .fx) })
-            let pin = PinnedPresets.isPinned(p, kind: .fx)
-            out.append(ActionItem(category: "Effect preset", label: "\(pin ? "Unpin" : "Pin") effect preset \(p)", shortcut: "") { store.togglePin(p, kind: .fx) })
+            let inMb = store.isInMenubar(p, kind: .fx)
+            out.append(ActionItem(
+                category: "Effect preset",
+                label: inMb ? "Remove effect preset \(p) from the menu bar" : "Show effect preset \(p) in the menu bar",
+                shortcut: ""
+            ) {
+                store.toggleMenubarPreset(p, kind: .fx)
+            })
         }
         for (i, fx) in store.settings.effects.enumerated() {
             out.append(ActionItem(category: "Effect", label: "\(fx.isEnabled ? "Turn off" : "Turn on") \(fx.title.lowercased())", shortcut: "") {

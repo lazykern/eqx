@@ -247,11 +247,129 @@ pub struct DaemonPrefs {
     pub fallback_preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_fx_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eq_menubar_presets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_menubar_presets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub eq_user_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_user_order: Vec<String>,
 }
 
 impl Default for DaemonPrefs {
     fn default() -> Self {
-        Self { calls_bypass: true, off_outputs: BTreeSet::new(), fallback_preset: None, fallback_fx_preset: None }
+        Self {
+            calls_bypass: true,
+            off_outputs: BTreeSet::new(),
+            fallback_preset: None,
+            fallback_fx_preset: None,
+            eq_menubar_presets: Vec::new(),
+            fx_menubar_presets: Vec::new(),
+            eq_user_order: Vec::new(),
+            fx_user_order: Vec::new(),
+        }
+    }
+}
+
+impl DaemonPrefs {
+    fn menubar(&self, kind: PresetKind) -> &[String] {
+        match kind {
+            PresetKind::Eq => &self.eq_menubar_presets,
+            PresetKind::Fx => &self.fx_menubar_presets,
+        }
+    }
+
+    fn menubar_mut(&mut self, kind: PresetKind) -> &mut Vec<String> {
+        match kind {
+            PresetKind::Eq => &mut self.eq_menubar_presets,
+            PresetKind::Fx => &mut self.fx_menubar_presets,
+        }
+    }
+
+    fn user_order(&self, kind: PresetKind) -> &[String] {
+        match kind {
+            PresetKind::Eq => &self.eq_user_order,
+            PresetKind::Fx => &self.fx_user_order,
+        }
+    }
+
+    fn user_order_mut(&mut self, kind: PresetKind) -> &mut Vec<String> {
+        match kind {
+            PresetKind::Eq => &mut self.eq_user_order,
+            PresetKind::Fx => &mut self.fx_user_order,
+        }
+    }
+}
+
+fn eq_type_rank(t: EqType) -> usize {
+    match t {
+        EqType::Simple => 0,
+        EqType::Graphic10 => 1,
+        EqType::Graphic15 => 2,
+        EqType::Graphic31 => 3,
+        EqType::Parametric => 4,
+    }
+}
+
+fn is_builtin_preset(kind: PresetKind, name: &str) -> bool {
+    match kind {
+        PresetKind::Eq => presets::builtin_eq().iter().any(|(n, _)| *n == name),
+        PresetKind::Fx => presets::builtin_fx().iter().any(|(n, _)| *n == name),
+    }
+}
+
+fn dedup_preserve(items: Vec<String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    items.into_iter().filter(|s| seen.insert(s.clone())).collect()
+}
+
+fn cleaned_menubar(kind: PresetKind, raw: &[String]) -> Vec<String> {
+    let existing: BTreeSet<String> = presets::list(kind).into_iter().collect();
+    dedup_preserve(raw.iter().filter(|n| existing.contains(n.as_str())).cloned().collect())
+}
+
+fn cleaned_user_order(kind: PresetKind, raw: &[String]) -> Vec<String> {
+    let all = presets::list(kind);
+    let user_existing: BTreeSet<String> = all.iter().filter(|n| !is_builtin_preset(kind, n)).cloned().collect();
+    let mut out: Vec<String> = raw.iter().filter(|n| user_existing.contains(n.as_str())).cloned().collect();
+    for n in all {
+        if user_existing.contains(&n) && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    dedup_preserve(out)
+}
+
+fn ordered_presets(kind: PresetKind, prefs: &DaemonPrefs) -> Vec<String> {
+    let mut out = cleaned_user_order(kind, prefs.user_order(kind));
+    let all: BTreeSet<String> = presets::list(kind).into_iter().collect();
+    let mut built_in: Vec<String> = match kind {
+        PresetKind::Eq => presets::builtin_eq().into_iter().map(|(n, _)| n.to_string()).collect(),
+        PresetKind::Fx => presets::builtin_fx().into_iter().map(|(n, _)| n.to_string()).collect(),
+    };
+    built_in.retain(|n| all.contains(n));
+    if kind == PresetKind::Eq {
+        built_in.sort_by_key(|n| presets::eq_preset_type(n).map_or(99, eq_type_rank));
+    }
+    out.extend(built_in);
+    out
+}
+
+fn presets_response(state: &DaemonState, warnings: Vec<String>) -> Response {
+    let eq = ordered_presets(PresetKind::Eq, &state.prefs);
+    let fx = ordered_presets(PresetKind::Fx, &state.prefs);
+    Response {
+        ok: true,
+        presets: Some(eq.clone()),
+        eq_presets: Some(eq),
+        fx_presets: Some(fx),
+        eq_menubar_presets: Some(cleaned_menubar(PresetKind::Eq, state.prefs.menubar(PresetKind::Eq))),
+        fx_menubar_presets: Some(cleaned_menubar(PresetKind::Fx, state.prefs.menubar(PresetKind::Fx))),
+        eq_user_order: Some(cleaned_user_order(PresetKind::Eq, state.prefs.user_order(PresetKind::Eq))),
+        fx_user_order: Some(cleaned_user_order(PresetKind::Fx, state.prefs.user_order(PresetKind::Fx))),
+        warnings,
+        ..Default::default()
     }
 }
 
@@ -298,14 +416,26 @@ fn start_engine(uid: Option<String>, settings: EqSettings, (layout, bypass): (La
 }
 
 pub fn run(no_menubar: bool) -> i32 {
+    run_impl(no_menubar, false)
+}
+
+/// Starts from `eqx.app` (Finder / Spotlight): opens the editor window, or asks the running UI to open it.
+pub fn run_bundle() -> i32 {
+    run_impl(false, true)
+}
+
+fn run_impl(no_menubar: bool, open_window: bool) -> i32 {
     if UnixStream::connect(socket_path()).is_ok() && !replace_outdated_daemon() {
         if no_menubar {
             eprintln!("another eqx daemon is already running");
             return 1;
         }
+        if open_window {
+            return crate::launch_ui(&[]);
+        }
         return match crate::ui_binary() {
             Some(bin) => {
-                supervise_menubar_ui(&bin);
+                supervise_menubar_ui(&bin, false);
                 0
             }
             None => 1,
@@ -314,7 +444,7 @@ pub fn run(no_menubar: bool) -> i32 {
     let worker = std::thread::spawn(|| std::process::exit(run_loop()));
     if !no_menubar {
         match crate::ui_binary() {
-            Some(bin) => supervise_menubar_ui(&bin),
+            Some(bin) => supervise_menubar_ui(&bin, open_window),
             None => eprintln!("eqx-ui not found; running without a menu bar"),
         }
     }
@@ -351,10 +481,17 @@ fn replace_outdated_daemon() -> bool {
 
 /// Runs the SwiftUI menu bar app as a child and restarts it if it crashes.
 /// A clean exit (the user quit it) is respected.
-fn supervise_menubar_ui(bin: &std::path::Path) {
+fn supervise_menubar_ui(bin: &std::path::Path, open_on_first_start: bool) {
     let mut recent: Vec<Instant> = Vec::new();
+    let mut first = true;
     loop {
-        let status = std::process::Command::new(bin).args(["--agent", "--managed"]).status();
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["--agent", "--managed"]);
+        if first && open_on_first_start {
+            cmd.arg("--open");
+        }
+        first = false;
+        let status = cmd.status();
         match status {
             Ok(s) if s.success() => return,
             Ok(s) => eprintln!("menu bar app exited ({s}); restarting"),
@@ -732,8 +869,9 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
     let sync = &state.sync;
     let live = serde_json::to_value(&state.settings).ok() != serde_json::to_value(&state.persisted).ok();
     let (graphic_compensated, graphic_gains) = graphic_info(state);
-    let eq_list = newer(sync.sections.presets).then(presets::list_eq);
-    let fx_list = newer(sync.sections.presets).then(presets::list_fx);
+    let presets_dirty = newer(sync.sections.presets);
+    let eq_list = presets_dirty.then(|| ordered_presets(PresetKind::Eq, &state.prefs));
+    let fx_list = presets_dirty.then(|| ordered_presets(PresetKind::Fx, &state.prefs));
     StateEvent {
         event: "state".into(),
         rev: sync.rev,
@@ -762,6 +900,10 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         presets: eq_list.clone(),
         eq_presets: eq_list,
         fx_presets: fx_list,
+        eq_menubar_presets: presets_dirty.then(|| cleaned_menubar(PresetKind::Eq, &state.prefs.eq_menubar_presets)),
+        fx_menubar_presets: presets_dirty.then(|| cleaned_menubar(PresetKind::Fx, &state.prefs.fx_menubar_presets)),
+        eq_user_order: presets_dirty.then(|| cleaned_user_order(PresetKind::Eq, &state.prefs.eq_user_order)),
+        fx_user_order: presets_dirty.then(|| cleaned_user_order(PresetKind::Fx, &state.prefs.fx_user_order)),
         corrections: newer(sync.sections.corrections).then(|| state.corrections.clone()),
         library: newer(sync.sections.corrections).then(|| state.library.clone()),
         device_profiles: newer(sync.sections.device_profiles).then(|| state.device_profiles.clone()),
@@ -1838,11 +1980,7 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             presets::save_apps(&state.volumes);
             Response::ok()
         }
-        Request::ListPresets => {
-            let eq = presets::list_eq();
-            let fx = presets::list_fx();
-            Response { ok: true, presets: Some(eq.clone()), eq_presets: Some(eq), fx_presets: Some(fx), ..Default::default() }
-        }
+        Request::ListPresets => presets_response(state, Vec::new()),
         Request::LoadPreset { name, kind } => match kind {
             PresetKind::Eq => match presets::load_eq_preset(&name) {
                 Ok(p) => {
@@ -1869,6 +2007,7 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             },
         },
         Request::SavePreset { name, kind } => {
+            let mut order = cleaned_user_order(kind, state.prefs.user_order(kind));
             let r = match kind {
                 PresetKind::Eq => presets::save_eq_preset(
                     &name,
@@ -1883,6 +2022,14 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             };
             match r {
                 Ok(()) => {
+                    if !is_builtin_preset(kind, &name) && !order.contains(&name) {
+                        order.push(name.clone());
+                    }
+                    let mut prefs = state.prefs.clone();
+                    *prefs.user_order_mut(kind) = order;
+                    if let Err(e) = store_prefs(state, prefs) {
+                        return Response::err(e);
+                    }
                     let b = before(state);
                     match kind {
                         PresetKind::Eq => {
@@ -1898,13 +2045,19 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
                     }
                     commit(state, b);
                     bump(state, Section::Presets);
-                    Response::ok()
+                    presets_response(state, Vec::new())
                 }
                 Err(e) => Response::err(e),
             }
         }
         Request::DeletePreset { name, kind } => match presets::delete(kind, &name) {
             Ok(()) => {
+                let mut prefs = state.prefs.clone();
+                prefs.user_order_mut(kind).retain(|n| n != &name);
+                prefs.menubar_mut(kind).retain(|n| n != &name);
+                if let Err(e) = store_prefs(state, prefs) {
+                    return Response::err(e);
+                }
                 let b = before(state);
                 match kind {
                     PresetKind::Eq => {
@@ -1923,10 +2076,26 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
                 }
                 commit(state, b);
                 bump(state, Section::Presets);
-                Response::ok()
+                presets_response(state, Vec::new())
             }
             Err(e) => Response::err(e),
         },
+        Request::SetPresetOrder { kind, menubar, user_order } => {
+            let mut prefs = state.prefs.clone();
+            if let Some(mb) = menubar {
+                *prefs.menubar_mut(kind) = cleaned_menubar(kind, &mb);
+            }
+            if let Some(uo) = user_order {
+                *prefs.user_order_mut(kind) = cleaned_user_order(kind, &uo);
+            }
+            if prefs != state.prefs {
+                if let Err(e) = store_prefs(state, prefs) {
+                    return Response::err(e);
+                }
+                bump(state, Section::Presets);
+            }
+            presets_response(state, Vec::new())
+        }
         Request::ListDeviceProfiles => device_options(state),
         Request::SetDeviceOff { uid, off } => set_device_off(state, uid, off),
         Request::SetFallbackPreset { preset, kind } => set_fallback_preset(state, preset, kind),
@@ -1971,15 +2140,25 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() },
         Request::CorrectionAdjust { strength, bass_db, tilt_db, keep_bass } => adjust_correction(state, strength, bass_db, tilt_db, keep_bass),
-        Request::ImportPreset { name, text, overwrite } => match presets::import_apo(&name, &text, overwrite) {
-            Ok((_, warnings)) => {
-                bump(state, Section::Presets);
-                let eq = presets::list_eq();
-                Response { ok: true, warnings, presets: Some(eq.clone()), eq_presets: Some(eq), ..Default::default() }
+        Request::ImportPreset { name, text, overwrite } => {
+            let mut order = cleaned_user_order(PresetKind::Eq, state.prefs.user_order(PresetKind::Eq));
+            match presets::import_apo(&name, &text, overwrite) {
+                Ok((_, warnings)) => {
+                    if !is_builtin_preset(PresetKind::Eq, &name) && !order.contains(&name) {
+                        order.push(name);
+                    }
+                    let mut prefs = state.prefs.clone();
+                    *prefs.user_order_mut(PresetKind::Eq) = order;
+                    if let Err(e) = store_prefs(state, prefs) {
+                        return Response::err(e);
+                    }
+                    bump(state, Section::Presets);
+                    presets_response(state, warnings)
+                }
+                Err(e) if !overwrite && presets::exists_eq(&name) => Response { code: Some("exists".into()), ..Response::err(e) },
+                Err(e) => Response::err(e),
             }
-            Err(e) if !overwrite && presets::exists_eq(&name) => Response { code: Some("exists".into()), ..Response::err(e) },
-            Err(e) => Response::err(e),
-        },
+        }
         Request::ForgetCorrection { name } => {
             if state.library.remove(&name).is_some() {
                 bump(state, Section::Corrections);
@@ -2673,7 +2852,7 @@ mod tests {
         assert_eq!(old, DaemonPrefs { calls_bypass: false, ..Default::default() });
         let unknown: DaemonPrefs = serde_json::from_str(r#"{"calls_bypass":true,"from_the_future":1}"#).unwrap();
         assert!(unknown.off_outputs.is_empty());
-        let p = DaemonPrefs { calls_bypass: true, off_outputs: BTreeSet::from(["hdmi".to_string()]), fallback_preset: Some("Flat".into()), fallback_fx_preset: Some("Night - quiet loud parts".into()) };
+        let p = DaemonPrefs { calls_bypass: true, off_outputs: BTreeSet::from(["hdmi".to_string()]), fallback_preset: Some("Flat".into()), fallback_fx_preset: Some("Night - quiet loud parts".into()), ..Default::default() };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v, serde_json::json!({"calls_bypass": true, "off_outputs": ["hdmi"], "fallback_preset": "Flat", "fallback_fx_preset": "Night - quiet loud parts"}));
         assert_eq!(serde_json::from_value::<DaemonPrefs>(v).unwrap(), p);
@@ -3082,6 +3261,48 @@ mod tests {
         let listed = handle(Request::ListPresets, &mut state);
         assert!(!listed.eq_presets.unwrap().contains(&"My Tone".to_string()));
         assert!(!listed.fx_presets.unwrap().contains(&"My Wide".to_string()));
+    }
+
+    #[test]
+    fn preset_order_and_menubar_lists_persist_and_overwrite_keeps_position() {
+        let _sb = Sandbox::new("preset-order");
+        let mut state = state_with(EqSettings { bands: gains(EqType::Simple, 1.5), ..Default::default() });
+        state.prefs_path = Some(prefs_path());
+
+        assert!(handle(Request::SavePreset { name: "Zed".into(), kind: PresetKind::Eq }, &mut state).ok);
+        let r1 = handle(Request::SavePreset { name: "Alpha".into(), kind: PresetKind::Eq }, &mut state);
+        assert_eq!(r1.eq_user_order.unwrap(), ["Zed", "Alpha"]);
+
+        // Reorder Yours and menu bar list, persisted via daemon.json
+        let r2 = handle(
+            Request::SetPresetOrder {
+                kind: PresetKind::Eq,
+                menubar: Some(vec!["Bass boost".into(), "Alpha".into(), "Zed".into()]),
+                user_order: Some(vec!["Alpha".into(), "Zed".into()]),
+            },
+            &mut state,
+        );
+        assert!(r2.ok);
+        assert_eq!(r2.eq_menubar_presets.as_deref(), Some(["Bass boost".to_string(), "Alpha".to_string(), "Zed".to_string()].as_slice()));
+        assert_eq!(r2.eq_user_order.as_deref(), Some(["Alpha".to_string(), "Zed".to_string()].as_slice()));
+        let loaded_prefs = load_prefs(&prefs_path());
+        assert_eq!(loaded_prefs.eq_user_order, ["Alpha", "Zed"]);
+        assert_eq!(loaded_prefs.eq_menubar_presets, ["Bass boost", "Alpha", "Zed"]);
+
+        // Overwriting Alpha keeps position and menu bar membership
+        assert!(handle(Request::SavePreset { name: "Alpha".into(), kind: PresetKind::Eq }, &mut state).ok);
+        let r3 = handle(Request::ListPresets, &mut state);
+        assert_eq!(r3.eq_user_order.as_deref(), Some(["Alpha".to_string(), "Zed".to_string()].as_slice()));
+        assert_eq!(r3.eq_menubar_presets.as_deref(), Some(["Bass boost".to_string(), "Alpha".to_string(), "Zed".to_string()].as_slice()));
+
+        // Built-ins in eq_presets come after Yours and are sorted by type
+        let eq = r3.eq_presets.unwrap();
+        assert_eq!(&eq[0..3], ["Alpha", "Zed", "Basic - bass mids treble"]);
+
+        // Deleting removes from both lists
+        let r4 = handle(Request::DeletePreset { name: "Alpha".into(), kind: PresetKind::Eq }, &mut state);
+        assert_eq!(r4.eq_user_order.as_deref(), Some(["Zed".to_string()].as_slice()));
+        assert_eq!(r4.eq_menubar_presets.as_deref(), Some(["Bass boost".to_string(), "Zed".to_string()].as_slice()));
     }
 
     #[test]

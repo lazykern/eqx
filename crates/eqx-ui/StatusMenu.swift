@@ -7,8 +7,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     let menu = NSMenu()
     var onOpenEditor: (Page?) -> Void = { _ in }
     var onClose: () -> Void = {}
-    private var watchTimer: Timer?
-    private var signature = ""
+    private(set) var openingEditor = false
     private let width: CGFloat = 300
 
     init(store: EqxStore) {
@@ -19,39 +18,17 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        openingEditor = false
         store.start()
         UiPrefs.shared.reload()
         rebuild()
-        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.currentSignature() != self.signature else { return }
-                self.rebuild()
-            }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        watchTimer = t
     }
 
     func menuDidClose(_ menu: NSMenu) {
-        watchTimer?.invalidate()
-        watchTimer = nil
         onClose()
     }
 
-    private func currentSignature() -> String {
-        let outs = store.outputs.map { "\($0.uid)\($0.is_default)" }.joined()
-        let c = store.settings.correction.map { "\($0.name)\($0.enabled)" } ?? "-"
-        let apps = store.apps.prefix(5).map(\.key).joined()
-        let fx = store.settings.effects.map { "\($0.title)\($0.isEnabled)" }.joined()
-        return [outs, c, store.library.keys.joined(), store.eqPresetLabel, store.fxPresetLabel, store.eqType.rawValue,
-                store.currentOutputName, store.eqPresets.joined(), store.fxPresets.joined(), apps, fx,
-                "\(store.connected)", "\(store.deviceBypass)", store.suggestion?.hit.name ?? "", UiPrefs.shared.accent,
-                PinnedPresets.pinned(kind: .eq).joined(separator: ","), PinnedPresets.pinned(kind: .fx).joined(separator: ","),
-                store.message, "\(store.notices)"].joined(separator: "|")
-    }
-
     private func rebuild() {
-        signature = currentSignature()
         menu.removeAllItems()
         menu.addItem(hosted(MenuHeaderView(store: store)))
         for n in store.notices {
@@ -70,7 +47,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
         if store.connected {
             addOutput()
-            addPresetSection(kind: .eq, heading: "EQ", allTitle: "All EQ Presets", activeSubtitle: store.eqType.label)
+            addPresetSection(kind: .eq, heading: "EQ Preset", allTitle: "All EQ Presets", activeSubtitle: store.eqType.label)
             addPresetSection(kind: .fx, heading: "Effects", allTitle: "All Effect Presets", activeSubtitle: effectsSubtitle())
             addEffects()
             if !store.apps.isEmpty {
@@ -88,7 +65,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        menu.addItem(item("Open eqx…", key: "o") { [weak self] in self?.onOpenEditor(nil) })
+        menu.addItem(item("Open eqx…", key: "o") { [weak self] in
+            self?.openingEditor = true
+            self?.onOpenEditor(nil)
+        })
         let terminal = item("Open eqx in Terminal", key: "o") { [weak self] in self?.store.openTerminalEditor() }
         terminal.keyEquivalentModifierMask = [.command, .option]
         terminal.isAlternate = true
@@ -136,7 +116,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             it.isEnabled = store.autoEqApplying == nil
             sub.addItem(it)
         }
-        sub.addItem(item("Find Your Headphones…") { [weak self] in self?.onOpenEditor(.headphones) })
+        sub.addItem(item("Find Your Headphones…") { [weak self] in
+            self?.openingEditor = true
+            self?.onOpenEditor(.headphones)
+        })
 
         let parent = NSMenuItem(title: store.currentOutputName, action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: DeviceIcon.symbol(for: store.currentOutputName), accessibilityDescription: "Output")
@@ -161,51 +144,61 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private func addPresetSection(kind: PresetKind, heading: String, allTitle: String, activeSubtitle: String) {
-        let all = store.presetsList(for: kind)
-        guard !all.isEmpty else { return }
+        let yours = store.userPresetsList(for: kind)
+        let builtins = store.builtinPresetsList(for: kind)
+        let orderedAll = yours + builtins
+        guard !orderedAll.isEmpty else { return }
         let activeName = store.presetLabel(for: kind)
         let currentRaw = store.currentPresetName(for: kind)
-        let pinned = PinnedPresets.pinned(kind: kind).filter { all.contains($0) && $0 != currentRaw }
+        let menubarShown = store.menubarPresets(for: kind).filter { $0 != currentRaw }
 
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: heading))
 
+        if kind == .eq {
+            let offSuffix = store.isEqPlaying ? "" : " (\(store.eqOffReason))"
+            let typeLine = NSMenuItem(title: "EQ type: \(store.eqType.label)\(offSuffix)", action: nil, keyEquivalent: "")
+            typeLine.isEnabled = false
+            menu.addItem(typeLine)
+        }
+
         let activeItem = NSMenuItem(title: activeName, action: nil, keyEquivalent: "")
         activeItem.state = currentRaw != nil ? .on : .off
-        if #available(macOS 14.4, *) { activeItem.subtitle = activeSubtitle }
+        if kind == .eq {
+            activeItem.attributedTitle = taggedTitle(activeName, tag: activeSubtitle)
+        } else if #available(macOS 14.4, *) {
+            activeItem.subtitle = activeSubtitle
+        }
         menu.addItem(activeItem)
 
-        for p in pinned {
+        for p in menubarShown {
             let it = presetItem(p, kind: kind)
-            if #available(macOS 14.4, *) { it.subtitle = store.presetNote(p, kind: kind) }
+            if kind == .fx, #available(macOS 14.4, *) { it.subtitle = store.presetNote(p, kind: kind) }
             menu.addItem(it)
         }
 
         let sub = NSMenu()
         sub.autoenablesItems = false
-        let yours = store.userPresetsList(for: kind)
         if !yours.isEmpty {
             sub.addItem(.sectionHeader(title: "Yours"))
             for p in yours { sub.addItem(presetItem(p, kind: kind)) }
             sub.addItem(.separator())
         }
-        let builtins = store.builtinPresetsList(for: kind)
         if !builtins.isEmpty {
             sub.addItem(.sectionHeader(title: "Built In"))
             for p in builtins { sub.addItem(presetItem(p, kind: kind)) }
             sub.addItem(.separator())
         }
-        let pins = NSMenu()
-        pins.autoenablesItems = false
-        let allPinned = PinnedPresets.pinned(kind: kind)
-        for p in all {
-            let it = item(p) { [weak self] in self?.store.togglePin(p, kind: kind) }
-            it.state = allPinned.contains(p) ? .on : .off
-            pins.addItem(it)
+        let showMenu = NSMenu()
+        showMenu.autoenablesItems = false
+        for p in orderedAll {
+            let it = item(p) { [weak self] in self?.store.toggleMenubarPreset(p, kind: kind) }
+            it.state = store.isInMenubar(p, kind: kind) ? .on : .off
+            showMenu.addItem(it)
         }
-        let pinsItem = NSMenuItem(title: "Pin to Menu Bar", action: nil, keyEquivalent: "")
-        pinsItem.submenu = pins
-        sub.addItem(pinsItem)
+        let showItem = NSMenuItem(title: "Show in Menu Bar", action: nil, keyEquivalent: "")
+        showItem.submenu = showMenu
+        sub.addItem(showItem)
 
         let allItem = NSMenuItem(title: allTitle, action: nil, keyEquivalent: "")
         allItem.submenu = sub
@@ -223,7 +216,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             add.addItem(it)
         }
         add.addItem(.separator())
-        add.addItem(item("Edit Effects…") { [weak self] in self?.onOpenEditor(.effects) })
+        add.addItem(item("Edit Effects…") { [weak self] in
+            self?.openingEditor = true
+            self?.onOpenEditor(.effects)
+        })
 
         for (i, fx) in chain.enumerated() {
             let row = MenuToggleRow(title: fx.title, detail: nil, isOn: Binding(get: { [store] in
@@ -240,7 +236,23 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private func presetItem(_ p: String, kind: PresetKind) -> NSMenuItem {
         let it = item(p) { [weak self] in self?.store.loadPreset(p, kind: kind) }
         it.state = store.currentPresetName(for: kind) == p ? .on : .off
+        if kind == .eq {
+            it.attributedTitle = taggedTitle(p, tag: store.presetNote(p, kind: .eq))
+        }
         return it
+    }
+
+    private func taggedTitle(_ title: String, tag: String) -> NSAttributedString {
+        let s = NSMutableAttributedString(string: title, attributes: [
+            .font: NSFont.menuFont(ofSize: 0),
+        ])
+        if !tag.isEmpty {
+            s.append(NSAttributedString(string: "   \(tag)", attributes: [
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
+        }
+        return s
     }
 
     private func item(_ title: String, key: String = "", action: @escaping () -> Void) -> NSMenuItem {

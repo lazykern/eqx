@@ -17,7 +17,9 @@ pub use crate::eqmodel::{EqPreamps, EqSlots, EqType};
 /// `copy_to_parametric`; Simple tone bands no longer stack on other bands.
 /// 3: Two preset kinds (`eq`/`fx`), `eq_preset`/`fx_preset`, per-type preamps (`eq_preamps`),
 /// per-output EQ+FX bindings and fallbacks.
-pub const PROTO_VERSION: u32 = 3;
+/// 4: Reorderable menu bar and user preset orders persisted in daemon (`set_preset_order`,
+/// `eq_menubar_presets`, `fx_menubar_presets`, `eq_user_order`, `fx_user_order`).
+pub const PROTO_VERSION: u32 = 4;
 
 #[cfg(test)]
 thread_local! {
@@ -91,6 +93,14 @@ pub enum Request {
         text: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         overwrite: bool,
+    },
+    SetPresetOrder {
+        #[serde(default)]
+        kind: PresetKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        menubar: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_order: Option<Vec<String>>,
     },
     Quit,
     LoginItem { #[serde(default)] on: Option<bool> },
@@ -201,6 +211,14 @@ pub struct Response {
     pub eq_presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_menubar_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_menubar_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_user_order: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_user_order: Option<Vec<String>>,
     #[serde(default)]
     pub status: Option<Status>,
     #[serde(default)]
@@ -289,6 +307,14 @@ pub struct StateEvent {
     pub eq_presets: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_menubar_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_menubar_presets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_user_order: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx_user_order: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrections: Option<BTreeMap<String, Correction>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,7 +595,11 @@ mod tests {
         assert_eq!(old.eq_slots, EqSlots::default());
         assert_eq!(old.eq_preamps, EqPreamps::default());
         let v = serde_json::to_value(Status { proto: PROTO_VERSION, eq_type: EqType::Parametric, eq_preset: Some("Warm".into()), fx_preset: Some("Night".into()), ..Default::default() }).unwrap();
-        assert_eq!((&v["proto"], &v["eq_type"], &v["eq_preset"], &v["fx_preset"]), (&serde_json::json!(3), &serde_json::json!("parametric"), &serde_json::json!("Warm"), &serde_json::json!("Night")));
+        assert_eq!((&v["proto"], &v["eq_type"], &v["eq_preset"], &v["fx_preset"]), (&serde_json::json!(PROTO_VERSION), &serde_json::json!("parametric"), &serde_json::json!("Warm"), &serde_json::json!("Night")));
+        assert!(matches!(
+            serde_json::from_str(r#"{"cmd":"set_preset_order","kind":"fx","menubar":["Warm"]}"#).unwrap(),
+            Request::SetPresetOrder { kind: PresetKind::Fx, menubar: Some(_), user_order: None }
+        ));
     }
 
     #[test]

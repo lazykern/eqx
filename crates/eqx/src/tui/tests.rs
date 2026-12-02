@@ -1124,7 +1124,7 @@ fn sent_types(c: &Fake) -> Vec<EqType> {
 }
 
 #[test]
-fn eq_type_shows_and_switches_by_key_and_palette() {
+fn eq_type_shows_and_switches_by_picker_and_palette() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
     assert!(render(&app).contains("Custom · Graphic 10 · ±18 dB"), "{}", render(&app));
@@ -1138,16 +1138,45 @@ fn eq_type_shows_and_switches_by_key_and_palette() {
     palette(&mut app, &mut c, "eq graphic");
     palette(&mut app, &mut c, "eq parametric");
     assert_eq!(app.eq_view, EqViewMode::Parametric);
+
+    // T opens the explicit EQ type picker instead of cycling.
+    let before = sent_types(&c).len();
     key(&mut app, &mut c, KeyCode::Char('T'));
+    assert!(matches!(app.modal, Some(Modal::EqTypePicker { sel: 4 })));
+    assert_eq!(sent_types(&c).len(), before);
+    let out = render(&app);
+    assert!(out.contains("Simple") && out.contains("Bass, mids and treble") && out.contains("flat"), "{out}");
+
+    // Esc cancels without switching.
+    key(&mut app, &mut c, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert_eq!(sent_types(&c).len(), before);
+
+    // Selecting Graphic 10 in the picker switches immediately.
     key(&mut app, &mut c, KeyCode::Char('T'));
-    key(&mut app, &mut c, KeyCode::Char('T'));
-    assert_eq!(sent_types(&c), [EqType::Simple, EqType::Graphic31, EqType::Graphic31, EqType::Parametric, EqType::Simple, EqType::Graphic10, EqType::Parametric]);
+    key(&mut app, &mut c, KeyCode::Up);
+    key(&mut app, &mut c, KeyCode::Up);
+    key(&mut app, &mut c, KeyCode::Up);
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert_eq!(app.eq_type, EqType::Graphic10);
+    assert_eq!(sent_types(&c), [EqType::Simple, EqType::Graphic31, EqType::Graphic31, EqType::Parametric, EqType::Graphic10]);
+
     palette(&mut app, &mut c, "bands 12");
     assert!(app.message.contains("usage: :bands"), "{}", app.message);
     palette(&mut app, &mut c, "eq loud");
     assert!(app.message.contains("usage: :eq"), "{}", app.message);
     palette(&mut app, &mut c, "toparametric");
     assert!(matches!(c.sent.last(), Some(Request::CopyToParametric)));
+    assert_eq!(presets::eq_preset_type("Bass boost"), Some(EqType::Graphic10));
+    let sorted = crate::tui::input::sort_eq_presets(vec![
+        "Zed custom".into(),
+        "Alpha custom".into(),
+        "Laptop speakers".into(),
+        "Bass boost".into(),
+        "Basic - bass mids treble".into(),
+        "Vocal".into(),
+    ]);
+    assert_eq!(sorted, ["Zed custom", "Alpha custom", "Basic - bass mids treble", "Bass boost", "Vocal", "Laptop speakers"]);
 }
 
 #[test]
@@ -1209,7 +1238,7 @@ fn dual_preset_pickers_save_kinds_and_fx_fallback() {
     // QuickPreset Tab switches between EQ and FX lists
     key(&mut app, &mut c, KeyCode::Char('p'));
     assert_eq!(picker(&app).unwrap().items.len(), 2);
-    assert!(picker(&app).unwrap().items.iter().any(|(l, _)| l == "Bass boost"));
+    assert!(picker(&app).unwrap().items.iter().any(|(l, v)| v == "Bass boost" && l == "Bass boost  [Graphic 10]"));
     key(&mut app, &mut c, KeyCode::Tab);
     assert!(matches!(app.modal, Some(Modal::QuickPreset { kind: PresetKind::Fx, .. })));
     assert!(picker(&app).unwrap().items.iter().any(|(l, _)| l == "Headphones - crossfeed"));

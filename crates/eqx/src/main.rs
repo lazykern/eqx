@@ -419,7 +419,7 @@ fn main() {
     use clap::{CommandFactory, Parser};
     let args: Vec<String> = std::env::args().collect();
     if std::env::current_exe().is_ok_and(|exe| cli::is_bundle_launch(&args, &exe)) {
-        std::process::exit(daemon::run(false));
+        std::process::exit(daemon::run_bundle());
     }
     if args.len() < 2 {
         let _ = cli::Cli::command().print_help();
