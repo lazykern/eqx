@@ -42,7 +42,7 @@ struct NormalEffectsPage: View {
     var narrow: Bool
     var wide: Bool
 
-    @State private var showAdvanced: Set<Int> = []
+    @AppStorage("effectsAdvancedOpen") private var advancedOpenRaw = ""
     @State private var showAddPicker = false
     @State private var addSearch = ""
     @State private var auParamSearch = ""
@@ -655,12 +655,22 @@ struct NormalEffectsPage: View {
         }
     }
 
+    private var advancedOpenKinds: Set<String> {
+        Set(advancedOpenRaw.split(separator: ",").map(String.init))
+    }
+
+    private func toggleAdvanced(_ kind: EffectKind) {
+        var kinds = advancedOpenKinds
+        if !kinds.insert(kind.rawValue).inserted { kinds.remove(kind.rawValue) }
+        advancedOpenRaw = kinds.sorted().joined(separator: ",")
+    }
+
     private func selectedInspector(effect: EffectSpec, index: Int, inset: CGFloat) -> some View {
         let allParams = effect.params
         let defaults = effect.kind == .audioUnit ? allParams : effect.kind.makeDefault().params
         let advCount = allParams.filter(\.advanced).count
         let hasAdv = advCount > 0
-        let isAdvOpen = showAdvanced.contains(index)
+        let isAdvOpen = advancedOpenKinds.contains(effect.kind.rawValue)
         let query = auParamSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let visible = allParams.enumerated().filter { _, param in
             let advOk = !param.advanced || isAdvOpen
@@ -791,7 +801,7 @@ struct NormalEffectsPage: View {
                     }
                     if hasAdv {
                         Button {
-                            if isAdvOpen { showAdvanced.remove(index) } else { showAdvanced.insert(index) }
+                            toggleAdvanced(effect.kind)
                         } label: {
                             HStack(spacing: 6) {
                                 Text(isAdvOpen ? "Hide advanced parameters" : "+ \(advCount) advanced parameter\(advCount == 1 ? "" : "s")")
@@ -1042,10 +1052,6 @@ struct NormalEffectsPage: View {
         let title = chain[index].title
         let nextCount = chain.count - 1
         store.removeEffect(at: index)
-        showAdvanced = Set(showAdvanced.compactMap { i in
-            if i == index { return nil }
-            return i > index ? i - 1 : i
-        })
         ui.selectedFxIndex = min(index, max(0, nextCount - 1))
         ui.showToast("\(title) removed", undo: { store.undo() })
     }
@@ -1110,12 +1116,6 @@ struct NormalEffectsPage: View {
                 let item = s.effects.remove(at: from)
                 s.effects.insert(item, at: to)
             }
-            showAdvanced = Set(showAdvanced.map { i in
-                if i == from { return to }
-                if from < to && i > from && i <= to { return i - 1 }
-                if from > to && i >= to && i < from { return i + 1 }
-                return i
-            })
             if selectedIndex == from {
                 ui.selectedFxIndex = to
             } else if from < to && selectedIndex > from && selectedIndex <= to {
