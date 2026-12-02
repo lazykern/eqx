@@ -1605,13 +1605,25 @@ final class EqxStore {
         sendApp(["cmd": "clear_app", "key": key])
     }
 
+    private static func enclosingAppURL(for url: URL) -> URL {
+        let components = url.standardizedFileURL.pathComponents
+        if let firstAppIdx = components.firstIndex(where: { $0.hasSuffix(".app") }) {
+            return NSURL.fileURL(withPathComponents: Array(components[...firstAppIdx])) ?? url
+        }
+        return url
+    }
+
     func icon(for app: AppInfo) -> NSImage {
         if let cached = iconCache[app.key] { return cached }
         var img: NSImage?
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.key) {
-            img = NSWorkspace.shared.icon(forFile: url.path)
-        } else if app.pid > 0, let running = NSRunningApplication(processIdentifier: app.pid), let icon = running.icon {
-            img = icon
+            img = NSWorkspace.shared.icon(forFile: Self.enclosingAppURL(for: url).path)
+        } else if app.pid > 0, let running = NSRunningApplication(processIdentifier: app.pid) {
+            if let url = running.bundleURL {
+                img = NSWorkspace.shared.icon(forFile: Self.enclosingAppURL(for: url).path)
+            } else {
+                img = running.icon
+            }
         }
         let resolved = img ?? NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
         iconCache[app.key] = resolved

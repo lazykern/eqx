@@ -147,12 +147,38 @@ fi
 cp crates/eqx-ui/Resources/DepartureMono-Regular.otf crates/eqx-ui/Resources/DepartureMono-LICENSE.txt "$A/Contents/Resources/"
 
 ICNS_CACHE="$CACHE/eqx.icns"
+CAR_CACHE="$CACHE/Assets.car"
 if [ ! -f "$ICNS_CACHE" ] || [ "$A/Contents/MacOS/eqx-ui" -nt "$ICNS_CACHE" ] || [ crates/eqx-ui/Resources/DepartureMono-Regular.otf -nt "$ICNS_CACHE" ]; then
-  rm -rf "$ICONSET"
+  rm -rf "$ICONSET" "$CAR_CACHE"
   "$A/Contents/MacOS/eqx-ui" --write-iconset "$ICONSET"
   iconutil -c icns "$ICONSET" -o "$ICNS_CACHE"
 fi
 cp "$ICNS_CACHE" "$A/Contents/Resources/eqx.icns"
+
+if [ ! -f "$CAR_CACHE" ] && xcrun --find actool >/dev/null 2>&1; then
+  ACTOOL_OUT="$CACHE/actool-out"
+  rm -rf "$CACHE/Assets.xcassets" "$ACTOOL_OUT"
+  mkdir -p "$ACTOOL_OUT"
+  if [ -d crates/eqx-ui/Resources/eqx.icon ]; then
+    ACTOOL_SRC="crates/eqx-ui/Resources/eqx.icon"
+    ACTOOL_ICON="eqx"
+  else
+    cp -R crates/eqx-ui/Resources/Assets.xcassets "$CACHE/Assets.xcassets"
+    [ -d "$ICONSET" ] && cp "$ICONSET"/*.png "$CACHE/Assets.xcassets/AppIcon.appiconset/"
+    ACTOOL_SRC="$CACHE/Assets.xcassets"
+    ACTOOL_ICON="AppIcon"
+  fi
+  if xcrun actool "$ACTOOL_SRC" \
+      --compile "$ACTOOL_OUT" \
+      --platform macosx \
+      --minimum-deployment-target 14.2 \
+      --app-icon "$ACTOOL_ICON" \
+      --output-partial-info-plist "$ACTOOL_OUT/assetcatalog_generated_info.plist" >/dev/null 2>&1 \
+      && [ -f "$ACTOOL_OUT/Assets.car" ]; then
+    cp "$ACTOOL_OUT/Assets.car" "$CAR_CACHE"
+  fi
+fi
+[ -f "$CAR_CACHE" ] && cp "$CAR_CACHE" "$A/Contents/Resources/Assets.car"
 
 VERSION=$(awk -F'"' '/^version *= *"/ { print $2; exit }' crates/eqx/Cargo.toml)
 cp crates/eqx/Info.plist "$A/Contents/Info.plist"
@@ -164,6 +190,13 @@ cp crates/eqx/Info.plist "$A/Contents/Info.plist"
   -c "Add :CFBundleShortVersionString string ${VERSION:-0.1.1}" \
   -c "Set :CFBundleVersion ${VERSION:-0.1.1}" \
   "$A/Contents/Info.plist"
+if [ -f "$A/Contents/Resources/Assets.car" ]; then
+  if [ -d crates/eqx-ui/Resources/eqx.icon ]; then
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string eqx" "$A/Contents/Info.plist"
+  else
+    /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$A/Contents/Info.plist"
+  fi
+fi
 
 if [ -z "$EQX_SIGN_ID" ]; then
   if security find-identity -p codesigning | grep -q "eqx-dev"; then
