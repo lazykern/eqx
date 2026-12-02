@@ -631,6 +631,7 @@ pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
 
 pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
     vec![
+        ("None", FxPreset { effects: Vec::new() }),
         (
             "Small speakers",
             FxPreset {
@@ -819,7 +820,11 @@ mod tests {
         assert_eq!(fx_names.len(), fx.len());
         for (name, p) in &fx {
             assert!(valid_name(name), "{name}");
-            assert!((2..=3).contains(&p.effects.len()), "{name} should combine two or three effects");
+            if *name == "None" {
+                assert!(p.effects.is_empty(), "None should have no effects");
+            } else {
+                assert!((2..=3).contains(&p.effects.len()), "{name} should combine two or three effects");
+            }
             assert_eq!(p.clone().sanitized(), *p, "{name} has out-of-range values");
             let mut chain = eqx_dsp::Chain::new(48_000.0);
             chain.apply(&EqSettings { effects: p.effects.clone(), ..Default::default() });
