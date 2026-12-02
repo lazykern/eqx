@@ -160,6 +160,7 @@ fn bypass_is_transparent_and_settings_roundtrip_json() {
         solo_band: None,
         correction: None,
         graphic_compensation: false,
+        trim_db: 0.0,
     };
     let mut chain = Chain::new(SR);
     chain.apply(&s);
