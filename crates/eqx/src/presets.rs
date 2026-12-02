@@ -36,10 +36,19 @@ impl EqPreset {
         self
     }
 
+    pub fn adapted_for(&self, active: EqType) -> Self {
+        if let Some(bands) = crate::eqmodel::adapt_graphic_bands(self.eq_type, &self.bands, active) {
+            EqPreset { eq_type: active, bands, preamp_db: self.preamp_db, auto_preamp: self.auto_preamp }
+        } else {
+            self.clone()
+        }
+    }
+
     pub fn matches(&self, model: &crate::eqmodel::EqModel) -> bool {
         let preamp = model.preamp();
-        self.eq_type == model.active && self.bands == *model.bands()
-            && self.preamp_db == preamp.preamp_db && self.auto_preamp == preamp.auto_preamp
+        let target = self.adapted_for(model.active);
+        target.eq_type == model.active && target.bands == *model.bands()
+            && target.preamp_db == preamp.preamp_db && target.auto_preamp == preamp.auto_preamp
     }
 
     pub fn to_settings(&self) -> EqSettings {
@@ -76,20 +85,37 @@ struct RawEqPreset {
     auto_preamp: bool,
 }
 
-fn presets_dir() -> PathBuf {
+pub(crate) fn presets_dir() -> PathBuf {
     config_dir().join("presets")
 }
 
-fn eq_presets_dir() -> PathBuf {
+pub(crate) fn eq_presets_dir() -> PathBuf {
     presets_dir().join("eq")
 }
 
-fn fx_presets_dir() -> PathBuf {
+pub(crate) fn fx_presets_dir() -> PathBuf {
     presets_dir().join("fx")
 }
 
 pub fn irs_dir() -> PathBuf {
     config_dir().join("irs")
+}
+
+fn is_ir_ext(p: &Path) -> bool {
+    p.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "wav" | "aiff" | "aif" | "irs"))
+}
+
+pub fn valid_ir_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.contains('\0')
+        && name != "."
+        && is_ir_ext(Path::new(name))
 }
 
 pub fn list_irs() -> Vec<String> {
@@ -98,7 +124,7 @@ pub fn list_irs() -> Vec<String> {
         .map(|rd| {
             rd.filter_map(|e| {
                 let p = e.ok()?.path();
-                if p.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+                if is_ir_ext(&p) {
                     p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string())
                 } else {
                     None
@@ -109,6 +135,76 @@ pub fn list_irs() -> Vec<String> {
         .unwrap_or_default();
     out.sort_by_key(|a| a.to_lowercase());
     out
+}
+
+pub fn import_ir_bytes(filename: &str, bytes: &[u8], overwrite: bool) -> Result<String, String> {
+    let clean_name = filename.trim();
+    if !valid_ir_filename(clean_name) {
+        return Err("invalid IR filename (must end in .wav, .aiff, .aif, or .irs without path separators)".into());
+    }
+    eqx_dsp::convolver::parse_ir_bytes(bytes)?;
+    let dir = irs_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("create irs dir: {e}"))?;
+    let dest = dir.join(clean_name);
+    if !overwrite && dest.exists() {
+        return Err(format!("IR {clean_name:?} already exists"));
+    }
+    let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
+    fs::write(&tmp, bytes).map_err(|e| format!("write IR: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("save IR: {e}"));
+    }
+    Ok(clean_name.to_string())
+}
+
+pub fn import_ir(src: &Path, name: Option<&str>, overwrite: bool) -> Result<String, String> {
+    eqx_dsp::convolver::load_ir(src, 48_000.0)?;
+    let src_ext = src.extension().and_then(|s| s.to_str()).unwrap_or("wav");
+    let raw_name = match name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => {
+            let p = Path::new(n);
+            if is_ir_ext(p) {
+                n.to_string()
+            } else {
+                format!("{n}.{src_ext}")
+            }
+        }
+        None => src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| "invalid source IR filename".to_string())?
+            .to_string(),
+    };
+    if !valid_ir_filename(&raw_name) {
+        return Err("invalid IR filename (must end in .wav, .aiff, .aif, or .irs without path separators)".into());
+    }
+    let dir = irs_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("create irs dir: {e}"))?;
+    let dest = dir.join(&raw_name);
+    if !overwrite && dest.exists() {
+        return Err(format!("IR {raw_name:?} already exists"));
+    }
+    let bytes = fs::read(src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
+    fs::write(&tmp, &bytes).map_err(|e| format!("write IR: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("save IR: {e}"));
+    }
+    Ok(raw_name)
+}
+
+pub fn delete_ir(name: &str) -> Result<(), String> {
+    if !valid_ir_filename(name) {
+        return Err("invalid IR filename".into());
+    }
+    let path = irs_dir().join(name);
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())
+    } else {
+        Err(format!("IR {name:?} not found"))
+    }
 }
 
 pub fn resolve_ir(ir_path: &str, sr: f64) -> Option<Arc<PreparedIr>> {
@@ -155,7 +251,7 @@ fn dir_for(kind: PresetKind) -> PathBuf {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ')
 }
 
@@ -176,6 +272,14 @@ fn list_in(dir: &Path, builtins: Vec<String>) -> Vec<String> {
         }
     }
     v
+}
+
+pub fn list_user_eq() -> Vec<String> {
+    list_in(&eq_presets_dir(), Vec::new())
+}
+
+pub fn list_user_fx() -> Vec<String> {
+    list_in(&fx_presets_dir(), Vec::new())
 }
 
 pub fn list_eq() -> Vec<String> {
@@ -273,13 +377,17 @@ pub fn export_fx_json(p: &FxPreset) -> Result<String, String> {
 
 /// Parses an Equalizer APO config or ParametricEQ.txt and saves it as an EQ preset.
 pub fn import_apo(name: &str, text: &str, overwrite: bool) -> Result<(EqPreset, Vec<String>), String> {
+    import_apo_with_base(name, text, None, overwrite)
+}
+
+pub fn import_apo_with_base(name: &str, text: &str, base_dir: Option<&Path>, overwrite: bool) -> Result<(EqPreset, Vec<String>), String> {
     if !valid_name(name) {
         return Err("invalid preset name (letters, digits, space, - _ only)".into());
     }
     if !overwrite && exists_eq(name) {
         return Err(format!("preset {name:?} already exists"));
     }
-    let (s, mut warnings) = crate::apo::parse(text)?.into_settings(&EqSettings::default());
+    let (s, mut warnings) = crate::apo::parse_with_base_dir(text, base_dir)?.into_settings(&EqSettings::default());
     if !s.effects.is_empty() {
         warnings.push("Convolution IR is an effect and is not stored in EQ-only presets".into());
     }
@@ -497,7 +605,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     }
 }
 
-fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
+pub(crate) fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
 }
@@ -508,7 +616,7 @@ fn persist<T: Serialize + ?Sized>(path: &Path, value: &T) {
     }
 }
 
-fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let bytes = match fs::read(path) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
@@ -570,9 +678,6 @@ pub fn builtin_eq_description(name: &str) -> Option<&'static str> {
         "Podcast - speech" => "Clear dialogue",
         "Late night" => "Less bass with dialogue brought forward",
         "Harman tilt" => "Balanced sub-bass warmth and gentle top-end polish",
-        "Clean bass shelf" => "Tight low-end shelf with subsonic rumble cut",
-        "Air" => "Subtle top-end sparkle above 9 kHz",
-        "Warm tilt" => "Smooth bass warmth and relaxed highs",
         "De-mud" => "Clears boxy low-mids with a touch of air",
         "Rumble cut" => "Rolls off the deepest bass below 30 Hz",
         "Less boxy" => "Gently cuts the low mids around 250 Hz",
@@ -619,9 +724,6 @@ pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
             "Harman tilt",
             parametric(vec![band(FilterType::HighPass, 25.0, 0.0, 0.71), band(FilterType::LowShelf, 105.0, 3.0, 0.71), band(FilterType::HighShelf, 10000.0, 1.5, 0.71)]),
         ),
-        ("Clean bass shelf", parametric(vec![band(FilterType::HighPass, 28.0, 0.0, 0.71), band(FilterType::LowShelf, 90.0, 4.0, 0.71)])),
-        ("Air", parametric(vec![band(FilterType::HighShelf, 9000.0, 2.5, 0.71)])),
-        ("Warm tilt", parametric(vec![band(FilterType::LowShelf, 150.0, 2.0, 0.71), band(FilterType::HighShelf, 6000.0, -2.5, 0.71)])),
         ("De-mud", parametric(vec![band(FilterType::Peak, 300.0, -2.5, 1.4), band(FilterType::HighShelf, 8000.0, 1.0, 0.71)])),
         ("Rumble cut", parametric(vec![band(FilterType::HighPass, 30.0, 0.0, 0.71)])),
         ("Less boxy", parametric(vec![band(FilterType::Peak, 250.0, -2.5, 1.0)])),
@@ -803,13 +905,23 @@ mod tests {
         let treble_reduction = load_eq_preset("Treble reduction").unwrap();
         assert_eq!(treble_reduction.eq_type, EqType::Graphic10);
         assert!(treble_reduction.bands[9].gain_db < 0.0 && treble_reduction.bands.iter().all(|b| b.gain_db <= 0.0));
-        for p in ["Harman tilt", "Clean bass shelf", "Air", "Warm tilt", "De-mud", "Late night"] {
+        for p in ["Harman tilt", "De-mud", "Late night", "Rumble cut", "Less boxy", "Softer highs"] {
             let loaded = load_eq_preset(p).unwrap();
             assert_eq!(loaded.eq_type, EqType::Parametric, "{p}");
             assert!(loaded.auto_preamp, "{p} should use auto_preamp");
         }
         assert!(eq_names.contains(&"Pop"));
-        for retired in ["Basic - bass mids treble", "Loudness", "Laptop speakers", "MacBook speakers", "Gaming - footsteps", "Lo-Fi"] {
+        for retired in [
+            "Basic - bass mids treble",
+            "Loudness",
+            "Laptop speakers",
+            "MacBook speakers",
+            "Gaming - footsteps",
+            "Lo-Fi",
+            "Clean bass shelf",
+            "Air",
+            "Warm tilt",
+        ] {
             assert!(!eq_names.contains(&retired), "{retired} should not be listed");
         }
 
@@ -1084,5 +1196,38 @@ mod tests {
         assert_eq!(imported, fx);
         assert!(import_fx_json("My Warm", &json, false).is_err());
         assert!(import_fx_json("My Warm", &json, true).is_ok());
+    }
+
+    #[test]
+    fn adapted_graphic_preset_matches_until_edited() {
+        let warm = load_eq_preset("Warm").unwrap();
+        for target in [EqType::Graphic15, EqType::Graphic31] {
+            let mut model = crate::eqmodel::EqModel::default();
+            model.switch(target);
+            model.load_eq_preset(warm.eq_type, warm.bands.clone(), warm.preamp_db, warm.auto_preamp);
+            assert_eq!(model.active, target);
+            assert!(warm.matches(&model), "{target:?} should match adapted Warm preset");
+
+            let mut edited = model.bands().clone();
+            edited[0].gain_db += 0.5;
+            model.edit(edited);
+            assert!(!warm.matches(&model), "{target:?} should report edited after tweak");
+        }
+    }
+
+    #[test]
+    fn ir_import_list_and_delete_works_and_rejects_traversal() {
+        let _g = ConfigGuard::new("irs");
+        let wav = eqx_dsp::convolver::encode_wav_f32(&[[0.5, 0.5]; 64], 48_000);
+        assert!(import_ir_bytes("../bad.wav", &wav, false).is_err());
+        assert!(import_ir_bytes("bad.txt", &wav, false).is_err());
+        let name = import_ir_bytes("Room.wav", &wav, false).unwrap();
+        assert_eq!(name, "Room.wav");
+        assert!(import_ir_bytes("Room.wav", &wav, false).is_err());
+        assert!(import_ir_bytes("Room.wav", &wav, true).is_ok());
+        assert_eq!(list_irs(), vec!["Room.wav".to_string()]);
+        assert!(delete_ir("../Room.wav").is_err());
+        delete_ir("Room.wav").unwrap();
+        assert!(list_irs().is_empty());
     }
 }

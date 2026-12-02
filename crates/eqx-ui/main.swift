@@ -137,7 +137,21 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             .init(keyCode: UInt32(kVK_ANSI_H), modifiers: mods, pressed: { [weak self] in self?.store.setHoldBypass(true) },
                   released: { [weak self] in self?.store.setHoldBypass(false) }),
             .init(keyCode: UInt32(kVK_ANSI_B), modifiers: mods, pressed: { [weak self] in self?.store.toggleCompareSlot() }),
+            .init(keyCode: UInt32(kVK_UpArrow), modifiers: mods, pressed: { [weak self] in self?.store.stepMasterVolume(delta: 2.0) }),
+            .init(keyCode: UInt32(kVK_DownArrow), modifiers: mods, pressed: { [weak self] in self?.store.stepMasterVolume(delta: -2.0) }),
         ])
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let bid = app.bundleIdentifier else { return }
+            MainActor.assumeIsolated { self?.store.reportFrontApp(bundleId: bid) }
+        }
+        if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
+            store.reportFrontApp(bundleId: front)
+        }
         if managed {
             Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
                 if getppid() == 1 {
@@ -149,6 +163,57 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         }
         if !isAgent || !UserDefaults.standard.bool(forKey: "onboarded") || CommandLine.arguments.contains("--open") {
             openWindow()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            handleUrl(url)
+        }
+    }
+
+    private func handleUrl(_ url: URL) {
+        guard url.scheme?.lowercased() == "eqx" else { return }
+        let host = (url.host ?? "").lowercased()
+        let parts = url.pathComponents.filter { $0 != "/" }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let param = { (k: String) -> String? in query.first(where: { $0.name == k })?.value }
+
+        switch host {
+        case "open":
+            openWindow()
+        case "toggle":
+            store.toggleEnabled()
+        case "bypass":
+            if let on = param("on") {
+                store.setEnabled(!(on == "1" || on.lowercased() == "true"))
+            } else {
+                store.toggleEnabled()
+            }
+        case "preset":
+            if let name = parts.first, !name.isEmpty {
+                let kind = param("kind") == "fx" ? "fx" : "eq"
+                DispatchQueue.global(qos: .userInitiated).async {
+                    _ = SocketClient.call(["cmd": "load_preset", "name": name, "kind": kind])
+                }
+            }
+        case "volume":
+            if let dbStr = param("db"), let db = Double(dbStr) {
+                store.setMasterVolume(db: db)
+            } else if let deltaStr = param("delta"), let delta = Double(deltaStr) {
+                store.stepMasterVolume(delta: delta)
+            }
+        case "compare":
+            let slot = parts.first?.lowercased()
+            DispatchQueue.global(qos: .userInitiated).async {
+                if slot == "a" || slot == "b" {
+                    _ = SocketClient.call(["cmd": "compare", "slot": slot!])
+                } else if slot == "off" {
+                    _ = SocketClient.call(["cmd": "compare"])
+                }
+            }
+        default:
+            break
         }
     }
 

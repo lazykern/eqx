@@ -86,7 +86,7 @@ final class SocketClient: @unchecked Sendable {
         init(events: Bool, meters: Bool) {
             var req = "{\"cmd\":\"subscribe\""
             if events { req += ",\"events\":true" }
-            if !meters { req += ",\"meters\":false" }
+            if !meters { req += ",\"meters\":false" } else { req += ",\"spectrum_pre\":true" }
             request = Data((req + "}\n").utf8)
         }
 

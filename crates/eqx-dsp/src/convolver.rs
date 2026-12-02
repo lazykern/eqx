@@ -4,6 +4,9 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
+use crate::biquad::{BiquadState, ChannelMode, Coeffs};
+use crate::chain::{balance_gains, db_to_lin, EqSettings};
+
 pub const PART: usize = 256;
 pub const FFT_N: usize = PART * 2;
 const MAX_WAV_BYTES: u64 = 16 * 1024 * 1024;
@@ -206,15 +209,204 @@ pub fn parse_wav(bytes: &[u8]) -> Result<(Vec<Vec<f32>>, f64), String> {
     Ok((out, sr as f64))
 }
 
+fn parse_f80_be(b: &[u8]) -> Option<f64> {
+    if b.len() < 10 {
+        return None;
+    }
+    let sign = if b[0] & 0x80 != 0 { -1.0 } else { 1.0 };
+    let exp = (((b[0] & 0x7F) as i32) << 8) | (b[1] as i32);
+    let hi = u32::from_be_bytes([b[2], b[3], b[4], b[5]]) as u64;
+    let lo = u32::from_be_bytes([b[6], b[7], b[8], b[9]]) as u64;
+    let mantissa = (hi << 32) | lo;
+    if exp == 0 && mantissa == 0 {
+        return Some(0.0);
+    }
+    if exp == 0x7FFF {
+        return None;
+    }
+    let val = (mantissa as f64) * 2f64.powi(exp - 16383 - 63);
+    Some(sign * val)
+}
+
+pub fn parse_aiff(bytes: &[u8]) -> Result<(Vec<Vec<f32>>, f64), String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"FORM" || (&bytes[8..12] != b"AIFF" && &bytes[8..12] != b"AIFC") {
+        return Err("not a valid FORM/AIFF file".into());
+    }
+    let is_aifc = &bytes[8..12] == b"AIFC";
+    let mut pos = 12usize;
+    let mut comm: Option<(u16, usize, u16, f64, [u8; 4])> = None;
+    let mut ssnd: Option<&[u8]> = None;
+
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_be_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(size).min(bytes.len());
+        if id == b"COMM" && body_end - body_start >= 18 {
+            let b = &bytes[body_start..body_end];
+            let ch = i16::from_be_bytes([b[0], b[1]]) as u16;
+            let frames = u32::from_be_bytes([b[2], b[3], b[4], b[5]]) as usize;
+            let bits = i16::from_be_bytes([b[6], b[7]]) as u16;
+            let sr = parse_f80_be(&b[8..18]).unwrap_or(0.0);
+            let comp = if is_aifc && b.len() >= 22 { [b[18], b[19], b[20], b[21]] } else { *b"NONE" };
+            comm = Some((ch, frames, bits, sr, comp));
+        } else if id == b"SSND" && body_end - body_start >= 8 {
+            let b = &bytes[body_start..body_end];
+            let offset = u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+            let audio_start = (8 + offset).min(b.len());
+            ssnd = Some(&b[audio_start..]);
+        }
+        pos = body_start.saturating_add(size + (size & 1));
+    }
+
+    let (ch, header_frames, bits, sr, comp) = comm.ok_or_else(|| "AIFF missing COMM chunk".to_string())?;
+    let raw = ssnd.ok_or_else(|| "AIFF missing SSND chunk".to_string())?;
+    if !(8_000.0..=384_000.0).contains(&sr) || !sr.is_finite() {
+        return Err(format!("unsupported AIFF sample rate {sr}"));
+    }
+    if !matches!(ch, 1 | 2 | 4) {
+        return Err(format!("unsupported AIFF channel count {ch}; expected 1, 2, or 4"));
+    }
+    let little_endian = &comp == b"sowt";
+    let float32 = &comp == b"fl32" || &comp == b"FL32";
+    if &comp != b"NONE" && !little_endian && !float32 {
+        return Err(format!("unsupported AIFF compression {:?}", std::str::from_utf8(&comp).unwrap_or("?")));
+    }
+    if (!float32 && !matches!(bits, 16 | 24 | 32)) || (float32 && bits != 32) {
+        return Err(format!("unsupported AIFF bit depth {bits}"));
+    }
+    let bytes_per_sample = (bits / 8) as usize;
+    let frame_bytes = (ch as usize) * bytes_per_sample;
+    let frames = header_frames.min(raw.len() / frame_bytes);
+    let max_frames = (sr * MAX_IR_SECS) as usize;
+    if frames == 0 || frames > max_frames {
+        return Err(format!("AIFF length ({frames} frames) must be 1..={max_frames} frames"));
+    }
+
+    let mut out = vec![Vec::with_capacity(frames); ch as usize];
+    for f in 0..frames {
+        let base = f * frame_bytes;
+        for c in 0..ch as usize {
+            let off = base + c * bytes_per_sample;
+            let sample = match (float32, little_endian, bits) {
+                (true, _, 32) => {
+                    let v = f32::from_be_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+                    if v.is_finite() { v } else { 0.0 }
+                }
+                (false, true, 16) => i16::from_le_bytes([raw[off], raw[off + 1]]) as f32 / 32768.0,
+                (false, false, 16) => i16::from_be_bytes([raw[off], raw[off + 1]]) as f32 / 32768.0,
+                (false, true, 24) => {
+                    let sign = if raw[off + 2] & 0x80 != 0 { 0xFF } else { 0x00 };
+                    i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], sign]) as f32 / 8_388_608.0
+                }
+                (false, false, 24) => {
+                    let sign = if raw[off] & 0x80 != 0 { 0xFF } else { 0x00 };
+                    i32::from_be_bytes([sign, raw[off], raw[off + 1], raw[off + 2]]) as f32 / 8_388_608.0
+                }
+                (false, true, 32) => i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as f32 / 2_147_483_648.0,
+                (false, false, 32) => i32::from_be_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as f32 / 2_147_483_648.0,
+                _ => 0.0,
+            };
+            out[c].push(sample);
+        }
+    }
+    Ok((out, sr))
+}
+
+/// Parses WAV, Viper4Android/HeSuVi `.irs` (RIFF/WAVE), or uncompressed AIFF/AIFC IR bytes.
+pub fn parse_ir_bytes(bytes: &[u8]) -> Result<(Vec<Vec<f32>>, f64), String> {
+    if bytes.len() >= 12 && &bytes[0..4] == b"FORM" && (&bytes[8..12] == b"AIFF" || &bytes[8..12] == b"AIFC") {
+        parse_aiff(bytes)
+    } else {
+        parse_wav(bytes)
+    }
+}
+
 pub fn load_ir(path: &Path, target_sr: f64) -> Result<Arc<PreparedIr>, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if meta.len() > MAX_WAV_BYTES {
         return Err(format!("IR file exceeds {} MB limit", MAX_WAV_BYTES / (1024 * 1024)));
     }
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let (channels, wav_sr) = parse_wav(&bytes)?;
+    let (channels, wav_sr) = parse_ir_bytes(&bytes)?;
     let resampled: Vec<Vec<f32>> = channels.iter().map(|c| resample_linear(c, wav_sr, target_sr)).collect();
     prepare_ir_channels(path.to_string_lossy().into_owned(), &resampled, target_sr)
+}
+
+/// Renders the linear impulse response of the EQ (and optionally headphone correction) without
+/// dynamic effects or limiter lookahead/gain reduction.
+pub fn render_eq_ir(settings: &EqSettings, include_correction: bool, sample_rate: f64, frames: usize) -> Vec<[f32; 2]> {
+    let frames = frames.clamp(64, (sample_rate * MAX_IR_SECS) as usize);
+    let clean = EqSettings {
+        effects: Vec::new(),
+        limiter_ceiling_db: 24.0,
+        bypass: false,
+        eq_bypass: false,
+        correction: if include_correction { settings.correction.clone() } else { None },
+        ..settings.clone()
+    };
+    let preamp = db_to_lin(clean.effective_preamp_db(sample_rate)) as f32;
+    let (gain_l, gain_r) = balance_gains(clean.balance);
+    let mut filters: Vec<(Coeffs, ChannelMode, BiquadState, BiquadState)> = clean
+        .processing_bands(sample_rate)
+        .filter(|b| b.enabled)
+        .map(|b| (Coeffs::design(&b, sample_rate), b.channel, BiquadState::default(), BiquadState::default()))
+        .collect();
+
+    let mut out = Vec::with_capacity(frames);
+    for i in 0..frames {
+        let mut a = if i == 0 { preamp } else { 0.0 };
+        let mut b = a;
+        for (c, mode, sl, sr) in &mut filters {
+            match mode {
+                ChannelMode::Stereo => {
+                    a = sl.process(c, a);
+                    b = sr.process(c, b);
+                }
+                ChannelMode::Left => a = sl.process(c, a),
+                ChannelMode::Right => b = sr.process(c, b),
+                ChannelMode::Mid => {
+                    let m = (a + b) * 0.5;
+                    let s = (a - b) * 0.5;
+                    let m2 = sl.process(c, m);
+                    a = m2 + s;
+                    b = m2 - s;
+                }
+                ChannelMode::Side => {
+                    let m = (a + b) * 0.5;
+                    let s = (a - b) * 0.5;
+                    let s2 = sr.process(c, s);
+                    a = m + s2;
+                    b = m - s2;
+                }
+            }
+        }
+        out.push([a * gain_l, b * gain_r]);
+    }
+    out
+}
+
+/// Encodes stereo frames as a standard 32-bit IEEE float WAV file (format tag 3).
+pub fn encode_wav_f32(samples: &[[f32; 2]], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 8) as u32;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+    out.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate.saturating_mul(8)).to_le_bytes());
+    out.extend_from_slice(&8u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &[l, r] in samples {
+        out.extend_from_slice(&l.to_le_bytes());
+        out.extend_from_slice(&r.to_le_bytes());
+    }
+    out
 }
 
 pub struct ConvolverState {

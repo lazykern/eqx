@@ -5,13 +5,14 @@ use std::os::unix::process::CommandExt;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use eqx_dsp::{AuParamValue, AuSpec, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, MAX_AUS, MAX_EFFECTS};
+use eqx_dsp::loudness::LoudnessMeter;
 use eqx_dsp::spectrum::Analyzer;
+use eqx_dsp::{AuParamValue, AuSpec, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, MAX_AUS, MAX_EFFECTS, db_to_lin};
 use serde::{Deserialize, Serialize};
 use eqx_engine::au::{AuHandle, create_au, list_effect_units};
 use eqx_engine::{
     AudioProcess, CallTracker, Debouncer, Engine, HalEvent, HalEvents, HalWatcher, LiveEngine, MAX_APPS, MeterSnapshot, Permission, Phase, PowerEvent, Rebuild, WakeGate, allow_idle_sleep, bypass_stale,
-    capture_permission, default_output_uid, friendly_app_name, in_call_keys, is_virtual_loopback, layout_stale, list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild,
+    capture_permission, default_output_device, default_output_uid, device_has_volume, friendly_app_name, in_call_keys, is_virtual_loopback, layout_stale, list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild,
     set_default_output, watch_power,
 };
 
@@ -20,13 +21,13 @@ use crate::eqmodel::{EqModel, EqPresetSlots, EqType};
 use crate::presets;
 use crate::proto::EqPresetInfo;
 use crate::proto::{
-    AppInfo, AuItem, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir,
+    AppInfo, AppRule, AuItem, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, RuleTrigger, Slot, StateEvent, Status, config_dir,
     socket_path,
 };
 
 enum Job {
     Rpc(Request, Sender<Response>),
-    Subscribe(SyncSender<String>, bool, bool),
+    Subscribe(SyncSender<String>, bool, bool, bool),
     Power(PowerEvent),
 }
 
@@ -36,9 +37,9 @@ fn serve(stream: UnixStream, jobs: Sender<Job>) {
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { break };
         match serde_json::from_str::<Request>(&line) {
-            Ok(Request::Subscribe { events, meters }) => {
+            Ok(Request::Subscribe { events, meters, spectrum_pre }) => {
                 let (sub_tx, sub_rx) = mpsc::sync_channel::<String>(2);
-                if jobs.send(Job::Subscribe(sub_tx, events, meters)).is_err() {
+                if jobs.send(Job::Subscribe(sub_tx, events, meters, spectrum_pre)).is_err() {
                     break;
                 }
                 while let Ok(frame) = sub_rx.recv() {
@@ -257,6 +258,8 @@ pub struct DaemonPrefs {
     pub eq_user_order: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fx_user_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub master_volumes: BTreeMap<String, f64>,
 }
 
 impl Default for DaemonPrefs {
@@ -270,6 +273,7 @@ impl Default for DaemonPrefs {
             fx_menubar_presets: Vec::new(),
             eq_user_order: Vec::new(),
             fx_user_order: Vec::new(),
+            master_volumes: BTreeMap::new(),
         }
     }
 }
@@ -402,6 +406,83 @@ fn save_prefs(path: &std::path::Path, prefs: &DaemonPrefs) -> Result<(), String>
     let text = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("cannot save {}: {e}", path.display()))
+}
+
+fn app_rules_path() -> std::path::PathBuf {
+    config_dir().join("app_rules.json")
+}
+
+fn load_app_rules(path: &std::path::Path) -> Vec<AppRule> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_app_rules(path: &std::path::Path, rules: &[AppRule]) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(rules).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("cannot save {}: {e}", path.display()))
+}
+
+fn master_volume_for(prefs: &DaemonPrefs, uid: Option<&str>) -> f64 {
+    uid.and_then(|u| prefs.master_volumes.get(u).copied()).unwrap_or(0.0).clamp(-60.0, 6.0)
+}
+
+fn apply_master_volume(state: &mut DaemonState) {
+    let uid = state.engine.as_ref().map(|e| e.output_uid.as_str()).or(state.settings_uid.as_deref());
+    let db = master_volume_for(&state.prefs, uid);
+    let lin = if db <= -60.0 { 0.0 } else { db_to_lin(db) as f32 };
+    if let Some(e) = state.engine.as_ref() {
+        e.set_master_gain(lin);
+    }
+    state.status.master_volume_db = db;
+    state.status.hw_volume = state.hw_volume;
+}
+
+fn evaluate_app_rules(state: &mut DaemonState, now: Instant, procs: &[AudioProcess]) {
+    if device_bypass(state) || (state.prefs.calls_bypass && !state.calls.active().is_empty()) {
+        return;
+    }
+    let matched = state.app_rules.iter().find(|r| match r.trigger {
+        RuleTrigger::Playing => procs.iter().any(|p| {
+            p.running_output && (p.bundle_id.eq_ignore_ascii_case(&r.bundle_id) || p.key().eq_ignore_ascii_case(&r.bundle_id))
+        }),
+        RuleTrigger::Frontmost => state.front_app.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&r.bundle_id)),
+    }).cloned();
+    let target = matched.as_ref().map(|r| r.bundle_id.clone());
+    if target == state.active_rule {
+        state.rule_pending = None;
+        return;
+    }
+    match &state.rule_pending {
+        Some((pending_target, since)) if *pending_target == target => {
+            if now.duration_since(*since) < Duration::from_secs(2) {
+                return;
+            }
+        }
+        _ => {
+            state.rule_pending = Some((target, now));
+            return;
+        }
+    }
+    state.rule_pending = None;
+    state.active_rule = target;
+    if let Some(rule) = matched {
+        if let Some(eq_name) = rule.preset {
+            let _ = handle(Request::LoadPreset { name: eq_name, kind: PresetKind::Eq }, state);
+        }
+        if let Some(fx_name) = rule.fx_preset {
+            let _ = handle(Request::LoadPreset { name: fx_name, kind: PresetKind::Fx }, state);
+        }
+    } else if let Some(uid) = state.settings_uid.clone() {
+        let eq_target = state.device_profiles.get(&uid).cloned().or_else(|| state.prefs.fallback_preset.clone());
+        let fx_target = state.device_fx_profiles.get(&uid).cloned().or_else(|| state.prefs.fallback_fx_preset.clone());
+        if let Some(eq_name) = eq_target {
+            let _ = handle(Request::LoadPreset { name: eq_name, kind: PresetKind::Eq }, state);
+        }
+        if let Some(fx_name) = fx_target {
+            let _ = handle(Request::LoadPreset { name: fx_name, kind: PresetKind::Fx }, state);
+        }
+    }
+    bump(state, Section::Engine);
 }
 
 fn apply_gains(engine: &Engine, layout: &Layout, volumes: &BTreeMap<String, f64>) {
@@ -648,6 +729,12 @@ struct DaemonState {
     last_ui_activity: Instant,
     current_dirty: bool,
     sync: SyncState,
+    hw_volume: bool,
+    front_app: Option<String>,
+    active_rule: Option<String>,
+    app_rules: Vec<AppRule>,
+    rule_pending: Option<(Option<String>, Instant)>,
+    reset_loudness_requested: bool,
 }
 
 #[derive(Default)]
@@ -1033,12 +1120,21 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         device_profiles: newer(sync.sections.device_profiles).then(|| state.device_profiles.clone()),
         device_fx_profiles: newer(sync.sections.device_profiles).then(|| state.device_fx_profiles.clone()),
         app_volumes: newer(sync.sections.app_volumes).then(|| state.volumes.clone()),
+        master_volume_db: state.status.master_volume_db,
+        hw_volume: state.hw_volume,
+        active_rule: state.active_rule.clone(),
+        app_rules: Some(state.app_rules.clone()),
     }
+}
+
+struct MeterSub {
+    tx: SyncSender<String>,
+    spectrum_pre: bool,
 }
 
 /// Meter subscribers keep the daemon in its fast UI tick; an events-only (`meters: false`)
 /// subscriber gets the initial status frame and state frames only.
-fn add_subscriber(status: &Status, tx: SyncSender<String>, events: bool, meters: bool, subscribers: &mut Vec<SyncSender<String>>, event_subs: &mut Vec<EventSub>) {
+fn add_subscriber(status: &Status, tx: SyncSender<String>, events: bool, meters: bool, spectrum_pre: bool, subscribers: &mut Vec<MeterSub>, event_subs: &mut Vec<EventSub>) {
     let Ok(mut line) = serde_json::to_string(status) else { return };
     line.push('\n');
     if tx.try_send(line).is_err() {
@@ -1048,7 +1144,7 @@ fn add_subscriber(status: &Status, tx: SyncSender<String>, events: bool, meters:
         event_subs.push(EventSub { tx: tx.clone(), sent: None });
     }
     if meters {
-        subscribers.push(tx);
+        subscribers.push(MeterSub { tx, spectrum_pre });
     }
 }
 
@@ -1490,9 +1586,16 @@ fn run_loop() -> i32 {
         last_ui_activity: Instant::now() - Duration::from_secs(10),
         current_dirty: false,
         sync: SyncState { rev: rev_seed, ..Default::default() },
+        hw_volume: default_output_device().map(device_has_volume).unwrap_or(true),
+        front_app: None,
+        active_rule: None,
+        app_rules: load_app_rules(&app_rules_path()),
+        rule_pending: None,
+        reset_loudness_requested: false,
     };
     state.settings = live_for(&state, &state.persisted);
     state.status.device_bypass = device_bypass(&state);
+    apply_master_volume(&mut state);
     if state.status.device_bypass {
         println!("eqx is off for this output");
     }
@@ -1524,8 +1627,12 @@ fn run_loop() -> i32 {
     let mut last_tick = Instant::now();
     let mut last_silent_push = Instant::now();
     let mut analyzer: Option<Analyzer> = None;
+    let mut analyzer_pre: Option<Analyzer> = None;
+    let mut loudness_meter: Option<LoudnessMeter> = None;
     let mut spec_buf: Vec<f32> = Vec::new();
-    let mut subscribers: Vec<SyncSender<String>> = Vec::new();
+    let mut spec_pre_buf: Vec<f32> = Vec::new();
+    let mut lufs_buf: Vec<f32> = Vec::new();
+    let mut subscribers: Vec<MeterSub> = Vec::new();
     let mut event_subs: Vec<EventSub> = Vec::new();
     let mut last_current_save = Instant::now() - Duration::from_secs(1);
 
@@ -1554,12 +1661,16 @@ fn run_loop() -> i32 {
                     sync_audio_units(e, &state.settings, &mut state.au_slots);
                     e.activate();
                     state.output_name = resolve_output_name(&e.output_uid);
+                    state.hw_volume = e.output_device.map(device_has_volume).unwrap_or(true);
                     analyzer = Some(Analyzer::new(e.sample_rate));
+                    analyzer_pre = Some(Analyzer::new(e.sample_rate));
+                    loudness_meter = Some(LoudnessMeter::new(e.sample_rate));
                     last_snap = e.meters();
                     wd_last_energy = last_snap.tap_sumsq.iter().sum();
                     if let Some(w) = watcher.as_mut() {
                         w.watch_device(e.output_device);
                     }
+                    apply_master_volume(&mut state);
                 }
                 BuildStep::Failed(target, err) => {
                     build = None;
@@ -1569,6 +1680,8 @@ fn run_loop() -> i32 {
                     if state.engine.as_ref().is_some_and(|e| target.as_ref().is_some_and(|t| *t != e.output_uid)) {
                         drop(state.engine.take());
                         analyzer = None;
+                        analyzer_pre = None;
+                        loudness_meter = None;
                         state.output_name.clear();
                         if let Some(w) = watcher.as_mut() {
                             w.watch_device(None);
@@ -1603,7 +1716,7 @@ fn run_loop() -> i32 {
                     deferred.processes = true;
                 }
             }
-            Ok(Job::Subscribe(tx, events, meters)) => add_subscriber(&full_status(&state), tx, events, meters, &mut subscribers, &mut event_subs),
+            Ok(Job::Subscribe(tx, events, meters, spectrum_pre)) => add_subscriber(&full_status(&state), tx, events, meters, spectrum_pre, &mut subscribers, &mut event_subs),
             Ok(Job::Power(PowerEvent::WillSleep(ack))) => {
                 println!("system is going to sleep; stopping the engine");
                 gate.sleep();
@@ -1611,6 +1724,8 @@ fn run_loop() -> i32 {
                 deferred = HalEvents::default();
                 if state.engine.take().is_some() {
                     analyzer = None;
+                    analyzer_pre = None;
+                    loudness_meter = None;
                     state.output_name.clear();
                     if let Some(w) = watcher.as_mut() {
                         w.watch_device(None);
@@ -1637,12 +1752,21 @@ fn run_loop() -> i32 {
             flush_current(&mut state);
         }
 
+        let ui_active = !subscribers.is_empty() || state.last_ui_activity.elapsed() < Duration::from_secs(2);
+        let pre_active = subscribers.iter().any(|s| s.spectrum_pre);
         let tick_interval = if ui_active { Duration::from_millis(33) } else { Duration::from_millis(200) };
         if last_tick.elapsed() >= tick_interval {
             last_tick = Instant::now();
-            let ui_active = !subscribers.is_empty() || state.last_ui_activity.elapsed() < Duration::from_secs(2);
             if let Some(e) = state.engine.as_ref() {
                 e.set_spectrum_enabled(ui_active);
+                e.set_spectrum_pre_enabled(pre_active);
+                e.set_lufs_enabled(ui_active);
+            }
+            if state.reset_loudness_requested {
+                state.reset_loudness_requested = false;
+                if let Some(lm) = loudness_meter.as_mut() {
+                    lm.reset();
+                }
             }
             let mut active_audio = false;
             if let Some(e) = state.engine.as_mut() {
@@ -1689,10 +1813,36 @@ fn run_loop() -> i32 {
                             state.status.spectrum = a.compute(3.0).iter().map(|v| (v * 10.0).round() / 10.0).collect();
                         }
                     }
+                    if pre_active {
+                        if let Some(ap) = analyzer_pre.as_mut() {
+                            e.drain_spectrum_pre_samples(&mut spec_pre_buf);
+                            if !spec_pre_buf.is_empty() || state.status.spectrum_pre.iter().any(|v| *v > -98.0) {
+                                ap.push(&spec_pre_buf);
+                                state.status.spectrum_pre = ap.compute(3.0).iter().map(|v| (v * 10.0).round() / 10.0).collect();
+                            }
+                        }
+                    } else {
+                        e.drain_spectrum_pre_samples(&mut spec_pre_buf);
+                        spec_pre_buf.clear();
+                        state.status.spectrum_pre.clear();
+                    }
+                    if let Some(lm) = loudness_meter.as_mut() {
+                        e.drain_lufs_samples(&mut lufs_buf);
+                        if !lufs_buf.is_empty() {
+                            lm.push_interleaved(&lufs_buf);
+                        }
+                        state.status.loudness = Some(lm.reading());
+                    }
                 } else {
                     e.drain_spectrum_samples(&mut spec_buf);
+                    e.drain_spectrum_pre_samples(&mut spec_pre_buf);
+                    e.drain_lufs_samples(&mut lufs_buf);
                     spec_buf.clear();
+                    spec_pre_buf.clear();
+                    lufs_buf.clear();
                     state.status.spectrum.clear();
+                    state.status.spectrum_pre.clear();
+                    state.status.loudness = None;
                 }
             } else {
                 state.status.output_uid.clear();
@@ -1713,17 +1863,33 @@ fn run_loop() -> i32 {
                 state.status.out_r_peak = 0.0;
                 state.status.limiter_gr_db = 0.0;
                 state.status.spectrum.clear();
+                state.status.spectrum_pre.clear();
+                state.status.loudness = None;
             }
+            state.status.active_rule = state.active_rule.clone();
 
             if !subscribers.is_empty() && (active_audio || last_silent_push.elapsed() >= Duration::from_millis(450)) {
                 last_silent_push = Instant::now();
-                if let Ok(mut frame) = serde_json::to_string(&state.status) {
-                    frame.push('\n');
-                    subscribers.retain(|tx| match tx.try_send(frame.clone()) {
+                let frame_no_pre = if pre_active {
+                    let mut s = state.status.clone();
+                    s.spectrum_pre.clear();
+                    serde_json::to_string(&s).ok()
+                } else {
+                    serde_json::to_string(&state.status).ok()
+                }.map(|mut f| { f.push('\n'); f });
+                let frame_with_pre = if pre_active {
+                    serde_json::to_string(&state.status).ok().map(|mut f| { f.push('\n'); f })
+                } else {
+                    None
+                };
+                subscribers.retain(|sub| {
+                    let frame = if sub.spectrum_pre { frame_with_pre.as_ref() } else { frame_no_pre.as_ref() };
+                    let Some(frame) = frame else { return true };
+                    match sub.tx.try_send(frame.clone()) {
                         Ok(()) | Err(TrySendError::Full(_)) => true,
                         Err(TrySendError::Disconnected(_)) => false,
-                    });
-                }
+                    }
+                });
             }
         }
 
@@ -1739,10 +1905,13 @@ fn run_loop() -> i32 {
                 }
                 _ => None,
             };
-            let need_procs = delta.is_some_and(|d| d <= 0.0) || state.prefs.calls_bypass || !state.calls.active().is_empty();
+            let need_procs = delta.is_some_and(|d| d <= 0.0) || state.prefs.calls_bypass || !state.calls.active().is_empty() || !state.app_rules.is_empty();
             let procs = if need_procs { list_audio_processes() } else { Vec::new() };
             if update_calls(&mut state, now, &procs) {
                 deferred.processes = true;
+            }
+            if !state.app_rules.is_empty() {
+                evaluate_app_rules(&mut state, now, &procs);
             }
             let prev_perm = perm;
             let poll_perm = if perm == Permission::Granted { Duration::from_secs(10) } else { Duration::from_secs(2) };
@@ -2095,6 +2264,83 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             s.effects.push(EffectSpec::AudioUnit(AuSpec { enabled: true, name: info.name, subtype, manufacturer, params }));
             let eq_preset = state.eq_preset.clone();
             apply_settings_eq(state, s, eq_preset, None, true, None)
+        }
+        Request::SetMasterVolume { db, delta_db } => {
+            let uid = state.engine.as_ref().map(|e| e.output_uid.clone()).or_else(|| state.settings_uid.clone());
+            let Some(uid) = uid else {
+                return Response::err("no active output");
+            };
+            let cur = master_volume_for(&state.prefs, Some(&uid));
+            let next = if let Some(d) = db {
+                d.clamp(-60.0, 6.0)
+            } else if let Some(dd) = delta_db {
+                (cur + dd).clamp(-60.0, 6.0)
+            } else {
+                cur
+            };
+            if (next - 0.0).abs() < 0.05 {
+                state.prefs.master_volumes.remove(&uid);
+            } else {
+                state.prefs.master_volumes.insert(uid, (next * 10.0).round() / 10.0);
+            }
+            if let Some(p) = &state.prefs_path {
+                let _ = save_prefs(p, &state.prefs);
+            }
+            apply_master_volume(state);
+            bump(state, Section::Engine);
+            Response { ok: true, rev: Some(state.sync.rev), ..Default::default() }
+        }
+        Request::ResetLoudness => {
+            state.reset_loudness_requested = true;
+            Response::ok()
+        }
+        Request::FrontApp { bundle_id } => {
+            state.front_app = if bundle_id.trim().is_empty() { None } else { Some(bundle_id) };
+            Response::ok()
+        }
+        Request::ListAppRules => Response { ok: true, app_rules: Some(state.app_rules.clone()), ..Default::default() },
+        Request::AddAppRule { rule } => {
+            if rule.bundle_id.trim().is_empty() {
+                return Response::err("bundle_id cannot be empty");
+            }
+            if let Some(p) = &rule.preset {
+                if presets::load_eq_preset(p).is_err() {
+                    return Response::err(format!("unknown EQ preset '{p}'"));
+                }
+            }
+            if let Some(p) = &rule.fx_preset {
+                if presets::load_fx_preset(p).is_err() {
+                    return Response::err(format!("unknown FX preset '{p}'"));
+                }
+            }
+            if rule.preset.is_none() && rule.fx_preset.is_none() {
+                return Response::err("rule must specify at least one preset");
+            }
+            if let Some(existing) = state.app_rules.iter_mut().find(|r| r.bundle_id.eq_ignore_ascii_case(&rule.bundle_id)) {
+                *existing = rule;
+            } else {
+                state.app_rules.push(rule);
+            }
+            if let Err(e) = save_app_rules(&app_rules_path(), &state.app_rules) {
+                return Response::err(e);
+            }
+            bump(state, Section::DeviceProfiles);
+            Response { ok: true, app_rules: Some(state.app_rules.clone()), rev: Some(state.sync.rev), ..Default::default() }
+        }
+        Request::RemoveAppRule { bundle_id } => {
+            let before = state.app_rules.len();
+            state.app_rules.retain(|r| !r.bundle_id.eq_ignore_ascii_case(&bundle_id));
+            if state.app_rules.len() == before {
+                return Response::err(format!("no rule for '{bundle_id}'"));
+            }
+            if let Err(e) = save_app_rules(&app_rules_path(), &state.app_rules) {
+                return Response::err(e);
+            }
+            if state.active_rule.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&bundle_id)) {
+                state.active_rule = None;
+            }
+            bump(state, Section::DeviceProfiles);
+            Response { ok: true, app_rules: Some(state.app_rules.clone()), rev: Some(state.sync.rev), ..Default::default() }
         }
         Request::Hold { on } => set_hold(state, on),
         Request::Compare { slot, match_loudness } => compare(state, slot, match_loudness),
@@ -2627,6 +2873,12 @@ mod tests {
             last_ui_activity: Instant::now(),
             current_dirty: false,
             sync: SyncState::default(),
+            hw_volume: true,
+            front_app: None,
+            active_rule: None,
+            app_rules: Vec::new(),
+            rule_pending: None,
+            reset_loudness_requested: false,
         }
     }
 
@@ -2934,12 +3186,12 @@ mod tests {
         let status = Status::default();
         let (mut subs, mut events) = (Vec::new(), Vec::new());
         let (tx, rx) = mpsc::sync_channel::<String>(2);
-        add_subscriber(&status, tx, true, false, &mut subs, &mut events);
+        add_subscriber(&status, tx, true, false, false, &mut subs, &mut events);
         assert!(subs.is_empty());
         assert_eq!(events.len(), 1);
         assert!(rx.try_recv().unwrap().contains("output_uid"), "the initial status frame is still sent");
         let (tx, _rx) = mpsc::sync_channel::<String>(2);
-        add_subscriber(&status, tx, false, true, &mut subs, &mut events);
+        add_subscriber(&status, tx, false, true, false, &mut subs, &mut events);
         assert_eq!((subs.len(), events.len()), (1, 1));
     }
 
@@ -3676,7 +3928,7 @@ mod tests {
         assert_eq!(v["eq_slots"]["simple"].as_array().unwrap().len(), 3);
         let (tx, rx) = mpsc::sync_channel(4);
         let (mut subs, mut events) = (Vec::new(), Vec::new());
-        add_subscriber(&full_status(&state), tx, true, false, &mut subs, &mut events);
+        add_subscriber(&full_status(&state), tx, true, false, false, &mut subs, &mut events);
         let first: Status = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert!(first.eq_slots.is_some());
     }

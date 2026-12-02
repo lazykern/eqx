@@ -28,8 +28,16 @@ struct EqGraph: View {
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
                     drawGrid(&ctx, plot)
-                    if showSpectrum, !store.settings.bypass, let spec = store.status?.spectrum, !spec.isEmpty {
-                        drawSpectrum(&ctx, plot, spec)
+                    if showSpectrum, !store.settings.bypass {
+                        if let pre = store.status?.spectrum_pre, !pre.isEmpty {
+                            drawSpectrumTrace(&ctx, plot, pre, color: Palette.spectrumLine.opacity(0.45), dashed: true)
+                        }
+                        if let spec = store.status?.spectrum, !spec.isEmpty {
+                            drawSpectrum(&ctx, plot, spec)
+                        }
+                        if !store.spectrumPeakHold.isEmpty {
+                            drawSpectrumTrace(&ctx, plot, store.spectrumPeakHold, color: Palette.spectrumLine.opacity(0.75), dashed: false)
+                        }
                     }
                     ctx.clip(to: Path(plot))
                     drawCurves(&ctx, plot)
@@ -40,13 +48,17 @@ struct EqGraph: View {
                         node(idx: idx, band: band, plot: plot)
                     }
                     if let h = hover, dragIdx == nil, plot.contains(h) {
-                        Text("\(formatHz(freq(h.x, plot)))  \(formatDb(gain(h.y, plot)))")
+                        let f = freq(h.x, plot)
+                        let g = gain(h.y, plot)
+                        let note = Self.noteLabel(f)
+                        let specTxt = Self.spectrumReadout(freq: f, spec: store.status?.spectrum)
+                        Text("\(formatHz(f)) (\(note))  \(formatDb(g))\(specTxt)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
-                            .position(x: min(max(h.x, plot.minX + 60), plot.maxX - 60), y: plot.minY + 12)
+                            .position(x: min(max(h.x, plot.minX + 95), plot.maxX - 95), y: plot.minY + 12)
                             .allowsHitTesting(false)
                     }
                 }
@@ -154,6 +166,50 @@ struct EqGraph: View {
         fill.closeSubpath()
         ctx.fill(fill, with: .color(Palette.spectrum))
         ctx.stroke(line, with: .color(Palette.spectrumLine), lineWidth: 1)
+    }
+
+    private func drawSpectrumTrace(_ ctx: inout GraphicsContext, _ r: CGRect, _ spec: [Float], color: Color, dashed: Bool) {
+        let n = spec.count
+        var pts: [CGPoint] = []
+        pts.reserveCapacity(n)
+        for (i, v) in spec.enumerated() {
+            let f = 20.0 * pow(1000.0, (Double(i) + 0.5) / Double(n))
+            pts.append(CGPoint(x: x(f, r), y: specY(Double(v), r)))
+        }
+        guard let first = pts.first, let last = pts.last else { return }
+        var line = Path()
+        line.move(to: first)
+        for i in 1..<pts.count {
+            let mid = CGPoint(x: (pts[i - 1].x + pts[i].x) / 2, y: (pts[i - 1].y + pts[i].y) / 2)
+            line.addQuadCurve(to: mid, control: pts[i - 1])
+        }
+        line.addLine(to: last)
+        if dashed {
+            ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        } else {
+            ctx.stroke(line, with: .color(color), lineWidth: 0.8)
+        }
+    }
+
+    private static func noteLabel(_ freq: Double) -> String {
+        guard freq > 0 else { return "" }
+        let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+        let midi = 12.0 * log2(freq / 440.0) + 69.0
+        let nearest = Int(midi.rounded())
+        let cents = Int(((midi - Double(nearest)) * 100.0).rounded())
+        let name = names[((nearest % 12) + 12) % 12]
+        let octave = (nearest / 12) - 1
+        if cents == 0 { return "\(name)\(octave)" }
+        return String(format: "%@%d %+dc", name, octave, cents)
+    }
+
+    private static func spectrumReadout(freq: Double, spec: [Float]?) -> String {
+        guard let spec, !spec.isEmpty, freq >= 20.0, freq <= 20_000.0 else { return "" }
+        let norm = log(freq / 20.0) / log(1000.0)
+        let idx = min(max(Int((norm * Double(spec.count)).rounded(.down)), 0), spec.count - 1)
+        let db = spec[idx]
+        if db <= -98.0 { return "" }
+        return String(format: "  %.0f dBFS", db)
     }
 
     private func curvePath(_ r: CGRect, bands: [BandParams], offset: Double = 0) -> Path {

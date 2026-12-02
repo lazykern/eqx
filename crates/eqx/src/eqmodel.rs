@@ -109,6 +109,45 @@ fn tone(role: BandRole, kind: FilterType, freq: f64) -> BandParams {
     BandParams { role, ..BandParams::new(kind, freq, 0.0, 0.71) }
 }
 
+/// Resamples a graphic preset to a graphic target of at least the same band count on log-frequency.
+/// Returns `None` if either side is not graphic or `to` has fewer bands than `from` (so loading
+/// a higher-resolution graphic preset switches to that type losslessly instead of downsampling).
+pub fn adapt_graphic_bands(from: EqType, bands: &[BandParams], to: EqType) -> Option<Vec<BandParams>> {
+    let (src_n, dst_n) = (from.graphic_count()?, to.graphic_count()?);
+    if dst_n < src_n {
+        return None;
+    }
+    if from == to {
+        return Some(bands.to_vec());
+    }
+    let mut pts: Vec<(f64, f64)> = bands.iter().filter(|b| b.freq > 0.0).map(|b| (b.freq, b.gain_db)).collect();
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if pts.is_empty() {
+        return Some(default_bands(to));
+    }
+    let last = pts.len() - 1;
+    let mut out = default_bands(to);
+    for b in &mut out {
+        let g = if b.freq <= pts[0].0 {
+            pts[0].1
+        } else if b.freq >= pts[last].0 {
+            pts[last].1
+        } else {
+            let idx = pts.partition_point(|p| p.0 <= b.freq);
+            let (f0, g0) = pts[idx - 1];
+            let (f1, g1) = pts[idx];
+            if f1 <= f0 {
+                g0
+            } else {
+                let t = (b.freq / f0).ln() / (f1 / f0).ln();
+                g0 + t * (g1 - g0)
+            }
+        };
+        b.gain_db = ((g * 10.0).round() / 10.0).clamp(-24.0, 24.0);
+    }
+    Some(out)
+}
+
 /// What a slot holds when it is reset: the zeroed tone bands, a flat graphic set, or nothing.
 pub fn default_bands(t: EqType) -> Vec<BandParams> {
     let set = |freqs: &[f64], q: f64| freqs.iter().map(|&f| BandParams::new(FilterType::Peak, f, 0.0, q)).collect();
@@ -287,12 +326,17 @@ impl EqModel {
         *self.slots.get_mut(self.active) = bands;
     }
 
-    /// Loads an EQ preset into its own type's slot and switches to that type, overwriting only
-    /// that type's bands and preamp.
+    /// Loads an EQ preset, adapting a lower-or-equal graphic preset to the active graphic slot
+    /// without switching modes, or otherwise switching to `eq_type` and overwriting only that slot.
     pub fn load_eq_preset(&mut self, eq_type: EqType, bands: Vec<BandParams>, preamp_db: f64, auto_preamp: bool) {
-        self.active = eq_type;
-        *self.slots.get_mut(eq_type) = bands;
-        *self.preamps.get_mut(eq_type) = PreampSlot { preamp_db, auto_preamp };
+        if let Some(adapted) = adapt_graphic_bands(eq_type, &bands, self.active) {
+            *self.slots.get_mut(self.active) = adapted;
+            *self.preamps.get_mut(self.active) = PreampSlot { preamp_db, auto_preamp };
+        } else {
+            self.active = eq_type;
+            *self.slots.get_mut(eq_type) = bands;
+            *self.preamps.get_mut(eq_type) = PreampSlot { preamp_db, auto_preamp };
+        }
     }
 
     pub fn switch(&mut self, t: EqType) {
@@ -478,5 +522,51 @@ mod tests {
         assert_eq!(EqType::parse("Graphic 31", EqType::Graphic10), Some(EqType::Graphic31));
         assert_eq!(EqType::parse("graphic", EqType::Graphic15), Some(EqType::Graphic15));
         assert_eq!(EqType::parse("nope", EqType::Graphic10), None);
+    }
+
+    #[test]
+    fn graphic_presets_adapt_up_without_switching_modes_and_switch_when_higher_res() {
+        let mut bass_boost = default_bands(EqType::Graphic10);
+        for (b, g) in bass_boost.iter_mut().zip([4.0, 5.5, 3.5, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) {
+            b.gain_db = g;
+        }
+        let g10_existing = with_gain(default_bands(EqType::Graphic10), -2.0);
+
+        // Loading Graphic10 into Graphic15 stays in Graphic15, interpolates curve, keeps Graphic10 slot.
+        let mut m = EqModel::from_settings(&g10_existing, -1.0, false);
+        m.switch(EqType::Graphic15);
+        m.load_eq_preset(EqType::Graphic10, bass_boost.clone(), -5.5, false);
+        assert_eq!(m.active, EqType::Graphic15);
+        assert_eq!(m.bands().len(), 15);
+        assert_eq!(m.bands()[0].gain_db, 4.0);
+        assert!(m.bands()[1].gain_db > 4.0 && m.bands()[1].gain_db < 5.5);
+        assert_eq!(m.bands()[14].gain_db, 0.0);
+        assert_eq!(m.preamp(), PreampSlot { preamp_db: -5.5, auto_preamp: false });
+        assert_eq!(m.slots.graphic10, g10_existing);
+
+        // Loading flat Graphic10 into Graphic31 stays flat at 31 bands.
+        m.switch(EqType::Graphic31);
+        m.load_eq_preset(EqType::Graphic10, default_bands(EqType::Graphic10), 0.0, false);
+        assert_eq!(m.active, EqType::Graphic31);
+        assert_eq!(m.bands(), &default_bands(EqType::Graphic31));
+
+        // Loading Graphic31 into Graphic10 switches to Graphic31 losslessly.
+        let g31_custom = with_gain(default_bands(EqType::Graphic31), 3.0);
+        m.switch(EqType::Graphic10);
+        m.load_eq_preset(EqType::Graphic31, g31_custom.clone(), -3.0, false);
+        assert_eq!(m.active, EqType::Graphic31);
+        assert_eq!(m.bands(), &g31_custom);
+        assert_eq!(m.slots.graphic10, g10_existing);
+
+        // Loading Graphic10 while in Simple or Parametric switches to Graphic10.
+        let mut m = EqModel::from_settings(&default_bands(EqType::Simple), 0.0, false);
+        m.load_eq_preset(EqType::Graphic10, bass_boost.clone(), -5.5, false);
+        assert_eq!(m.active, EqType::Graphic10);
+        assert_eq!(m.bands(), &bass_boost);
+
+        let mut m = EqModel::from_settings(&[peq(500.0)], 0.0, true);
+        m.load_eq_preset(EqType::Graphic10, bass_boost.clone(), -5.5, false);
+        assert_eq!(m.active, EqType::Graphic10);
+        assert_eq!(m.bands(), &bass_boost);
     }
 }

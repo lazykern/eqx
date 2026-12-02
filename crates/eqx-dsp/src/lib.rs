@@ -2,6 +2,7 @@ pub mod biquad;
 pub mod chain;
 pub mod convolver;
 pub mod graphic;
+pub mod loudness;
 mod denormal;
 mod oversample;
 pub mod effects;

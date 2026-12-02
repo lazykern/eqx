@@ -282,6 +282,8 @@ pub struct App {
     pub tab: Tab,
     pub eq_view: EqViewMode,
     pub spectrum_mode: SpectrumMode,
+    pub spectrum_peak: Vec<f32>,
+    pub spectrum_peak_at: Instant,
     pub db_range: f64,
     pub theme: Theme,
     pub settings: EqSettings,
@@ -388,6 +390,8 @@ impl App {
             tab: Tab::Eq,
             eq_view: EqViewMode::Parametric,
             spectrum_mode: SpectrumMode::PinkTilt,
+            spectrum_peak: Vec::new(),
+            spectrum_peak_at: Instant::now(),
             db_range: 18.0,
             theme: Theme::from_kind(ThemeKind::StudioDark),
             settings,
@@ -447,6 +451,21 @@ impl App {
             help_scroll: 0,
             yanked_band: None,
             yanked_effect: None,
+        }
+    }
+
+    pub fn update_spectrum_peak(&mut self, spectrum: &[f32]) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.spectrum_peak_at).as_secs_f32().min(0.5);
+        self.spectrum_peak_at = now;
+        let fall = 10.0 * dt;
+        if self.spectrum_peak.len() != spectrum.len() {
+            self.spectrum_peak = spectrum.to_vec();
+            return;
+        }
+        for (p, &v) in self.spectrum_peak.iter_mut().zip(spectrum.iter()) {
+            let decayed = (*p - fall).max(-100.0);
+            *p = decayed.max(v);
         }
     }
 }

@@ -115,6 +115,30 @@ pub fn draw_hero_canvas(f: &mut Frame, area: Rect, app: &App) {
         Vec::new()
     };
 
+    let spectrum_peak_pts: Vec<(f64, f64)> = if app.spectrum_mode == SpectrumMode::Off || app.spectrum_peak.is_empty() {
+        Vec::new()
+    } else {
+        let len = app.spectrum_peak.len() as f64;
+        app.spectrum_peak
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &db)| {
+                let mut val = db as f64;
+                if app.spectrum_mode == SpectrumMode::PinkTilt {
+                    let hz = Analyzer::band_center_hz(i);
+                    val += 4.5 * (hz / 1000.0).log2();
+                }
+                let norm = ((val + 78.0) / 78.0).clamp(0.0, 1.0);
+                if norm <= 0.02 {
+                    return None;
+                }
+                let x = (i as f64 + 0.5) / len;
+                let y = -range + norm * (range * 1.85);
+                Some((x, y.clamp(-range, range)))
+            })
+            .collect()
+    };
+
     let nodes: Vec<(usize, f64, f64, bool, bool)> = app
         .settings
         .bands
@@ -141,6 +165,9 @@ pub fn draw_hero_canvas(f: &mut Frame, area: Rect, app: &App) {
 
             for &(x, y) in &spectrum_bars {
                 ctx.draw(&CLine { x1: x, y1: -range, x2: x, y2: y, color: th.fft });
+            }
+            for w in spectrum_peak_pts.windows(2) {
+                ctx.draw(&CLine { x1: w[0].0, y1: w[0].1, x2: w[1].0, y2: w[1].1, color: th.muted });
             }
 
             if let Some(pts) = &sel_pts {

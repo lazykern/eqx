@@ -5,7 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, FilterType, BASS_RANGE, STRENGTH_RANGE, TILT_RANGE};
 use serde_json::{Map, Value, json};
 
-use crate::proto::{AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, OutputItem, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status, socket_path};
+use crate::proto::{AppRule, AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, OutputItem, PresetKind, Request, ResetScope, Response, RuleTrigger, Slot, StateEvent, Status, socket_path};
 use crate::{apo, autoeq, presets};
 
 #[derive(Parser, Debug)]
@@ -66,6 +66,24 @@ pub enum Cmd {
     /// macOS AudioUnit effects
     #[command(subcommand)]
     Au(AuCmd),
+    /// Software master volume for the active output (-60..+6 dB, useful for HDMI/DACs)
+    Volume {
+        /// Target dB (e.g. -12, +2, -60 for mute), relative (+2 / -2), up, down, or reset
+        #[arg(allow_hyphen_values = true)]
+        value: Option<String>,
+    },
+    /// Loudness (LUFS) and 4x true-peak meter
+    Meter {
+        /// Stream LUFS and true-peak readings
+        #[arg(long)]
+        lufs: bool,
+        /// Reset integrated loudness and true-peak hold
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Automatic preset switching rules per app
+    #[command(subcommand)]
+    Rules(RulesCmd),
     /// Play apps in a call (mic and sound in use) unprocessed: on, off or status
     Calls {
         #[arg(value_enum, default_value = "status")]
@@ -853,6 +871,9 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Correction(c) => correction(&mut ctx, c),
         Cmd::App(c) => app(&mut ctx, c),
         Cmd::Au(c) => au(&mut ctx, c),
+        Cmd::Volume { value } => volume(&mut ctx, &value),
+        Cmd::Meter { lufs, reset } => meter(&mut ctx, lufs, reset),
+        Cmd::Rules(c) => rules(&mut ctx, &c),
         Cmd::Calls { action } => calls(&mut ctx, action),
     };
     match res {
@@ -1633,6 +1654,143 @@ fn au(ctx: &mut Ctx, c: AuCmd) -> Res {
         AuCmd::Add { subtype, manufacturer } => {
             let r = ctx.call(&Request::AddAudioUnit { subtype: subtype.clone(), manufacturer: manufacturer.clone() })?;
             ctx.show(&r, |_| println!("added {subtype}/{manufacturer}"));
+            Ok(())
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RulesCmd {
+    /// List app preset rules
+    List,
+    /// Add or update an app preset rule
+    Add {
+        /// Bundle ID (e.g. com.spotify.client) or process key
+        bundle_id: String,
+        /// EQ preset to load
+        #[arg(long)]
+        eq: Option<String>,
+        /// Effect preset to load
+        #[arg(long)]
+        fx: Option<String>,
+        /// Trigger mode: playing or frontmost
+        #[arg(long, value_enum, default_value = "playing")]
+        trigger: TriggerArg,
+    },
+    /// Remove an app preset rule
+    Rm { bundle_id: String },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum TriggerArg {
+    Playing,
+    Frontmost,
+}
+
+fn volume(ctx: &mut Ctx, value: &Option<String>) -> Result<(), Fail> {
+    let Some(raw) = value.as_deref() else {
+        let r = ctx.call(&Request::Status)?;
+        ctx.show(&r, |r| {
+            if let Some(s) = &r.status {
+                let hw = if s.hw_volume { "hw" } else { "sw-only" };
+                println!("{:.1} dB ({hw})", s.master_volume_db);
+            }
+        });
+        return Ok(());
+    };
+    let req = match raw.trim().to_ascii_lowercase().as_str() {
+        "up" => Request::SetMasterVolume { db: None, delta_db: Some(2.0) },
+        "down" => Request::SetMasterVolume { db: None, delta_db: Some(-2.0) },
+        "reset" | "0" => Request::SetMasterVolume { db: Some(0.0), delta_db: None },
+        "mute" => Request::SetMasterVolume { db: Some(-60.0), delta_db: None },
+        s if s.starts_with('+') => {
+            let v: f64 = s.parse().map_err(|_| Fail::Usage(format!("invalid volume '{raw}'")))?;
+            Request::SetMasterVolume { db: None, delta_db: Some(v) }
+        }
+        s => {
+            let v: f64 = s.parse().map_err(|_| Fail::Usage(format!("invalid volume '{raw}'")))?;
+            Request::SetMasterVolume { db: Some(v), delta_db: None }
+        }
+    };
+    let r = ctx.call(&req)?;
+    if r.ok {
+        let st = ctx.call(&Request::Status)?;
+        ctx.show(&st, |r| {
+            if let Some(s) = &r.status {
+                println!("{:.1} dB", s.master_volume_db);
+            }
+        });
+    } else {
+        ctx.show(&r, |_| {});
+    }
+    Ok(())
+}
+
+fn meter(ctx: &mut Ctx, _lufs: bool, reset: bool) -> Result<(), Fail> {
+    if reset {
+        let r = ctx.call(&Request::ResetLoudness)?;
+        ctx.show(&r, |_| println!("loudness reset"));
+        return Ok(());
+    }
+    let r = ctx.call(&Request::Status)?;
+    ctx.show(&r, |r| {
+        if let Some(s) = &r.status {
+            if let Some(l) = &s.loudness {
+                println!(
+                    "M: {:.1} LUFS  S: {:.1} LUFS  I: {:.1} LUFS  TP: {:.1} / {:.1} dBTP",
+                    l.momentary_lufs, l.short_term_lufs, l.integrated_lufs, l.true_peak_l_dbtp, l.true_peak_r_dbtp
+                );
+            } else {
+                println!("M: -- LUFS  S: -- LUFS  I: -- LUFS  TP: -- / -- dBTP (audio idle)");
+            }
+        }
+    });
+    Ok(())
+}
+
+fn rules(ctx: &mut Ctx, cmd: &RulesCmd) -> Result<(), Fail> {
+    match cmd {
+        RulesCmd::List => {
+            let r = ctx.call(&Request::ListAppRules)?;
+            ctx.show(&r, |r| {
+                let list = r.app_rules.as_deref().unwrap_or(&[]);
+                if list.is_empty() {
+                    println!("no app rules");
+                } else {
+                    for rule in list {
+                        let trig = match rule.trigger {
+                            RuleTrigger::Playing => "playing",
+                            RuleTrigger::Frontmost => "frontmost",
+                        };
+                        println!(
+                            "{}\t{}\teq={}\tfx={}",
+                            rule.bundle_id,
+                            trig,
+                            rule.preset.as_deref().unwrap_or("-"),
+                            rule.fx_preset.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+            });
+            Ok(())
+        }
+        RulesCmd::Add { bundle_id, eq, fx, trigger } => {
+            let rule = AppRule {
+                bundle_id: bundle_id.clone(),
+                preset: eq.clone(),
+                fx_preset: fx.clone(),
+                trigger: match trigger {
+                    TriggerArg::Playing => RuleTrigger::Playing,
+                    TriggerArg::Frontmost => RuleTrigger::Frontmost,
+                },
+            };
+            let r = ctx.call(&Request::AddAppRule { rule })?;
+            ctx.show(&r, |_| println!("rule saved for {bundle_id}"));
+            Ok(())
+        }
+        RulesCmd::Rm { bundle_id } => {
+            let r = ctx.call(&Request::RemoveAppRule { bundle_id: bundle_id.clone() })?;
+            ctx.show(&r, |_| println!("rule removed for {bundle_id}"));
             Ok(())
         }
     }

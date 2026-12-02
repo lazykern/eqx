@@ -627,11 +627,25 @@ fn draw_compact_master(f: &mut Frame, area: Rect, app: &App) {
     let th = app.theme;
     let chunks = Layout::default().direction(Direction::Vertical).constraints([Constraint::Length(1), Constraint::Length(2)]).split(area);
     let eff_pre = app.settings.effective_preamp_db(app.sample_rate);
+    let lufs_str = app
+        .status
+        .as_ref()
+        .and_then(|s| s.loudness.as_ref())
+        .map(|l| format!(" M{:.0}/I{:.0}", l.momentary_lufs, l.integrated_lufs))
+        .unwrap_or_default();
+    let vol_str = app
+        .status
+        .as_ref()
+        .filter(|s| s.master_volume_db.abs() >= 0.05 || !s.hw_volume)
+        .map(|s| format!(" Vol{:+.1}", s.master_volume_db))
+        .unwrap_or_default();
     let line = Line::from(vec![
         Span::styled(format!(" Pre {:+.1}dB{} ", eff_pre, if app.settings.auto_preamp { "[A]" } else { "" }), Style::default().fg(th.fg)),
         Span::styled(format!("Bal {:+.2} ", app.settings.balance), Style::default().fg(th.muted)),
         Span::styled(format!("Lim {:+.1}dB ", app.settings.limiter_ceiling_db), Style::default().fg(th.gr)),
         Span::styled(format!("GR {:+.1}dB", app.status.as_ref().map(|s| s.limiter_gr_db).unwrap_or(0.0)), Style::default().fg(th.warn)),
+        Span::styled(lufs_str, Style::default().fg(th.muted)),
+        Span::styled(vol_str, Style::default().fg(th.accent)),
     ]);
     f.render_widget(Paragraph::new(line), chunks[0]);
     draw_stereo_meters(f, chunks[1], app, true);

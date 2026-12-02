@@ -158,6 +158,33 @@ impl Oversampler {
     }
 }
 
+/// 4x polyphase upsampler for true-peak measurement.
+#[derive(Clone)]
+pub struct Upsampler4x {
+    up1: HalfBand<M1>,
+    up2: HalfBand<M2>,
+}
+
+impl Upsampler4x {
+    pub fn new() -> Self {
+        Self { up1: HalfBand::new(), up2: HalfBand::new() }
+    }
+
+    #[inline]
+    pub fn upsample(&mut self, x: f32) -> [f32; 4] {
+        let [h0, h1] = self.up1.up(x);
+        let [a, b] = self.up2.up(h0);
+        let [c, d] = self.up2.up(h1);
+        [a, b, c, d]
+    }
+}
+
+impl Default for Upsampler4x {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

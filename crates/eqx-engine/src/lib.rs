@@ -325,7 +325,14 @@ struct Rt {
     proc_ret: rtrb::Producer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
     spec: rtrb::Producer<f32>,
+    spec_pre: rtrb::Producer<f32>,
+    lufs: rtrb::Producer<f32>,
     spectrum_enabled: Arc<AtomicBool>,
+    spectrum_pre_enabled: Arc<AtomicBool>,
+    lufs_enabled: Arc<AtomicBool>,
+    master_gain_target: Arc<AtomicU32>,
+    master_gain_cur: f32,
+    master_gain_coeff: f32,
     gains: Arc<AppGains>,
     open: Arc<AtomicBool>,
     fade: Fade,
@@ -353,7 +360,12 @@ pub struct Engine {
     proc_reclaim: rtrb::Consumer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
     spec_rx: rtrb::Consumer<f32>,
+    spec_pre_rx: rtrb::Consumer<f32>,
+    lufs_rx: rtrb::Consumer<f32>,
     spectrum_enabled: Arc<AtomicBool>,
+    spectrum_pre_enabled: Arc<AtomicBool>,
+    lufs_enabled: Arc<AtomicBool>,
+    master_gain_target: Arc<AtomicU32>,
     open: Arc<AtomicBool>,
     pub output_uid: String,
     pub output_device: Option<u32>,
@@ -387,6 +399,20 @@ pub(crate) unsafe fn get_prop<T: Default>(obj: u32, selector: u32) -> Result<T, 
 
 pub fn default_output_device() -> Result<u32, String> {
     unsafe { get_prop::<u32>(kAudioObjectSystemObject as u32, kAudioHardwarePropertyDefaultOutputDevice) }
+}
+
+pub fn device_has_volume(dev: u32) -> bool {
+    for elem in [kAudioObjectPropertyElementMain, 1u32] {
+        let a = AudioObjectPropertyAddress {
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: elem,
+        };
+        if unsafe { AudioObjectHasProperty(dev, NonNull::from(&a)) } {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn device_uid(dev: u32) -> Result<String, String> {
@@ -606,6 +632,7 @@ unsafe extern "C-unwind" fn io_proc(
             }
         }
     }
+    let spec_pre_on = rt.spectrum_pre_enabled.load(Ordering::Relaxed);
     let mut sin_l = 0f64;
     let mut sin_r = 0f64;
     let mut in_lp = 0f32;
@@ -613,6 +640,9 @@ unsafe extern "C-unwind" fn io_proc(
     for pair in dst.as_chunks::<2>().0.iter() {
         let l = pair[0];
         let r = pair[1];
+        if spec_pre_on {
+            let _ = rt.spec_pre.push((l + r) * 0.5);
+        }
         sin_l += (l as f64) * (l as f64);
         sin_r += (r as f64) * (r as f64);
         in_lp = in_lp.max(l.abs());
@@ -621,7 +651,19 @@ unsafe extern "C-unwind" fn io_proc(
     rt.chain.process_interleaved(dst);
     rt.fade.apply(rt.open.load(Ordering::Acquire), dst);
     let gr_db = rt.chain.take_limiter_gr_db();
+    let target_master = f32::from_bits(rt.master_gain_target.load(Ordering::Relaxed));
+    if (rt.master_gain_cur - target_master).abs() > 1e-6 || (target_master - 1.0).abs() > 1e-6 {
+        let coeff = rt.master_gain_coeff;
+        for pair in dst.as_chunks_mut::<2>().0.iter_mut() {
+            rt.master_gain_cur += (target_master - rt.master_gain_cur) * coeff;
+            pair[0] *= rt.master_gain_cur;
+            pair[1] *= rt.master_gain_cur;
+        }
+    } else {
+        rt.master_gain_cur = target_master;
+    }
     let spec_on = rt.spectrum_enabled.load(Ordering::Relaxed);
+    let lufs_on = rt.lufs_enabled.load(Ordering::Relaxed);
     let mut sout_l = 0f64;
     let mut sout_r = 0f64;
     let mut out_lp = 0f32;
@@ -634,6 +676,10 @@ unsafe extern "C-unwind" fn io_proc(
         dst_all[base + 1] = r;
         if spec_on {
             let _ = rt.spec.push((l + r) * 0.5);
+        }
+        if lufs_on {
+            let _ = rt.lufs.push(l);
+            let _ = rt.lufs.push(r);
         }
         sout_l += (l as f64) * (l as f64);
         sout_r += (r as f64) * (r as f64);
@@ -764,7 +810,13 @@ impl Engine {
             let meters = Arc::new(Meters::default());
             let gains = Arc::new(AppGains::new());
             let (spec, spec_rx) = rtrb::RingBuffer::<f32>::new(1 << 15);
+            let (spec_pre, spec_pre_rx) = rtrb::RingBuffer::<f32>::new(1 << 15);
+            let (lufs, lufs_rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
             let spectrum_enabled = Arc::new(AtomicBool::new(false));
+            let spectrum_pre_enabled = Arc::new(AtomicBool::new(false));
+            let lufs_enabled = Arc::new(AtomicBool::new(false));
+            let master_gain_target = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+            let master_gain_coeff = (1.0 - (-1.0 / (sample_rate * 0.015)).exp()) as f32;
             let open = Arc::new(AtomicBool::new(open));
             let rt = Box::into_raw(Box::new(Rt {
                 chain,
@@ -774,7 +826,14 @@ impl Engine {
                 proc_ret,
                 meters: meters.clone(),
                 spec,
+                spec_pre,
+                lufs,
                 spectrum_enabled: spectrum_enabled.clone(),
+                spectrum_pre_enabled: spectrum_pre_enabled.clone(),
+                lufs_enabled: lufs_enabled.clone(),
+                master_gain_target: master_gain_target.clone(),
+                master_gain_cur: 1.0,
+                master_gain_coeff,
                 gains: gains.clone(),
                 open: open.clone(),
                 fade: Fade::new((sample_rate * FADE_IN_SECS) as u32),
@@ -816,7 +875,12 @@ impl Engine {
                 proc_reclaim,
                 meters,
                 spec_rx,
+                spec_pre_rx,
+                lufs_rx,
                 spectrum_enabled,
+                spectrum_pre_enabled,
+                lufs_enabled,
+                master_gain_target,
                 open,
                 output_uid,
                 output_device,
@@ -853,8 +917,34 @@ impl Engine {
         }
     }
 
+    pub fn drain_spectrum_pre_samples(&mut self, out: &mut Vec<f32>) {
+        out.clear();
+        while let Ok(v) = self.spec_pre_rx.pop() {
+            out.push(v);
+        }
+    }
+
+    pub fn drain_lufs_samples(&mut self, out: &mut Vec<f32>) {
+        out.clear();
+        while let Ok(v) = self.lufs_rx.pop() {
+            out.push(v);
+        }
+    }
+
     pub fn set_spectrum_enabled(&self, on: bool) {
         self.spectrum_enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_spectrum_pre_enabled(&self, on: bool) {
+        self.spectrum_pre_enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_lufs_enabled(&self, on: bool) {
+        self.lufs_enabled.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_master_gain(&self, gain: f32) {
+        self.master_gain_target.store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn take_peaks_and_gr(&self) -> ([f32; 4], f32) {

@@ -492,8 +492,13 @@ struct NativeSoundPage: View {
             NativeRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Level")
-                    Text("Limiter ceiling \(String(format: "%.1f dB", store.settings.limiter_ceiling_db))")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                    if let l = store.loudness, l.momentary_lufs > -110 {
+                        Text(String(format: "M %.1f  I %.1f LUFS  TP %.1f dBTP", l.momentary_lufs, l.integrated_lufs, max(l.true_peak_l_dbtp, l.true_peak_r_dbtp)))
+                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        Text("Limiter ceiling \(String(format: "%.1f dB", store.settings.limiter_ceiling_db))")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 VStack(spacing: 6) {
@@ -513,6 +518,24 @@ struct NativeSoundPage: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clip indicator. Click to reset.")
+            }
+            NativeRowDivider()
+
+            NativeRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Master volume")
+                    Text(store.hwVolume ? "Hardware volume active (software trim)" : "Software volume for fixed-level output (⌃⌥⌘↑/↓)")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Slider(value: Binding(
+                    get: { store.masterVolumeDb },
+                    set: { store.setMasterVolume(db: $0) }
+                ), in: -60...6, step: 0.5)
+                .frame(width: 150)
+                Text(store.masterVolumeDb <= -59.5 ? "Mute" : String(format: "%+.1f dB", store.masterVolumeDb))
+                    .font(.system(size: 11).monospacedDigit())
+                    .frame(width: 58, alignment: .trailing)
             }
             NativeRowDivider()
 

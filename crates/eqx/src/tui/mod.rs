@@ -160,6 +160,7 @@ pub fn run() -> i32 {
             match ev {
                 SubEvent::State(ev) => apply_state(&mut app, *ev),
                 SubEvent::Status(st) => {
+                    app.update_spectrum_peak(&st.spectrum);
                     apply_status(&mut app, *st);
                     if !was_up {
                         app.last_edit = Instant::now() - Duration::from_secs(10);

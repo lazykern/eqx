@@ -1424,3 +1424,53 @@ fn ab_loudness_match_scales_bypassed_dry_to_processed_level() {
     assert!((matched_rms - wet_rms).abs() / wet_rms < 0.08, "matched={matched_rms} vs wet={wet_rms}");
 }
 
+#[test]
+fn aiff_irs_and_render_eq_ir_roundtrip() {
+    // 1. Minimal 16-bit stereo AIFF (48 kHz = 0x400E BB80 0000 0000 0000 in 80-bit IEEE 754)
+    let mut aiff = Vec::new();
+    let comm_body_len = 18u32;
+    let ssnd_body_len = 8 + 8u32; // offset(4) + blockSize(4) + 2 stereo 16-bit frames (8 bytes)
+    let form_size = 4 + (8 + comm_body_len) + (8 + ssnd_body_len);
+    aiff.extend_from_slice(b"FORM");
+    aiff.extend_from_slice(&form_size.to_be_bytes());
+    aiff.extend_from_slice(b"AIFF");
+    aiff.extend_from_slice(b"COMM");
+    aiff.extend_from_slice(&comm_body_len.to_be_bytes());
+    aiff.extend_from_slice(&2i16.to_be_bytes()); // channels
+    aiff.extend_from_slice(&2u32.to_be_bytes()); // frames
+    aiff.extend_from_slice(&16i16.to_be_bytes()); // bits
+    aiff.extend_from_slice(&[0x40, 0x0E, 0xBB, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // 48000.0 Hz
+    aiff.extend_from_slice(b"SSND");
+    aiff.extend_from_slice(&ssnd_body_len.to_be_bytes());
+    aiff.extend_from_slice(&0u32.to_be_bytes()); // offset
+    aiff.extend_from_slice(&0u32.to_be_bytes()); // blockSize
+    aiff.extend_from_slice(&16384i16.to_be_bytes());
+    aiff.extend_from_slice(&(-16384i16).to_be_bytes());
+    aiff.extend_from_slice(&0i16.to_be_bytes());
+    aiff.extend_from_slice(&0i16.to_be_bytes());
+
+    let (ch, sr) = convolver::parse_ir_bytes(&aiff).unwrap();
+    assert!((sr - 48_000.0).abs() < 0.1);
+    assert_eq!(ch.len(), 2);
+    assert!((ch[0][0] - 0.5).abs() < 1e-4 && (ch[1][0] + 0.5).abs() < 1e-4);
+
+    // 2. Render EQ IR + encode_wav_f32 -> save as .irs and round-trip via load_ir
+    let s = EqSettings {
+        preamp_db: -6.0,
+        bands: vec![BandParams::new(FilterType::Peak, 1000.0, 6.0, 1.0)],
+        ..Default::default()
+    };
+    let ir_samples = convolver::render_eq_ir(&s, false, 48_000.0, 2048);
+    assert_eq!(ir_samples.len(), 2048);
+    let wav_bytes = convolver::encode_wav_f32(&ir_samples, 48_000);
+    let tmp = std::env::temp_dir().join(format!("eqx-test-{}.irs", std::process::id()));
+    std::fs::write(&tmp, &wav_bytes).unwrap();
+    let loaded = convolver::load_ir(&tmp, 48_000.0).unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(loaded.frames, 2048);
+    assert!((loaded.sample_rate - 48_000.0).abs() < 0.1);
+    // DC sum of -6 dB preamp + 1 kHz peak should be ~ -6 dB = ~0.5012
+    let dc: f32 = ir_samples.iter().map(|x| x[0]).sum();
+    assert!((dc - 0.5012).abs() < 0.02, "dc={dc}");
+}
+

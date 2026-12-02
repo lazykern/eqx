@@ -104,6 +104,12 @@ final class EqxStore {
     var clipL = false
     var clipR = false
     var spectrumPeaks: [Float] = []
+    var spectrumPeakHold: [Float] = []
+    var masterVolumeDb: Double = 0.0
+    var hwVolume: Bool = true
+    var activeRule: String? = nil
+    var appRules: [AppRule] = []
+    var loudness: LoudnessReading? = nil
 
     private var prevAppGains: [String: Double] = [:]
     private var iconCache: [String: NSImage] = [:]
@@ -253,10 +259,10 @@ final class EqxStore {
     }
 
     func sortedEqPresets(_ names: [String]) -> [String] {
-        let order = EqType.pickerOrder.map(\.label)
+        let order = EqType.pickerOrder
         return names.enumerated().sorted { a, b in
-            let ra = order.firstIndex(of: presetNote(a.element, kind: .eq)) ?? order.count
-            let rb = order.firstIndex(of: presetNote(b.element, kind: .eq)) ?? order.count
+            let ra = eqPresetType(a.element).flatMap { order.firstIndex(of: $0) } ?? order.count
+            let rb = eqPresetType(b.element).flatMap { order.firstIndex(of: $0) } ?? order.count
             return ra != rb ? ra < rb : a.offset < b.offset
         }.map(\.element)
     }
@@ -503,6 +509,10 @@ final class EqxStore {
         )
         if !busy && (st.rev ?? 0) >= rev { adoptEq(eq) } else { daemonProto = st.proto ?? 0 }
         applyHealth(engine: st.engine, callsBypass: st.calls_bypass, calls: st.calls, deviceBypass: st.device_bypass)
+        if let v = st.master_volume_db { masterVolumeDb = v }
+        if let hw = st.hw_volume { hwVolume = hw }
+        if let l = st.loudness { loudness = l }
+        activeRule = st.active_rule
         if st.output_uid != lastOutputUid {
             lastOutputUid = st.output_uid
             refreshOutputs()
@@ -586,6 +596,10 @@ final class EqxStore {
         if let d = ev.device_off { deviceOff = Set(d) }
         fallbackPreset = ev.fallback_preset
         fallbackFxPreset = ev.fallback_fx_preset
+        if let v = ev.master_volume_db { masterVolumeDb = v }
+        if let hw = ev.hw_volume { hwVolume = hw }
+        activeRule = ev.active_rule
+        if let rules = ev.app_rules { appRules = rules }
 
         let eq = EqAdopt(
             type: ev.eq_type,
@@ -710,11 +724,61 @@ final class EqxStore {
         if s.out_r_peak >= 0.999 { clipR = true }
         if s.spectrum.isEmpty {
             if !spectrumPeaks.isEmpty { spectrumPeaks.removeAll() }
-        } else if spectrumPeaks.count != s.spectrum.count {
-            spectrumPeaks = s.spectrum
+            if !spectrumPeakHold.isEmpty { spectrumPeakHold.removeAll() }
         } else {
-            let d = Float(dt * 18.0)
-            for i in 0..<s.spectrum.count { spectrumPeaks[i] = max(s.spectrum[i], spectrumPeaks[i] - d) }
+            if spectrumPeaks.count != s.spectrum.count {
+                spectrumPeaks = s.spectrum
+            } else {
+                let d = Float(dt * 18.0)
+                for i in 0..<s.spectrum.count { spectrumPeaks[i] = max(s.spectrum[i], spectrumPeaks[i] - d) }
+            }
+            if spectrumPeakHold.count != s.spectrum.count {
+                spectrumPeakHold = s.spectrum
+            } else {
+                let holdDecay = Float(dt * 10.0)
+                for i in 0..<s.spectrum.count { spectrumPeakHold[i] = max(s.spectrum[i], spectrumPeakHold[i] - holdDecay) }
+            }
+        }
+    }
+
+    func setMasterVolume(db: Double) {
+        masterVolumeDb = max(-60.0, min(6.0, db))
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = SocketClient.call(["cmd": "set_master_volume", "db": db])
+        }
+    }
+
+    func stepMasterVolume(delta: Double) {
+        masterVolumeDb = max(-60.0, min(6.0, masterVolumeDb + delta))
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = SocketClient.call(["cmd": "set_master_volume", "delta_db": delta])
+        }
+    }
+
+    func resetLoudness() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = SocketClient.call(["cmd": "reset_loudness"])
+        }
+    }
+
+    func reportFrontApp(bundleId: String) {
+        DispatchQueue.global(qos: .utility).async {
+            _ = SocketClient.call(["cmd": "front_app", "bundle_id": bundleId])
+        }
+    }
+
+    func addAppRule(_ rule: AppRule) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var r: [String: Any] = ["bundle_id": rule.bundle_id, "trigger": rule.trigger.rawValue]
+            if let p = rule.preset { r["preset"] = p }
+            if let f = rule.fx_preset { r["fx_preset"] = f }
+            _ = SocketClient.call(["cmd": "add_app_rule", "rule": r])
+        }
+    }
+
+    func removeAppRule(bundleId: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = SocketClient.call(["cmd": "remove_app_rule", "bundle_id": bundleId])
         }
     }
 
@@ -1177,7 +1241,6 @@ final class EqxStore {
     }
 
     func loadPreset(_ name: String, kind: PresetKind = .eq) {
-        let target = kind == .eq ? eqPresetType(name) : nil
         enqueue(["cmd": "load_preset", "name": name, "kind": kind.rawValue]) { [weak self] r in
             guard let self else { return }
             self.clientMessage(r, "Could not load \(name)")
@@ -1189,7 +1252,7 @@ final class EqxStore {
                 self.eqPreset = name
                 self.eqPresetEdited = false
                 self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
-                let type = target ?? self.eqType
+                let type = self.eqType
                 let message = type == prevType ? "Loaded \(name)" : "Loaded \(name) in \(type.label)"
                 self.typeFeedback = TypeSwitchFeedback(teMessage: message, nativeMessage: message, canUndo: true)
             } else {
@@ -1242,7 +1305,7 @@ final class EqxStore {
 
     func nextPresetName(delta: Int, kind: PresetKind) -> String? {
         let all = userPresetsList(for: kind) + builtinPresetsList(for: kind)
-        let list = kind == .eq ? all.filter { eqPresetType($0) == eqType } : all
+        let list = kind == .eq ? all.filter { presetSwitchType($0, kind: .eq) == nil } : all
         guard !list.isEmpty else { return nil }
         let cur = kind == .eq ? eqPreset : fxPreset
         let i = cur.flatMap { list.firstIndex(of: $0) } ?? (delta >= 0 ? -1 : 0)
@@ -1266,7 +1329,9 @@ final class EqxStore {
         if let info = eqPresetInfo {
             return info[name]?.eq_type.flatMap { EqType(rawValue: $0) }
         }
-        return EqType.pickerOrder.first { $0.label == BuiltinPresets.typeNote(name, kind: .eq) }
+        let note = BuiltinPresets.typeNote(name, kind: .eq)
+        if note == "Graphic" { return .graphic10 }
+        return EqType.pickerOrder.first { $0.label == note }
     }
 
     func presetDescription(_ name: String) -> String? {
@@ -1275,11 +1340,19 @@ final class EqxStore {
 
     func presetSwitchType(_ name: String, kind: PresetKind) -> EqType? {
         guard kind == .eq, let type = eqPresetType(name), type != eqType else { return nil }
+        if let targetCount = eqType.graphicCount, let presetCount = type.graphicCount, targetCount >= presetCount {
+            return nil
+        }
         return type
     }
 
     func presetNote(_ name: String, kind: PresetKind) -> String {
-        if kind == .eq { return eqPresetType(name)?.label ?? "EQ" }
+        if kind == .eq {
+            if !isUserPreset(name, kind: .eq), eqPresetType(name) == .graphic10 {
+                return "Graphic"
+            }
+            return eqPresetType(name)?.label ?? "EQ"
+        }
         return BuiltinPresets.typeNote(name, kind: kind) ?? "Effects"
     }
 
@@ -1805,7 +1878,7 @@ enum BuiltinPresets {
     static let eqBuiltins = [
         "Flat", "Bass boost", "Bass reduction", "Treble boost", "Treble reduction", "Vocal", "Warm", "V-shape",
         "Pop", "Rock", "Electronic", "Hip-Hop", "Jazz", "Classical", "Acoustic", "Cinema - movie",
-        "Podcast - speech", "Late night", "Harman tilt", "Clean bass shelf", "Air", "Warm tilt", "De-mud",
+        "Podcast - speech", "Late night", "Harman tilt", "De-mud",
         "Rumble cut", "Less boxy", "Softer highs",
     ]
     static let fxBuiltins = [
@@ -1834,9 +1907,6 @@ enum BuiltinPresets {
         case "Late night": return "Less bass with dialogue brought forward"
         case "Cinema - movie": return "Fuller bass and clearer dialogue"
         case "Harman tilt": return "Balanced sub-bass warmth and gentle top-end polish"
-        case "Clean bass shelf": return "Tight low-end shelf with subsonic rumble cut"
-        case "Air": return "Subtle top-end sparkle above 9 kHz"
-        case "Warm tilt": return "Smooth bass warmth and relaxed highs"
         case "De-mud": return "Clears boxy low-mids with a touch of air"
         case "Rumble cut": return "Rolls off the deepest bass below 30 Hz"
         case "Less boxy": return "Gently cuts the low mids around 250 Hz"
@@ -1855,8 +1925,8 @@ enum BuiltinPresets {
             }
         }
         switch name {
-        case "Flat", "Bass boost", "Bass reduction", "Treble boost", "Treble reduction", "Vocal", "Warm", "V-shape", "Pop", "Rock", "Electronic", "Hip-Hop", "Jazz", "Classical", "Acoustic", "Cinema - movie": return "Graphic 10"
-        case "Podcast - speech", "Late night", "Harman tilt", "Clean bass shelf", "Air", "Warm tilt", "De-mud", "Rumble cut", "Less boxy", "Softer highs": return "Parametric"
+        case "Flat", "Bass boost", "Bass reduction", "Treble boost", "Treble reduction", "Vocal", "Warm", "V-shape", "Pop", "Rock", "Electronic", "Hip-Hop", "Jazz", "Classical", "Acoustic", "Cinema - movie": return "Graphic"
+        case "Podcast - speech", "Late night", "Harman tilt", "De-mud", "Rumble cut", "Less boxy", "Softer highs": return "Parametric"
         default: return nil
         }
     }

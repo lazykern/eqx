@@ -261,6 +261,7 @@ struct NativeRootView: View {
                             .frame(width: 28, height: 30)
                     }
                     .buttonStyle(.plain)
+                    .disabled(offline || store.nextPresetName(delta: -1, kind: pkind) == nil)
                     .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
 
                     HStack(spacing: 4) {
@@ -323,6 +324,7 @@ struct NativeRootView: View {
                             .frame(width: 28, height: 30)
                     }
                     .buttonStyle(.plain)
+                    .disabled(offline || store.nextPresetName(delta: 1, kind: pkind) == nil)
                     .help("Next \(pkind == .fx ? "effect" : "EQ") preset")
 
                     Divider().frame(height: 18)

@@ -35,9 +35,24 @@ pub fn parse_index(text: &str) -> Vec<Entry> {
 }
 
 pub fn search<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
-    let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
-    let mut hits: Vec<&Entry> = entries.iter().filter(|e| words.iter().all(|w| e.name.to_lowercase().contains(w))).collect();
-    hits.sort_by_key(|e| (e.name.len(), !e.source.starts_with("oratory1990")));
+    let q_lower = query.trim().to_lowercase();
+    let words: Vec<&str> = q_lower.split_whitespace().collect();
+    let mut hits: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| {
+            if words.is_empty() {
+                return true;
+            }
+            let hay = format!("{} {}", e.name, e.source).to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect();
+    hits.sort_by_key(|e| {
+        let nl = e.name.to_lowercase();
+        let exact = nl != q_lower;
+        let prefix = !q_lower.is_empty() && !nl.starts_with(&q_lower);
+        (exact, prefix, e.name.len(), !e.source.starts_with("oratory1990"))
+    });
     hits
 }
 
@@ -54,28 +69,51 @@ fn fetch(url: &str) -> Result<String, String> {
     fetch_with(&AGENT, url)
 }
 
+fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    AGENT
+        .get(url)
+        .call()
+        .map_err(|e| format!("fetch {url}: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(16 * 1024 * 1024)
+        .read_to_vec()
+        .map_err(|e| format!("fetch {url}: {e}"))
+}
+
 pub fn fetch_index_cached() -> Result<Vec<Entry>, String> {
+    fetch_index(false)
+}
+
+pub fn fetch_index(force_refresh: bool) -> Result<Vec<Entry>, String> {
     let cache = crate::proto::config_dir().join("autoeq_index.md");
     let max_age = Duration::from_secs(7 * 24 * 3600);
-    if let Ok(meta) = std::fs::metadata(&cache)
+    if !force_refresh
+        && let Ok(meta) = std::fs::metadata(&cache)
         && let Ok(mod_t) = meta.modified()
         && mod_t.elapsed().map(|d| d < max_age).unwrap_or(false)
         && let Ok(text) = std::fs::read_to_string(&cache)
     {
         let parsed = parse_index(&text);
-        if !parsed.is_empty() { return Ok(parsed); }
+        if !parsed.is_empty() {
+            return Ok(parsed);
+        }
     }
     match fetch(&format!("{BASE}/INDEX.md")) {
         Ok(text) => {
             let _ = std::fs::create_dir_all(crate::proto::config_dir());
             let tmp = cache.with_extension(format!("md.{}.tmp", std::process::id()));
-            if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &cache).is_err() { let _ = std::fs::remove_file(&tmp); }
+            if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &cache).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
             Ok(parse_index(&text))
         }
         Err(err) => {
             if let Ok(text) = std::fs::read_to_string(&cache) {
                 let parsed = parse_index(&text);
-                if !parsed.is_empty() { return Ok(parsed); }
+                if !parsed.is_empty() {
+                    return Ok(parsed);
+                }
             }
             Err(err)
         }
@@ -86,6 +124,14 @@ pub fn fetch_entry_by_path(path: &str) -> Result<(f64, Vec<BandParams>), String>
     let last = path.rsplit('/').next().ok_or("bad entry path")?;
     let url = format!("{BASE}/{path}/{last}%20ParametricEQ.txt");
     parse_parametric(&fetch(&url)?)
+}
+
+pub fn fetch_ir_wav(path: &str, linear_phase: bool, sample_rate: u32) -> Result<Vec<u8>, String> {
+    let sr = if sample_rate == 44_100 { 44_100 } else { 48_000 };
+    let last = path.rsplit('/').next().ok_or("bad entry path")?;
+    let phase = if linear_phase { "linear%20phase" } else { "minimum%20phase" };
+    let url = format!("{BASE}/{path}/{last}%20{phase}%20{sr}Hz.wav");
+    fetch_bytes(&url)
 }
 
 #[cfg(test)]
@@ -155,6 +201,22 @@ mod tests {
         assert_eq!(s.preamp_db, -6.7);
     }
 
+
+    #[test]
+    fn search_matches_source_and_ranks_exact_and_oratory() {
+        let entries = vec![
+            Entry { name: "Sennheiser HD 650".into(), source: "crinacle".into(), path: "crinacle/over-ear/Sennheiser%20HD%20650".into() },
+            Entry { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "oratory1990/over-ear/Sennheiser%20HD%20650".into() },
+            Entry { name: "Sennheiser HD 650S".into(), source: "oratory1990".into(), path: "oratory1990/over-ear/Sennheiser%20HD%20650S".into() },
+        ];
+        let hits = search(&entries, "hd 650");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].source, "oratory1990");
+        assert_eq!(hits[0].name, "Sennheiser HD 650");
+        let crin = search(&entries, "650 crinacle");
+        assert_eq!(crin.len(), 1);
+        assert_eq!(crin[0].source, "crinacle");
+    }
 
     #[test]
     fn stalled_server_times_out_instead_of_hanging() {

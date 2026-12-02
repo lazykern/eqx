@@ -1,10 +1,12 @@
 mod apo;
 mod autoeq;
+mod backup;
 mod cli;
 mod daemon;
 mod eqmodel;
 mod presets;
 mod proto;
+mod spinorama;
 mod tui;
 
 use std::process::{Command, Stdio};

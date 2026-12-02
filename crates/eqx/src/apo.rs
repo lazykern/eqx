@@ -1,9 +1,13 @@
+use std::collections::{BTreeMap, HashSet};
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2};
 use std::fmt::Write;
+use std::path::{Path, PathBuf};
 
 use eqx_dsp::{BandParams, ChannelMode, Coeffs, ConvolverParams, Correction, EffectSpec, EqSettings, FilterType, MAX_BANDS, MAX_CORRECTION_BANDS, MAX_EFFECTS};
 
 use crate::presets;
+
+const MAX_INCLUDE_DEPTH: usize = 8;
 
 const NOTCH_DEFAULT_Q: f64 = 30.0;
 const SHELF_DEFAULT_S: f64 = 0.9;
@@ -21,12 +25,50 @@ pub struct Config {
 }
 
 pub fn parse(text: &str) -> Result<Config, String> {
+    parse_with_base_dir(text, None)
+}
+
+pub fn parse_with_base_dir(text: &str, base_dir: Option<&Path>) -> Result<Config, String> {
+    let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with("<?xml") || trimmed.starts_with("<plist") {
+        return parse_aupreset_xml(trimmed);
+    }
+    if looks_like_peace(trimmed) {
+        return parse_peace(trimmed);
+    }
+    let mut visited = HashSet::new();
     let mut cfg = Config::default();
+    parse_apo_inner(text, base_dir, 0, &mut visited, &mut cfg)?;
+    if cfg.bands.is_empty() && cfg.convolutions.is_empty() {
+        let mut msg = "no filters found; expected an Equalizer APO config or AutoEq ParametricEQ.txt".to_string();
+        if !cfg.warnings.is_empty() {
+            let shown: Vec<&str> = cfg.warnings.iter().take(3).map(String::as_str).collect();
+            msg.push_str(&format!(" ({})", shown.join("; ")));
+        }
+        return Err(msg);
+    }
+    Ok(cfg)
+}
+
+fn is_rew_or_spinorama_header(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower == "filter settings file"
+        || lower == "no measurement"
+        || lower.starts_with("dated:")
+        || lower.starts_with("notes:")
+        || lower.starts_with("equaliser:")
+        || lower.starts_with("equalizer:")
+        || lower.starts_with("eq for ")
+        || lower.starts_with("preference score ")
+        || lower.starts_with("generated from ")
+}
+
+fn parse_apo_inner(text: &str, base_dir: Option<&Path>, depth: usize, visited: &mut HashSet<PathBuf>, cfg: &mut Config) -> Result<(), String> {
     let mut channel = ChannelMode::Stereo;
     for (i, raw) in text.lines().enumerate() {
         let n = i + 1;
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
+        if line.is_empty() || is_rew_or_spinorama_header(line) {
             continue;
         }
         let Some((cmd, params)) = line.split_once(':') else {
@@ -87,21 +129,202 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     cfg.convolutions.push(params.to_string());
                 }
             }
+            "include" => {
+                let Some(dir) = base_dir else {
+                    cfg.warnings.push(format!("line {n}: Include is not supported without a file path"));
+                    continue;
+                };
+                if params.is_empty() {
+                    cfg.warnings.push(format!("line {n}: Include is missing a path"));
+                    continue;
+                }
+                if depth >= MAX_INCLUDE_DEPTH {
+                    cfg.warnings.push(format!("line {n}: Include depth limit ({MAX_INCLUDE_DEPTH}) reached for {params}"));
+                    continue;
+                }
+                let raw_path = Path::new(params.trim_matches('"'));
+                let target = if raw_path.is_absolute() { raw_path.to_path_buf() } else { dir.join(raw_path) };
+                let Ok(canon) = std::fs::canonicalize(&target) else {
+                    cfg.warnings.push(format!("line {n}: could not open included file {}", target.display()));
+                    continue;
+                };
+                if !visited.insert(canon.clone()) {
+                    cfg.warnings.push(format!("line {n}: cyclic Include {} skipped", target.display()));
+                    continue;
+                }
+                match std::fs::read_to_string(&canon) {
+                    Ok(inc_text) => {
+                        parse_apo_inner(&inc_text, canon.parent(), depth + 1, visited, cfg)?;
+                    }
+                    Err(e) => cfg.warnings.push(format!("line {n}: failed to read {}: {e}", target.display())),
+                }
+            }
             "device" | "stage" | "if" | "elseif" | "else" | "endif" => {
                 cfg.warnings.push(format!("line {n}: {cmd} is not supported, the filters after it are imported unconditionally"));
             }
             _ => cfg.warnings.push(format!("line {n}: {cmd} is not supported")),
         }
     }
-    if cfg.bands.is_empty() && cfg.convolutions.is_empty() {
-        let mut msg = "no filters found; expected an Equalizer APO config or AutoEq ParametricEQ.txt".to_string();
-        if !cfg.warnings.is_empty() {
-            let shown: Vec<&str> = cfg.warnings.iter().take(3).map(String::as_str).collect();
-            msg.push_str(&format!(" ({})", shown.join("; ")));
+    Ok(())
+}
+
+fn looks_like_peace(text: &str) -> bool {
+    let has_section = text.lines().any(|l| matches!(l.trim(), "[General]" | "[Filter]" | "[Sliders]"));
+    let has_peace_key = text.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with("PreAmp=") || t.starts_with("Frequency1=") || t.starts_with("Gain1=")
+    });
+    has_section && has_peace_key
+}
+
+fn parse_peace_filter_type(raw: &str) -> FilterType {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "lp" | "lpq" | "lowpass" | "low pass" => FilterType::LowPass,
+        "2" | "hp" | "hpq" | "highpass" | "high pass" => FilterType::HighPass,
+        "3" | "bp" | "bandpass" | "band pass" => FilterType::BandPass,
+        "4" | "ls" | "lsc" | "lowshelf" | "low shelf" => FilterType::LowShelf,
+        "5" | "hs" | "hsc" | "highshelf" | "high shelf" => FilterType::HighShelf,
+        "6" | "no" | "notch" => FilterType::Notch,
+        "7" | "ap" | "allpass" | "all pass" => FilterType::AllPass,
+        _ => FilterType::Peak,
+    }
+}
+
+fn parse_peace(text: &str) -> Result<Config, String> {
+    #[derive(Default)]
+    struct PeaceBand {
+        freq: Option<f64>,
+        gain: Option<f64>,
+        q: Option<f64>,
+        kind: Option<FilterType>,
+        enabled: Option<bool>,
+    }
+    let mut cfg = Config::default();
+    let mut section = String::new();
+    let mut map: BTreeMap<usize, PeaceBand> = BTreeMap::new();
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
         }
-        return Err(msg);
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].to_ascii_lowercase();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let key = k.trim();
+        let val = v.trim();
+        if section == "general" && key.eq_ignore_ascii_case("PreAmp") {
+            if let Some(p) = num(&val.replace(',', ".")) {
+                cfg.preamp_db = p;
+            }
+            continue;
+        }
+        if section == "general" && key.eq_ignore_ascii_case("Convolution") && !val.is_empty() {
+            cfg.convolutions.push(val.to_string());
+            continue;
+        }
+        if let Some((prefix, idx_str)) = split_key_index(key)
+            && let Ok(idx) = idx_str.parse::<usize>()
+        {
+            let entry = map.entry(idx).or_default();
+            match prefix.to_ascii_lowercase().as_str() {
+                "frequency" | "freq" => entry.freq = num(&val.replace(',', ".")),
+                "gain" => entry.gain = num(&val.replace(',', ".")),
+                "quality" | "q" => entry.q = num(&val.replace(',', ".")),
+                "filtertype" | "filter" | "type" => entry.kind = Some(parse_peace_filter_type(val)),
+                "active" | "enabled" => entry.enabled = Some(val != "0" && !val.eq_ignore_ascii_case("false")),
+                _ => {}
+            }
+        }
+    }
+
+    for (_idx, pb) in map {
+        let Some(freq) = pb.freq.filter(|f| *f > 0.0) else { continue };
+        let kind = pb.kind.unwrap_or(FilterType::Peak);
+        let gain = pb.gain.unwrap_or(0.0);
+        let q = pb.q.filter(|q| *q > 0.0).unwrap_or(1.414);
+        let enabled = pb.enabled.unwrap_or(gain != 0.0 || !matches!(kind, FilterType::Peak | FilterType::LowShelf | FilterType::HighShelf));
+        if !enabled && gain == 0.0 {
+            continue;
+        }
+        let mut b = BandParams::new(kind, freq, gain, q);
+        b.enabled = enabled;
+        cfg.bands.push(b);
+    }
+    if cfg.bands.is_empty() && cfg.convolutions.is_empty() {
+        return Err("no EQ bands found in Peace preset".into());
     }
     Ok(cfg)
+}
+
+fn split_key_index(k: &str) -> Option<(&str, &str)> {
+    let pos = k.rfind(|c: char| !c.is_ascii_digit())? + 1;
+    (pos < k.len()).then(|| (&k[..pos], &k[pos..]))
+}
+
+fn extract_xml_tag_value<'a>(chunk: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("<key>{key}</key>");
+    let pos = chunk.find(&needle)?;
+    let rest = chunk[pos + needle.len()..].trim_start();
+    if let Some(after) = rest.strip_prefix("<real>") {
+        return after.split("</real>").next();
+    }
+    if let Some(after) = rest.strip_prefix("<integer>") {
+        return after.split("</integer>").next();
+    }
+    if let Some(after) = rest.strip_prefix("<string>") {
+        return after.split("</string>").next();
+    }
+    if rest.starts_with("<true/>") {
+        return Some("true");
+    }
+    if rest.starts_with("<false/>") {
+        return Some("false");
+    }
+    None
+}
+
+fn parse_aupreset_xml(text: &str) -> Result<Config, String> {
+    let mut cfg = Config::default();
+    for part in text.split("<dict>").skip(1) {
+        let block = part.split("</dict>").next().unwrap_or("");
+        let freq = extract_xml_tag_value(block, "frequency")
+            .or_else(|| extract_xml_tag_value(block, "Frequency"))
+            .and_then(num);
+        let gain = extract_xml_tag_value(block, "gain")
+            .or_else(|| extract_xml_tag_value(block, "Gain"))
+            .and_then(num);
+        if let (Some(freq), Some(gain)) = (freq, gain)
+            && freq > 0.0
+        {
+            let q = extract_xml_tag_value(block, "q")
+                .or_else(|| extract_xml_tag_value(block, "Q"))
+                .or_else(|| extract_xml_tag_value(block, "bandwidth"))
+                .and_then(num)
+                .filter(|q| *q > 0.0)
+                .unwrap_or(1.0);
+            let kind = match extract_xml_tag_value(block, "type").or_else(|| extract_xml_tag_value(block, "Type")).unwrap_or("") {
+                "lowshelf" | "LowShelf" | "4" => FilterType::LowShelf,
+                "highshelf" | "HighShelf" | "5" => FilterType::HighShelf,
+                "lowpass" | "LowPass" | "1" => FilterType::LowPass,
+                "highpass" | "HighPass" | "2" => FilterType::HighPass,
+                _ => FilterType::Peak,
+            };
+            let enabled = extract_xml_tag_value(block, "enabled").map(|v| v != "false" && v != "0").unwrap_or(true);
+            let mut b = BandParams::new(kind, freq, gain, q);
+            b.enabled = enabled;
+            cfg.bands.push(b);
+        }
+    }
+    if !cfg.bands.is_empty() {
+        return Ok(cfg);
+    }
+    if text.contains("<key>data</key>") && text.contains("<data>") {
+        return Err("macOS .aupreset contains an opaque binary AudioUnit state blob; export as ParametricEQ.txt or Equalizer APO format instead".into());
+    }
+    Err("no readable EQ bands found in .aupreset XML plist".into())
 }
 
 impl Config {
@@ -782,5 +1005,47 @@ mod tests {
         assert_eq!(c.preamp_db, -3.0);
         assert_eq!(c.bands[0].kind, FilterType::HighShelf);
         assert!(text.contains("# Filter 1: tilt"), "{text}");
+    }
+
+    #[test]
+    fn include_resolves_nested_and_detects_cycles() {
+        let dir = std::env::temp_dir().join(format!("eqx-apo-inc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        std::fs::write(&a, "Preamp: -2 dB\nInclude: b.txt\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1\n").unwrap();
+        std::fs::write(&b, "Include: a.txt\nFilter 1: ON PK Fc 200 Hz Gain -1 dB Q 1\n").unwrap();
+        let main = "Include: a.txt\nFilter 2: ON PK Fc 1000 Hz Gain 3 dB Q 1\n";
+        let cfg = parse_with_base_dir(main, Some(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cfg.preamp_db, -2.0);
+        assert_eq!(cfg.bands.len(), 3);
+        assert!(cfg.warnings.iter().any(|w| w.contains("cyclic Include")), "{:?}", cfg.warnings);
+    }
+
+    #[test]
+    fn parses_peace_rew_and_aupreset() {
+        let peace = "[General]\nPreAmp=-4.5\n[Filter]\nFrequency1=100\nGain1=3.5\nQuality1=1.41\nFilterType1=4\nFrequency2=2000\nGain2=-2\nQuality2=2.0\nFilterType2=0\n";
+        let p = parse(peace).unwrap();
+        assert_eq!(p.preamp_db, -4.5);
+        assert_eq!(p.bands.len(), 2);
+        assert_eq!(p.bands[0].kind, FilterType::LowShelf);
+        assert_eq!(p.bands[1].kind, FilterType::Peak);
+
+        let rew = "Filter Settings file\nDated: 02-Dec-2026\nNotes: Room\nEqualiser: Generic\nNo Measurement\nFilter  1: ON  PK       Fc    80.0 Hz  Gain  -5.00 dB  Q  4.00\nFilter  2: ON  None\n";
+        let r = parse(rew).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(r.bands.len(), 1);
+        assert_eq!((r.bands[0].freq, r.bands[0].gain_db, r.bands[0].q), (80.0, -5.0, 4.0));
+
+        let au_opaque = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>data</key><data>AAAA</data></dict></plist>";
+        let err = parse(au_opaque).unwrap_err();
+        assert!(err.contains("opaque binary"), "{err}");
+
+        let au_readable = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>bands</key><array><dict><key>frequency</key><real>1000</real><key>gain</key><real>-3.5</real><key>q</key><real>2.0</real></dict></array></dict></plist>";
+        let au = parse(au_readable).unwrap();
+        assert_eq!(au.bands.len(), 1);
+        assert_eq!((au.bands[0].freq, au.bands[0].gain_db, au.bands[0].q), (1000.0, -3.5, 2.0));
     }
 }

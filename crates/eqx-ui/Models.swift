@@ -920,6 +920,26 @@ struct StatusNotice: Equatable, Identifiable, Sendable {
     }
 }
 
+struct LoudnessReading: Codable, Sendable, Equatable {
+    var momentary_lufs: Float = -120.0
+    var short_term_lufs: Float = -120.0
+    var integrated_lufs: Float = -120.0
+    var true_peak_l_dbtp: Float = -120.0
+    var true_peak_r_dbtp: Float = -120.0
+}
+
+enum RuleTrigger: String, Codable, Sendable {
+    case playing, frontmost
+}
+
+struct AppRule: Codable, Sendable, Equatable, Identifiable {
+    var id: String { bundle_id }
+    var bundle_id: String
+    var preset: String? = nil
+    var fx_preset: String? = nil
+    var trigger: RuleTrigger = .playing
+}
+
 struct Status: Codable, Sendable {
     var output_uid: String = ""
     var output_name: String = ""
@@ -938,6 +958,11 @@ struct Status: Codable, Sendable {
     var out_l_peak: Double = 0.0
     var out_r_peak: Double = 0.0
     var spectrum: [Float] = []
+    var spectrum_pre: [Float]? = nil
+    var loudness: LoudnessReading? = nil
+    var master_volume_db: Double? = nil
+    var hw_volume: Bool? = nil
+    var active_rule: String? = nil
     var rev: UInt64? = nil
     var hold: Bool? = nil
     var compare: String? = nil
@@ -982,6 +1007,10 @@ struct StateEvent: Decodable, Sendable {
     var device_profiles: [String: String]?
     var device_fx_profiles: [String: String]?
     var app_volumes: [String: Double]?
+    var master_volume_db: Double?
+    var hw_volume: Bool?
+    var active_rule: String?
+    var app_rules: [AppRule]?
     var engine: EngineHealth?
     var calls_bypass: Bool?
     var calls: [CallApp]?

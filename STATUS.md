@@ -11,7 +11,11 @@ Capture uses a Core Audio process tap and a private aggregate device. No driver,
 | Simple, 10-band and parametric EQ | Works; parametric up to 64 bands, 9 filter types |
 | Headphone correction | Works; AutoEq search and apply, `ParametricEQ.txt` and Equalizer APO import, per output, saved headphone list. Strength, bass, tilt and keep-bass are unit-tested |
 | Equalizer APO import and export | Unit-tested with sample configs |
-| Spectrum | Works in the editor window and the TUI |
+| Spectrum | Works in the editor window and the TUI; includes pre-EQ trace, peak-hold, and note/dBFS hover readout |
+| LUFS & true peak | Works (ITU-R BS.1770-4 M/S/I LUFS and 4x true peak); unit-tested and live in UI/TUI/CLI |
+| Software master volume | Works per output (`eqx volume`, `⌃⌥⌘↑/↓`, UI slider); hardware-volume detection not yet tested on HDMI |
+| App preset rules | Works (`eqx rules`, `app_rules.json`) for playing and frontmost apps |
+| `eqx://` URL scheme | Registered in `eqx.app` (`bypass`, `toggle`, `preset`, `volume`, `compare`, `open`) |
 | Compressor, bass enhancer, crossfeed, widener, loudness | Works |
 | Exciter, tube, speaker boost | Unit-tested; exciter and tube are 4x oversampled |
 | A/B compare and hold | Works; now run by the daemon for the app, TUI and CLI, not yet re-tested on hardware |

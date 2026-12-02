@@ -395,7 +395,7 @@ struct NormalRootView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .help("Save the current \(fxMode ? "effects" : "EQ") as a new \(fxMode ? "effect" : "EQ") preset (⌘S)")
 
-                        miniStepBtn("‹", disabled: off || store.presetsList(for: kind).isEmpty) {
+                        miniStepBtn("‹", disabled: off || store.nextPresetName(delta: -1, kind: kind) == nil) {
                             if let next = store.nextPresetName(delta: -1, kind: kind) {
                                 ui.requestLoadPreset(next, kind: kind, store: store)
                             }
@@ -403,7 +403,7 @@ struct NormalRootView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .help("Previous \(fxMode ? "effect" : "EQ") preset")
 
-                        miniStepBtn("›", disabled: off || store.presetsList(for: kind).isEmpty) {
+                        miniStepBtn("›", disabled: off || store.nextPresetName(delta: 1, kind: kind) == nil) {
                             if let next = store.nextPresetName(delta: 1, kind: kind) {
                                 ui.requestLoadPreset(next, kind: kind, store: store)
                             }
@@ -644,9 +644,17 @@ struct NormalRootView: View {
 
             // Output level meters
             VStack(alignment: .leading, spacing: 4) {
-                Text(narrow ? "Level" : "Output level")
-                    .font(NormalFont.body)
-                    .foregroundStyle(NormalColor.dim)
+                HStack(spacing: 6) {
+                    Text(narrow ? "Level" : "Output level")
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.dim)
+                    if !narrow, let l = store.loudness, l.momentary_lufs > -110 {
+                        Text(String(format: "%.0f LUFS", l.momentary_lufs))
+                            .font(NormalFont.body)
+                            .foregroundStyle(NormalColor.dim)
+                            .help(String(format: "M: %.1f  S: %.1f  I: %.1f LUFS  TP: %.1f/%.1f dBTP", l.momentary_lufs, l.short_term_lufs, l.integrated_lufs, l.true_peak_l_dbtp, l.true_peak_r_dbtp))
+                    }
+                }
                 meterRow(channel: "L", levelDb: store.peakOutL, clipped: store.clipL, off: off) {
                     store.clearClip()
                 }
