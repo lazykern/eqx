@@ -317,6 +317,14 @@ final class EqxStore {
     var currentOutputUid: String { status?.output_uid.isEmpty == false ? status!.output_uid : (currentOutput?.uid ?? "") }
     var sampleRate: Double { status?.sample_rate ?? 48_000 }
 
+    var sampleRateKhzLabel: String {
+        let khz = sampleRate / 1000.0
+        if abs(khz - khz.rounded()) < 0.05 {
+            return "\(Int(khz.rounded())) kHz"
+        }
+        return String(format: "%.1f kHz", khz)
+    }
+
     /// True while a window or the menu is visible: meters, spectrum and the apps/outputs lists update.
     var isLive: Bool { meters != nil }
 
@@ -1595,6 +1603,16 @@ final class EqxStore {
             NSWorkspace.shared.open(script)
         } catch {
             message = "Could not open the terminal editor: \(error.localizedDescription)"
+        }
+    }
+
+    func stopEngine() {
+        DaemonLauncher.keepAliveOnDaemonStop = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            _ = SocketClient.call(["cmd": "quit"], timeoutMs: 1000)
+            DispatchQueue.main.async {
+                self?.connected = false
+            }
         }
     }
 

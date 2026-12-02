@@ -39,6 +39,8 @@ enum PinnedPresets {
 enum DaemonLauncher {
     /// True when this process already shows the menu bar icon, so the daemon must not spawn another one.
     @MainActor static var ownsMenuBar = false
+    /// Kept true when the user explicitly stops the engine from Settings so the managed UI stays open.
+    @MainActor static var keepAliveOnDaemonStop = false
     @MainActor private static var lastLaunch = Date.distantPast
 
     /// Starts this bundle's `eqx run`. A daemon from an older protocol already running is asked to

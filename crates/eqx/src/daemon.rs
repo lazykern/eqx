@@ -416,12 +416,26 @@ fn start_engine(uid: Option<String>, settings: EqSettings, (layout, bypass): (La
 }
 
 pub fn run(no_menubar: bool) -> i32 {
-    run_impl(no_menubar, false)
+    let open_window = std::env::var_os("EQX_OPEN_WINDOW").is_some();
+    run_impl(no_menubar, open_window)
 }
 
-/// Starts from `eqx.app` (Finder / Spotlight): opens the editor window, or asks the running UI to open it.
+/// Starts from `eqx.app` (Finder / Spotlight): detaches the daemon if needed, or asks the running UI to open its window, then exits so LaunchServices can re-deliver future opens.
 pub fn run_bundle() -> i32 {
-    run_impl(false, true)
+    if UnixStream::connect(socket_path()).is_ok() && !replace_outdated_daemon() {
+        return crate::launch_ui(&[]);
+    }
+    let Ok(exe) = std::env::current_exe() else { return run_impl(false, true) };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("run")
+        .env("EQX_OPEN_WINDOW", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(_) => 0,
+        Err(_) => run_impl(false, true),
+    }
 }
 
 fn run_impl(no_menubar: bool, open_window: bool) -> i32 {

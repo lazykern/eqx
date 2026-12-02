@@ -191,11 +191,13 @@ struct TeSettingsPage: View {
             TeSectionHeader("Audio engine")
                 .padding(.top, 6)
             HStack(spacing: 10) {
-                TeLed(on: true)
-                Text("Running at \(Int(store.sampleRate.rounded())) Hz.")
+                TeLed(on: store.connected)
+                Text(store.connected ? "Running at \(store.sampleRateKhzLabel)." : "Stopped.")
                     .font(TeFont.body).foregroundStyle(TeColor.text)
                 Spacer()
-                TeButton(title: "Restart engine") { store.perform(.restartDaemon) }
+                TeButton(title: store.connected ? "Stop engine" : "Start engine") {
+                    if store.connected { store.stopEngine() } else { store.perform(.startDaemon) }
+                }
             }
 
             TeSectionHeader("Setup assistant")

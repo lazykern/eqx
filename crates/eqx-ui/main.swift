@@ -137,7 +137,11 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             ])
             if managed {
                 Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
-                    if getppid() == 1 { DispatchQueue.main.async { NSApp.terminate(nil) } }
+                    if getppid() == 1 {
+                        DispatchQueue.main.async {
+                            if !DaemonLauncher.keepAliveOnDaemonStop { NSApp.terminate(nil) }
+                        }
+                    }
                 }
             }
             if !UserDefaults.standard.bool(forKey: "onboarded") || CommandLine.arguments.contains("--open") {

@@ -69,7 +69,7 @@ struct TeRootView: View {
                 masterBar
                 Rectangle().fill(TeColor.line).frame(height: 1)
 
-                if !engineReady {
+                if !engineReady && page != .settings {
                     TeEngineScreen(store: store, ui: ui)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {

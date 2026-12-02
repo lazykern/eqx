@@ -657,14 +657,19 @@ struct NativeSettingsPage: View {
                 }
                 NativeRowDivider()
                 NativeRow {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Audio engine")
-                        Text(store.connected ? "Running at \(Int(store.sampleRate.rounded())) Hz." : "Stopped.")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(store.connected ? NativeColors.accent() : Color.secondary.opacity(0.35))
+                            .frame(width: 7, height: 7)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Audio engine")
+                            Text(store.connected ? "Running at \(store.sampleRateKhzLabel)." : "Stopped.")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
-                    Button(store.connected ? "Restart Engine" : "Start Engine") {
-                        store.perform(store.connected ? .restartDaemon : .startDaemon)
+                    Button(store.connected ? "Stop Engine" : "Start Engine") {
+                        if store.connected { store.stopEngine() } else { store.perform(.startDaemon) }
                     }
                 }
                 NativeRowDivider()
