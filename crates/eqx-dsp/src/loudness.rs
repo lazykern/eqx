@@ -265,9 +265,106 @@ pub(crate) fn k_weighting_coeffs(sr: f64) -> (Coeffs, Coeffs) {
     (shelf, hp)
 }
 
+const PROBE_SECS: f64 = 0.8;
+const PROBE_SETTLE_SECS: f64 = 0.25;
+const PROBE_RMS_DB: f64 = -18.0;
+
+struct Pink {
+    seed: u32,
+    b: [f64; 3],
+}
+
+impl Pink {
+    fn new(seed: u32) -> Self {
+        Self { seed, b: [0.0; 3] }
+    }
+
+    fn next(&mut self) -> f64 {
+        self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let w = (self.seed >> 8) as f64 / (1u32 << 24) as f64 * 2.0 - 1.0;
+        self.b[0] = 0.99765 * self.b[0] + w * 0.099_046_0;
+        self.b[1] = 0.96300 * self.b[1] + w * 0.296_516_4;
+        self.b[2] = 0.57000 * self.b[2] + w * 1.052_691_3;
+        self.b[0] + self.b[1] + self.b[2] + w * 0.1848
+    }
+}
+
+fn probe_signal(frames: usize) -> Vec<f32> {
+    let (mut m, mut l, mut r) = (Pink::new(1), Pink::new(2), Pink::new(3));
+    let mut buf: Vec<f64> = (0..frames).flat_map(|_| {
+        let c = m.next() * 0.85;
+        [c + l.next() * 0.53, c + r.next() * 0.53]
+    }).collect();
+    let rms = (buf.iter().map(|x| x * x).sum::<f64>() / buf.len().max(1) as f64).sqrt();
+    let g = if rms > 0.0 { 10f64.powf(PROBE_RMS_DB / 20.0) / rms } else { 0.0 };
+    buf.iter_mut().for_each(|x| *x *= g);
+    buf.into_iter().map(|x| x as f32).collect()
+}
+
+fn k_weighted_power(buf: &[f32], skip_frames: usize, sr: f64) -> f64 {
+    let (hs, hp) = k_weighting_coeffs(sr);
+    let mut st = [[BiquadState::default(); 2]; 2];
+    let mut sum = 0.0;
+    let mut n = 0usize;
+    for (i, f) in buf.as_chunks::<2>().0.iter().enumerate() {
+        for ch in 0..2 {
+            let [a, b] = &mut st[ch];
+            let y = b.process(&hp, a.process(&hs, f[ch])) as f64;
+            if i >= skip_frames {
+                sum += y * y;
+            }
+        }
+        if i >= skip_frames {
+            n += 1;
+        }
+    }
+    sum / (2 * n.max(1)) as f64
+}
+
+/// Loudness change of the whole chain (EQ, preamp, correction, effects, limiter) in dB, measured
+/// by rendering a fixed pink-noise probe through a fresh chain. Audio Unit slots are not loaded and
+/// pass through; convolvers must already be prepared.
+pub fn rendered_gain_db(s: &crate::chain::EqSettings, sr: f64) -> f64 {
+    if s.bypass {
+        return 0.0;
+    }
+    let sr = sr.max(8_000.0);
+    let mut chain = crate::chain::Chain::new(sr);
+    chain.apply(&crate::chain::EqSettings { ab_loudness_match: false, solo_band: None, trim_db: 0.0, ..s.clone() });
+    let frames = (PROBE_SECS * sr) as usize;
+    let input = probe_signal(frames);
+    let mut out = input.clone();
+    chain.process_interleaved(&mut out);
+    let skip = (PROBE_SETTLE_SECS * sr) as usize;
+    let latency = chain.latency_samples();
+    let p_in = k_weighted_power(&input[..(frames - latency.min(frames)) * 2], skip, sr);
+    let p_out = k_weighted_power(&out[latency.min(frames) * 2..], skip, sr);
+    if p_in <= 0.0 || p_out <= 1e-20 {
+        return -120.0;
+    }
+    10.0 * (p_out / p_in).log10()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendered_gain_tracks_preamp_and_counts_effects() {
+        use crate::chain::EqSettings;
+        let sr = 48_000.0;
+        let flat = rendered_gain_db(&EqSettings::default(), sr);
+        assert!(flat.abs() < 0.3, "{flat}");
+        let quiet = rendered_gain_db(&EqSettings { preamp_db: -6.0, ..Default::default() }, sr);
+        assert!((quiet + 6.0).abs() < 0.3, "{quiet}");
+        let fx = ["BassEnhancer", "Exciter", "Loudness", "MagicBoost"]
+            .iter()
+            .filter_map(|k| crate::EffectSpec::default_for(k))
+            .map(|e| rendered_gain_db(&EqSettings { effects: vec![e], ..Default::default() }, sr))
+            .collect::<Vec<_>>();
+        assert!(fx.iter().any(|g| *g > 0.5), "{fx:?}");
+        assert_eq!(rendered_gain_db(&EqSettings { bypass: true, preamp_db: 9.0, ..Default::default() }, sr), 0.0);
+    }
 
     #[test]
     fn k_weighting_48k_matches_itu_spec() {

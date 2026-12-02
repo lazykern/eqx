@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eqx_dsp::loudness::LoudnessMeter;
 use eqx_dsp::spectrum::Analyzer;
-use eqx_dsp::{AuParamValue, AuSpec, Coeffs, ConvolverParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, MAX_AUS, MAX_EFFECTS, db_to_lin};
+use eqx_dsp::{AuParamValue, AuSpec, ConvolverParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, MAX_AUS, MAX_EFFECTS, db_to_lin};
 use serde::{Deserialize, Serialize};
 use eqx_engine::au::{AuHandle, create_au, list_effect_units};
 use eqx_engine::{
@@ -913,33 +913,42 @@ fn sample_rate(state: &DaemonState) -> f64 {
     state.engine.as_ref().map(|e| e.sample_rate).filter(|r| *r > 0.0).unwrap_or(48_000.0)
 }
 
+/// Loudness of the whole chain for `s` at `sr`, rendered once per distinct settings and cached.
 fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
-    if s.bypass {
-        return 0.0;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Vec<(String, f64)>>> = OnceLock::new();
+    let probe = EqSettings { trim_db: 0.0, solo_band: None, ab_loudness_match: false, ..s.clone() };
+    let key = format!("{sr}{}", serde_json::to_string(&probe).unwrap_or_default());
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Some((_, v)) = cache.lock().ok().and_then(|c| c.iter().find(|(k, _)| *k == key).cloned()) {
+        return v;
     }
-    const N: usize = 48;
-    let coeffs: Vec<Coeffs> = s.processing_bands(sr).map(|b| Coeffs::design(&b, sr)).collect();
-    let sum: f64 = (0..N)
-        .map(|i| {
-            let f = 100.0 * 80f64.powf(i as f64 / (N - 1) as f64);
-            coeffs.iter().map(|c| c.magnitude_db(f, sr)).sum::<f64>()
-        })
-        .sum();
-    s.effective_preamp_db(sr) + sum / N as f64
+    let mut eng = probe.for_engine(sr);
+    presets::prepare_convolvers(&mut eng, sr);
+    let v = eqx_dsp::loudness::rendered_gain_db(&eng, sr);
+    if let Ok(mut c) = cache.lock() {
+        if c.len() >= 32 {
+            c.remove(0);
+        }
+        c.push((key, v));
+    }
+    v
 }
 
+/// Turns `s` down to the quieter of the two with a live-only output trim.
 fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
-    if s.bypass || s.eq_bypass || other.bypass || other.eq_bypass {
+    if s.bypass || other.bypass {
         return;
     }
     let mine = loudness_estimate(s, sr);
-    let offset = mine.min(loudness_estimate(other, sr)) - mine;
+    let offset = (mine.min(loudness_estimate(other, sr)) - mine).max(-24.0);
     if offset < -0.05 {
-        let eff = s.effective_preamp_db(sr);
-        let corr = s.active_correction().map_or(0.0, Correction::effective_preamp_db);
-        s.auto_preamp = false;
-        s.preamp_db = eff - corr + offset;
+        s.trim_db = offset;
     }
+}
+
+fn compare_trim_db(state: &DaemonState) -> Option<f64> {
+    (state.sync.compare.is_some() && state.sync.match_loudness && !state.sync.hold).then_some(state.settings.trim_db)
 }
 
 /// Whether the playing bands are graphic-compensated, and their gains at the engine rate if so.
@@ -980,6 +989,7 @@ fn play(state: &mut DaemonState) -> Result<(), String> {
         e.set_settings(eng)?;
     }
     state.settings = live;
+    state.status.compare_trim_db = compare_trim_db(state);
     Ok(())
 }
 
@@ -1157,6 +1167,7 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         compare: sync.compare,
         match_loudness: sync.match_loudness,
         stored_slots: [Slot::A, Slot::B].into_iter().filter(|s| sync.compare == Some(*s) || sync.slots[s.index()].is_some()).collect(),
+        compare_trim_db: compare_trim_db(state),
         engine: state.status.engine.clone(),
         calls_bypass: state.prefs.calls_bypass,
         calls: state.status.calls.clone(),
@@ -3171,11 +3182,13 @@ mod tests {
     }
 
     #[test]
-    fn loudness_estimate_uses_compensated_gains() {
+    fn loudness_estimate_uses_compensated_gains_and_counts_effects() {
         let on = boosted();
         let off = EqSettings { graphic_compensation: false, ..on.clone() };
         assert!(loudness_estimate(&on, 48_000.0) < loudness_estimate(&off, 48_000.0) - 1.0);
-        assert!((loudness_estimate(&on, 48_000.0) - loudness_estimate(&on.for_engine(48_000.0), 48_000.0)).abs() < 1e-9);
+        let flat = presets::graphic_10_flat();
+        let bass = EqSettings { effects: vec![eqx_dsp::EffectSpec::default_for("Loudness").unwrap()], ..flat.clone() };
+        assert!(loudness_estimate(&bass, 48_000.0) > loudness_estimate(&flat, 48_000.0) + 0.5);
     }
 
     #[test]
@@ -3265,10 +3278,11 @@ mod tests {
         assert_eq!(json(&state.persisted), json(&presets::sanitize(boosted())), "the selected slot is the persisted settings, without the offset");
         let offset = loudness_estimate(&flat, 48_000.0) - loudness_estimate(&boosted(), 48_000.0);
         assert!(offset < -3.0, "{offset}");
-        assert!(!state.settings.auto_preamp);
-        assert!((state.settings.preamp_db - offset).abs() < 1e-9, "{} vs {offset}", state.settings.preamp_db);
-        assert!((loudness_estimate(&state.settings, 48_000.0) - loudness_estimate(&flat, 48_000.0)).abs() < 1e-9);
-        assert_eq!(handle(Request::Get, &mut state).settings.unwrap().preamp_db, 0.0);
+        assert!((state.settings.trim_db - offset).abs() < 1e-9, "{} vs {offset}", state.settings.trim_db);
+        assert_eq!(state.settings.preamp_db, state.persisted.preamp_db, "the trim leaves the preamp alone");
+        assert_eq!(handle(Request::Status, &mut state).status.unwrap().compare_trim_db, Some(offset));
+        assert_eq!(state_event(&state, None).compare_trim_db, Some(offset));
+        assert!(serde_json::to_value(&state.persisted).unwrap().get("trim_db").is_none());
 
         call(&mut state, serde_json::json!({"cmd":"compare","slot":"b"}));
         assert_eq!(json(&state.persisted), json(&flat), "switching loads slot B");

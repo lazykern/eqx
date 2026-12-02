@@ -408,6 +408,8 @@ pub struct StateEvent {
     pub compare: Option<Slot>,
     pub match_loudness: bool,
     pub stored_slots: Vec<Slot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_trim_db: Option<f64>,
     #[serde(default)]
     pub engine: EngineHealth,
     #[serde(default)]
@@ -556,6 +558,8 @@ pub struct Status {
     pub hold: bool,
     #[serde(default)]
     pub compare: Option<Slot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_trim_db: Option<f64>,
     #[serde(default)]
     pub engine: EngineHealth,
     #[serde(default)]

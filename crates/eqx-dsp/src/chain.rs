@@ -156,11 +156,14 @@ pub struct EqSettings {
     /// each slider value. Stored gains stay the slider targets; `for_engine` resolves them.
     #[serde(default = "default_true")]
     pub graphic_compensation: bool,
+    /// Live-only output trim from level-matched compare; never persisted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub trim_db: f64,
 }
 
 impl Default for EqSettings {
     fn default() -> Self {
-        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, ab_loudness_match: false, eq_bypass: false, effects_bypass: false, effects: Vec::new(), solo_band: None, graphic_compensation: true }
+        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, ab_loudness_match: false, eq_bypass: false, effects_bypass: false, effects: Vec::new(), solo_band: None, graphic_compensation: true, trim_db: 0.0 }
     }
 }
 
@@ -664,6 +667,9 @@ impl Chain {
         let preamp_db = if auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
         self.target_preamp = db_to_lin(preamp_db) as f32;
         (self.target_gain_l, self.target_gain_r) = balance_gains(s.balance);
+        let trim = db_to_lin(s.trim_db.clamp(-24.0, 0.0)) as f32;
+        self.target_gain_l *= trim;
+        self.target_gain_r *= trim;
         if fresh {
             self.snap_levels();
         }
