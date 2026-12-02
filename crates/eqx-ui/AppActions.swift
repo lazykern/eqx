@@ -73,6 +73,30 @@ enum DaemonLauncher {
         runDaemonCommand(["daemon", "restart", "--no-menubar"], store: store)
     }
 
+    /// Quits this UI, then restarts the daemon and menu bar app from the installed binaries.
+    @MainActor static func restartEverything(store: EqxStore) {
+        guard let exe = eqxExecutable() else {
+            store.message = "Could not find the eqx binary. Run `eqx daemon restart` in Terminal."
+            return
+        }
+        let script = """
+        while kill -0 "$1" 2>/dev/null; do sleep 0.1; done
+        "$0" daemon restart >/dev/null 2>&1 || "$0" daemon start >/dev/null 2>&1
+        """
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", script, exe.path, String(getpid())]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            store.message = "Could not restart eqx: \(error.localizedDescription)"
+            return
+        }
+        NSApp.terminate(nil)
+    }
+
     @MainActor static func start(store: EqxStore) {
         let args = ownsMenuBar ? ["daemon", "start", "--no-menubar"] : ["daemon", "start"]
         runDaemonCommand(args, store: store)

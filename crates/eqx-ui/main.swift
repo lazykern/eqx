@@ -66,7 +66,14 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         instanceLockPath = lockPath
         let fd = open(lockPath, O_CREAT | O_RDWR, 0o644)
         guard fd >= 0 else { return }
-        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        var locked = flock(fd, LOCK_EX | LOCK_NB) == 0
+        if !locked && CommandLine.arguments.contains("--managed") {
+            for _ in 0..<30 where !locked {
+                usleep(100_000)
+                locked = flock(fd, LOCK_EX | LOCK_NB) == 0
+            }
+        }
+        if !locked {
             close(fd)
             if !isAgent {
                 DistributedNotificationCenter.default().postNotificationName(
@@ -105,12 +112,12 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
                 object: Self.instanceLockPath,
                 queue: .main
             ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.openWindow() }
+                Task { @MainActor in self?.openWindow() }
             }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             UiPrefs.shared.reload()
-            MainActor.assumeIsolated { self?.syncAppearance() }
+            Task { @MainActor in self?.syncAppearance() }
         }
         installMainMenu()
         if Bundle.main.bundleURL.pathExtension != "app" {
@@ -141,7 +148,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         ) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   let bid = app.bundleIdentifier else { return }
-            MainActor.assumeIsolated { self?.store.reportFrontApp(bundleId: bid) }
+            Task { @MainActor in self?.store.reportFrontApp(bundleId: bid) }
         }
         if let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
             store.reportFrontApp(bundleId: front)
@@ -327,6 +334,7 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
     @objc private func toggleEnabled(_ sender: Any?) { store.setEnabled(store.settings.bypass) }
     @objc private func quitAll(_ sender: Any?) { store.confirmQuitAll() }
+    @objc private func restartAll(_ sender: Any?) { DaemonLauncher.restartEverything(store: store) }
 
     private func installMainMenu() {
         let main = NSMenu()
@@ -343,6 +351,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide eqx", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
+        let restart = NSMenuItem(title: "Restart eqx", action: #selector(restartAll(_:)), keyEquivalent: "")
+        restart.target = self
+        appMenu.addItem(restart)
         let quit = NSMenuItem(title: "Quit eqx…", action: #selector(quitAll(_:)), keyEquivalent: "q")
         quit.target = self
         appMenu.addItem(quit)

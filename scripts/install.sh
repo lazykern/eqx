@@ -45,6 +45,14 @@ if [ -x "$PROBE_EQX" ] && "$PROBE_EQX" daemon status >/dev/null 2>&1; then
   "$PROBE_EQX" daemon stop >/dev/null 2>&1 || true
 fi
 
+UI_WAS_RUNNING=0
+if pgrep -x eqx-ui >/dev/null 2>&1; then
+  UI_WAS_RUNNING=1
+  pkill -x eqx-ui >/dev/null 2>&1 || true
+  i=0
+  while pgrep -x eqx-ui >/dev/null 2>&1 && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+fi
+
 mkdir -p "$APP_DIR" "$BIN_DIR"
 rm -rf "$APP_DIR/eqx.app"
 cp -R "$A" "$APP_DIR/eqx.app"
@@ -53,6 +61,8 @@ echo "installed $APP_DIR/eqx.app and linked $BIN_DIR/eqx"
 
 if [ "$WAS_RUNNING" -eq 1 ]; then
   "$INSTALLED_EQX" daemon start >/dev/null && echo "restarted eqx daemon"
+elif [ "$UI_WAS_RUNNING" -eq 1 ]; then
+  open "$APP_DIR/eqx.app" && echo "relaunched eqx menu bar app"
 fi
 
 case ":$PATH:" in

@@ -73,6 +73,10 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         terminal.keyEquivalentModifierMask = [.command, .option]
         terminal.isAlternate = true
         menu.addItem(terminal)
+        menu.addItem(item("Restart eqx", key: "r") { [weak self] in
+            guard let self else { return }
+            DaemonLauncher.restartEverything(store: self.store)
+        })
         menu.addItem(item("Quit eqx…", key: "q") { [weak self] in self?.store.confirmQuitAll() })
     }
 

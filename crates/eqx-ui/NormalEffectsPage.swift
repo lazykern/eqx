@@ -66,6 +66,10 @@ struct NormalEffectsPage: View {
         }
     }
 
+    private var rows: [(idx: Int, fx: EffectSpec, id: String)] {
+        zip(chain.enumerated(), rowIds).map { ($0.offset, $0.element, $1) }
+    }
+
     private var selectedIndex: Int {
         min(max(ui.selectedFxIndex, 0), max(0, chain.count - 1))
     }
@@ -185,17 +189,16 @@ struct NormalEffectsPage: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                let ids = rowIds
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(Array(zip(chain.indices, ids)), id: \.1) { idx, _ in
+                        ForEach(rows, id: \.id) { idx, fx, _ in
                             if idx > 0 {
                                 verticalConnector(
                                     highlighted: draggingIndex != nil && hoverTargetIndex == idx,
                                     dimmed: draggingIndex != nil
                                 )
                             }
-                            rackRow(fx: chain[idx], index: idx)
+                            rackRow(fx: fx, index: idx)
                                 .background(
                                     GeometryReader { g in
                                         Color.clear.preference(key: FxRowHeightKey.self, value: [idx: g.size.height])
@@ -439,15 +442,14 @@ struct NormalEffectsPage: View {
     // MARK: - Narrow Fallback Layout
 
     private func narrowLayout(inset: CGFloat) -> some View {
-        let ids = rowIds
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     flowPill("EQ")
-                    ForEach(Array(zip(chain.indices, ids)), id: \.1) { idx, _ in
+                    ForEach(rows, id: \.id) { idx, fx, _ in
                         miniArrow
                             .opacity(draggingIndex != nil ? 0.3 : 1.0)
-                        narrowTile(fx: chain[idx], index: idx)
+                        narrowTile(fx: fx, index: idx)
                             .offset(x: narrowTileOffsetX(for: idx))
                             .scaleEffect(draggingIndex == idx ? 1.03 : 1.0)
                             .shadow(
@@ -1049,7 +1051,7 @@ struct NormalEffectsPage: View {
     }
 
     private func targetIndexForVerticalDrag(from: Int, offsetY: CGFloat) -> Int {
-        guard !chain.isEmpty else { return from }
+        guard from >= 0 && from < chain.count else { return from }
         let connectorH: CGFloat = 14
         var centers: [CGFloat] = []
         centers.reserveCapacity(chain.count)
