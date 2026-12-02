@@ -425,9 +425,8 @@ pub enum CorrectionCmd {
     },
     /// Apply the n-th AutoEq search hit (default 1) to the current output
     Apply {
-        query: String,
-        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
-        n: Option<u32>,
+        #[arg(required = true)]
+        args: Vec<String>,
     },
     /// Import a ParametricEQ.txt or Equalizer APO config as the current output's correction
     Import {
@@ -438,9 +437,8 @@ pub enum CorrectionCmd {
     },
     /// Save the n-th AutoEq search hit as a sound preset
     Save {
-        query: String,
-        #[arg(value_parser = clap::value_parser!(u32).range(1..))]
-        n: Option<u32>,
+        #[arg(required = true)]
+        args: Vec<String>,
         /// Preset name (default: the headphone model)
         #[arg(long = "as")]
         preset: Option<String>,
@@ -795,16 +793,19 @@ impl Ctx {
         if self.json { print_json(r) } else { human(r) }
     }
 
+    fn show_settings(&self, r: &Response) {
+        self.show(r, |r| {
+            let default = EqSettings::default();
+            print_settings(r.settings.as_ref().unwrap_or(&default));
+        });
+    }
+
     fn settings(&mut self) -> Res<EqSettings> {
         Ok(self.call(&Request::Get)?.settings.unwrap_or_default())
     }
 
     fn patch(&mut self, patch: Value, transient: bool, human: impl FnOnce(&Response)) -> Res {
-        self.patch_at(patch, transient, None, human)
-    }
-
-    fn patch_at(&mut self, patch: Value, transient: bool, base_rev: Option<u64>, human: impl FnOnce(&Response)) -> Res {
-        let r = self.call(&Request::Set { settings: patch, transient, base_rev })?;
+        let r = self.call(&Request::Set { settings: patch, transient, base_rev: None })?;
         self.show(&r, human);
         Ok(())
     }
@@ -813,24 +814,29 @@ impl Ctx {
         Ok(self.call(&Request::ListOutputs)?.outputs.unwrap_or_default())
     }
 
-    fn output_name(&mut self, uid: &str) -> String {
-        self.outputs().ok().and_then(|o| o.into_iter().find(|o| o.uid == uid)).map(|o| o.name).unwrap_or_else(|| uid.to_string())
+    fn resolve_preset(&mut self, query: &str, kind: PresetKind) -> Res<String> {
+        let r = self.call(&Request::ListPresets)?;
+        let names = presets_of_kind(&r, kind);
+        Ok(local(find_one(&names, query, "preset", |n| vec![n.clone()], Clone::clone))?.clone())
     }
 
-    fn resolve_output(&mut self, query: Option<&str>) -> Res<String> {
+    fn resolve_output(&mut self, query: Option<&str>) -> Res<(String, String)> {
         let outs = self.outputs()?;
         match query {
             Some(q) => match find_one(&outs, q, "output", |o| vec![o.name.clone(), o.uid.clone()], |o| o.name.clone()) {
-                Ok(o) => Ok(o.uid.clone()),
-                Err(_) if !outs.iter().any(|o| o.name.to_lowercase().contains(&q.to_lowercase())) => Ok(q.to_string()),
+                Ok(o) => Ok((o.uid.clone(), o.name.clone())),
+                Err(_) if !outs.iter().any(|o| o.name.to_lowercase().contains(&q.to_lowercase())) => Ok((q.to_string(), q.to_string())),
                 Err(e) => Err(Fail::Local(e)),
             },
             None => {
                 let st = self.call(&Request::Status)?.status.unwrap_or_default();
-                if !st.output_uid.is_empty() {
-                    return Ok(st.output_uid);
-                }
-                outs.into_iter().find(|o| o.is_default).map(|o| o.uid).ok_or_else(|| Fail::Local("no current output".into()))
+                let uid = if !st.output_uid.is_empty() {
+                    st.output_uid
+                } else {
+                    outs.iter().find(|o| o.is_default).map(|o| o.uid.clone()).ok_or_else(|| Fail::Local("no current output".into()))?
+                };
+                let name = outs.into_iter().find(|o| o.uid == uid).map(|o| o.name).unwrap_or_else(|| uid.clone());
+                Ok((uid, name))
             }
         }
     }
@@ -875,14 +881,7 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Apptest | Cmd::Daemon(DaemonCmd::Apptest) => return crate::apptest(),
         Cmd::Tui => return crate::tui::run(),
         Cmd::Ui { args } => return crate::launch_ui(&args),
-        Cmd::Autostart(a) => {
-            let args: Vec<String> = match a {
-                AutostartCmd::On { app } => std::iter::once("on".to_string()).chain(app).collect(),
-                AutostartCmd::Off => vec!["off".into()],
-                AutostartCmd::Status => vec!["status".into()],
-            };
-            return crate::autostart(&args);
-        }
+        Cmd::Autostart(a) => return crate::autostart(a),
         Cmd::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "eqx", &mut std::io::stdout());
             return 0;
@@ -1091,9 +1090,7 @@ fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
         }
         PresetCmd::Load { name, kind } => {
             let k: PresetKind = kind.into();
-            let r = ctx.call(&Request::ListPresets)?;
-            let names = presets_of_kind(&r, k);
-            let name = local(find_one(&names, &name.join(" "), "preset", |n| vec![n.clone()], Clone::clone))?.clone();
+            let name = ctx.resolve_preset(&name.join(" "), k)?;
             let r = ctx.call(&Request::LoadPreset { name: name.clone(), kind: k })?;
             ctx.show(&r, |_| println!("loaded {name} ({})", kind_label(k)));
             Ok(())
@@ -1107,7 +1104,7 @@ fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
         }
         PresetCmd::Rm { name, kind } => {
             let k: PresetKind = kind.into();
-            let name = name.join(" ");
+            let name = ctx.resolve_preset(&name.join(" "), k)?;
             let r = ctx.call(&Request::DeletePreset { name: name.clone(), kind: k })?;
             ctx.show(&r, |_| println!("deleted {name} ({})", kind_label(k)));
             Ok(())
@@ -1203,7 +1200,7 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
     match c {
         EqCmd::Get => {
             let r = ctx.call(&Request::Get)?;
-            ctx.show(&r, |r| print_settings(&r.settings.clone().unwrap_or_default()));
+            ctx.show_settings(&r);
             Ok(())
         }
         EqCmd::Set(EqSet { change, transient }) => {
@@ -1233,14 +1230,18 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
                 }
                 patch.insert("bands".into(), json!(bands));
             }
-            ctx.patch_at(Value::Object(patch), transient, base_rev, |r| print_settings(&r.settings.clone().unwrap_or_default()))
+            let r = ctx.call(&Request::Set { settings: Value::Object(patch), transient, base_rev })?;
+            ctx.show_settings(&r);
+            Ok(())
         }
         EqCmd::Patch { settings, transient } => {
             let v: Value = serde_json::from_str(&settings).map_err(|e| Fail::Usage(format!("bad settings json: {e}")))?;
             if !v.is_object() {
                 return Err(Fail::Usage("bad settings json: expected an object".into()));
             }
-            ctx.patch(v, transient, |r| print_settings(&r.settings.clone().unwrap_or_default()))
+            let r = ctx.call(&Request::Set { settings: v, transient, base_rev: None })?;
+            ctx.show_settings(&r);
+            Ok(())
         }
         EqCmd::Reset { scope } => {
             let scope = match scope {
@@ -1249,7 +1250,7 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
                 ScopeArg::All => ResetScope::All,
             };
             let r = ctx.call(&Request::Reset { scope })?;
-            ctx.show(&r, |r| print_settings(&r.settings.clone().unwrap_or_default()));
+            ctx.show_settings(&r);
             Ok(())
         }
         EqCmd::Type { eq_type, copy_to_parametric } => {
@@ -1259,13 +1260,18 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
                 (None, false) => {
                     let r = ctx.call(&Request::Status)?;
                     let st = r.status.clone().unwrap_or_default();
-                    let s = ctx.settings()?;
-                    ctx.show(&r, |_| println!("{}", eq_type_label(&st, &s)));
+                    let label = if st.proto > 0 {
+                        st.eq_type.label()
+                    } else {
+                        let s = ctx.settings()?;
+                        eq_type_label(&st, &s)
+                    };
+                    ctx.show(&r, |_| println!("{label}"));
                     return Ok(());
                 }
             };
             let r = ctx.call(&req)?;
-            ctx.show(&r, |r| print_settings(&r.settings.clone().unwrap_or_default()));
+            ctx.show_settings(&r);
             Ok(())
         }
         EqCmd::Response { hz } => {
@@ -1429,20 +1435,16 @@ fn output(ctx: &mut Ctx, c: OutputCmd) -> Res {
         }
         OutputCmd::Bind { preset, output, kind } => {
             let k: PresetKind = kind.into();
-            let uid = ctx.resolve_output(output.as_deref())?;
-            let r = ctx.call(&Request::ListPresets)?;
-            let names = presets_of_kind(&r, k);
-            let preset = local(find_one(&names, &preset.join(" "), "preset", |n| vec![n.clone()], Clone::clone))?.clone();
-            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: Some(preset.clone()), kind: k })?;
-            let name = ctx.output_name(&uid);
+            let (uid, name) = ctx.resolve_output(output.as_deref())?;
+            let preset = ctx.resolve_preset(&preset.join(" "), k)?;
+            let r = ctx.call(&Request::SetDeviceProfile { uid, preset: Some(preset.clone()), kind: k })?;
             ctx.show(&r, |_| println!("{name} loads {preset} ({})", kind_label(k)));
             Ok(())
         }
         OutputCmd::Unbind { output, kind } => {
             let k: PresetKind = kind.into();
-            let uid = ctx.resolve_output(output.as_deref())?;
-            let r = ctx.call(&Request::SetDeviceProfile { uid: uid.clone(), preset: None, kind: k })?;
-            let name = ctx.output_name(&uid);
+            let (uid, name) = ctx.resolve_output(output.as_deref())?;
+            let r = ctx.call(&Request::SetDeviceProfile { uid, preset: None, kind: k })?;
             ctx.show(&r, |_| println!("{name} no longer loads an {} preset", kind_label(k)));
             Ok(())
         }
@@ -1480,9 +1482,7 @@ fn output(ctx: &mut Ctx, c: OutputCmd) -> Res {
             let preset = if words.eq_ignore_ascii_case("none") {
                 None
             } else {
-                let r = ctx.call(&Request::ListPresets)?;
-                let names = presets_of_kind(&r, k);
-                Some(local(find_one(&names, &words, "preset", |n| vec![n.clone()], Clone::clone))?.clone())
+                Some(ctx.resolve_preset(&words, k)?)
             };
             let r = ctx.call(&Request::SetFallbackPreset { preset: preset.clone(), kind: k })?;
             ctx.show(&r, |_| match &preset {
@@ -1502,9 +1502,8 @@ fn off_here_note(ctx: &mut Ctx) -> Res {
 }
 
 fn output_off(ctx: &mut Ctx, output: Option<String>, off: bool) -> Res {
-    let uid = ctx.resolve_output(output.as_deref())?;
-    let r = ctx.call(&Request::SetDeviceOff { uid: uid.clone(), off })?;
-    let name = ctx.output_name(&uid);
+    let (uid, name) = ctx.resolve_output(output.as_deref())?;
+    let r = ctx.call(&Request::SetDeviceOff { uid, off })?;
     ctx.show(&r, |_| println!("{}", if off { format!("eqx is off for {name}") } else { format!("eqx processes {name}") }));
     Ok(())
 }
@@ -1535,7 +1534,7 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             Ok(())
         }
         CorrectionCmd::Show { output } => {
-            let uid = ctx.resolve_output(output.as_deref())?;
+            let (uid, _) = ctx.resolve_output(output.as_deref())?;
             let c = ctx.call(&Request::ListCorrections)?.corrections.unwrap_or_default().remove(&uid);
             if ctx.json {
                 print_json(&c);
@@ -1571,7 +1570,8 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             }
             Ok(())
         }
-        CorrectionCmd::Apply { query, n } => {
+        CorrectionCmd::Apply { args } => {
+            let (query, n) = split_query_and_index(args)?;
             let hits = ctx.autoeq_hits(&query)?;
             let hit = pick(&hits, n)?.clone();
             let r = ctx.call_t(&Request::AutoEqApply { path: hit.path.clone(), name: hit.name.clone(), source: hit.source.clone() }, SLOW)?;
@@ -1581,7 +1581,10 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
         }
         CorrectionCmd::Import { file, name } => {
             let text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
-            let name = name.unwrap_or_else(|| file.file_stem().map(|s| s.to_string_lossy().trim_end_matches(" ParametricEQ").to_string()).unwrap_or_default());
+            let name = match name {
+                Some(n) => n,
+                None => preset_name_from_file(&file).ok_or_else(|| Fail::Usage(format!("cannot derive a preset name from {}; pass --name", file.display())))?,
+            };
             let r = ctx.call(&Request::ImportCorrection { name: name.clone(), text })?;
             let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or(name);
             ctx.show(&r, |r| {
@@ -1590,7 +1593,8 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             });
             Ok(())
         }
-        CorrectionCmd::Save { query, n, preset } => {
+        CorrectionCmd::Save { args, preset } => {
+            let (query, n) = split_query_and_index(args)?;
             let entries = local(autoeq::fetch_index_cached())?;
             let hits = autoeq::search(&entries, &query);
             if hits.is_empty() { return Err(Fail::Local(format!("no AutoEq profile matches {query:?}"))); }
@@ -1604,7 +1608,7 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             Ok(())
         }
         CorrectionCmd::Export { output } => {
-            let uid = ctx.resolve_output(output.as_deref())?;
+            let (uid, _) = ctx.resolve_output(output.as_deref())?;
             let mut per_output = ctx.call(&Request::ListCorrections)?.corrections.unwrap_or_default();
             let c = per_output.remove(&uid).ok_or_else(|| Fail::Local("this output has no correction".into()))?;
             print!("{}", apo::export_correction(&c));
@@ -1634,6 +1638,21 @@ fn preset_name_from_file(file: &std::path::Path) -> Option<String> {
     name.truncate(64);
     let name = name.trim_end().to_string();
     (!name.is_empty()).then_some(name)
+}
+
+fn split_query_and_index(mut args: Vec<String>) -> Res<(String, Option<u32>)> {
+    let n = if args.len() > 1
+        && let Some(Ok(n)) = args.last().map(|a| a.parse::<u32>())
+    {
+        if n == 0 {
+            return Err(Fail::Usage("match number must be >= 1".into()));
+        }
+        args.pop();
+        Some(n)
+    } else {
+        None
+    };
+    Ok((args.join(" "), n))
 }
 
 fn pick<T>(hits: &[T], n: Option<u32>) -> Res<&T> {
@@ -1979,6 +1998,30 @@ mod tests {
         assert!(matches!(cmd(&["eq", "reset", "--scope", "all"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::All })));
         assert!(matches!(cmd(&["watch", "--json"]), Cmd::Watch));
         assert!(parse(&["compare", "a", "--match", "--no-match"]).is_err());
+    }
+
+    #[test]
+    fn correction_apply_and_save_join_words_and_pick_index() {
+        match cmd(&["correction", "apply", "AirPods", "Pro"]) {
+            Cmd::Correction(CorrectionCmd::Apply { args }) => assert_eq!(split_query_and_index(args).ok(), Some(("AirPods Pro".into(), None))),
+            c => panic!("{c:?}"),
+        }
+        match cmd(&["correction", "apply", "AirPods", "Pro", "2"]) {
+            Cmd::Correction(CorrectionCmd::Apply { args }) => assert_eq!(split_query_and_index(args).ok(), Some(("AirPods Pro".into(), Some(2)))),
+            c => panic!("{c:?}"),
+        }
+        match cmd(&["correction", "apply", "990"]) {
+            Cmd::Correction(CorrectionCmd::Apply { args }) => assert_eq!(split_query_and_index(args).ok(), Some(("990".into(), None))),
+            c => panic!("{c:?}"),
+        }
+        match cmd(&["correction", "save", "HD", "650", "3", "--as", "Sennheiser"]) {
+            Cmd::Correction(CorrectionCmd::Save { args, preset }) => {
+                assert_eq!(split_query_and_index(args).ok(), Some(("HD 650".into(), Some(3))));
+                assert_eq!(preset.as_deref(), Some("Sennheiser"));
+            }
+            c => panic!("{c:?}"),
+        }
+        assert!(matches!(split_query_and_index(vec!["AirPods".into(), "0".into()]), Err(Fail::Usage(_))));
     }
 
     #[test]

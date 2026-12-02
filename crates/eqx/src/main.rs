@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use eqx_dsp::{BandParams, EqSettings, FilterType};
 use eqx_engine::{Engine, default_output_uid, is_virtual_loopback};
 
-fn write_tone_wav(path: &str, freq: f64, amp: f64, secs: f64) {
+fn write_tone_wav(path: &std::path::Path, freq: f64, amp: f64, secs: f64) {
     let sr = 48_000u32;
     let n = (secs * sr as f64) as u32;
     let mut data = Vec::with_capacity(n as usize * 4);
@@ -65,20 +65,21 @@ fn selftest() -> i32 {
     if refuse_if_daemon("selftest") {
         return 2;
     }
-    let tone = "/tmp/eqx-tone-1k.wav";
-    write_tone_wav(tone, 1000.0, 0.15, 16.0);
+    let tone = std::env::temp_dir().join("eqx-tone-1k.wav");
+    write_tone_wav(&tone, 1000.0, 0.15, 16.0);
 
     let flat = EqSettings { limiter_ceiling_db: 6.0, ..Default::default() };
     let mut engine = match Engine::start(None, &flat, &[]) {
         Ok(e) => e,
         Err(e) => {
+            let _ = std::fs::remove_file(&tone);
             println!("FAIL start: {e}");
             return 1;
         }
     };
     println!("engine on {} @ {} Hz", engine.output_uid, engine.sample_rate);
 
-    let mut player = Command::new("afplay").arg(tone).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("afplay");
+    let mut player = Command::new("afplay").arg(&tone).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("afplay");
     std::thread::sleep(Duration::from_millis(1500));
 
     let cases: Vec<(&str, EqSettings, f64)> = vec![
@@ -122,6 +123,7 @@ fn selftest() -> i32 {
     }
     let _ = player.kill();
     let _ = player.wait();
+    let _ = std::fs::remove_file(&tone);
     let snap = engine.meters();
     println!("callbacks={} samples={} unsupported={}", snap.callbacks, snap.samples, snap.unsupported);
     drop(engine);
@@ -135,11 +137,13 @@ fn apptest() -> i32 {
         return 2;
     }
     let (fa, fb) = (1000.0, 3000.0);
-    write_tone_wav("/tmp/eqx-a.wav", fa, 0.1, 20.0);
-    write_tone_wav("/tmp/eqx-b.wav", fb, 0.1, 20.0);
-    let spawn = |f: &str| Command::new("afplay").arg(f).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("afplay");
-    let mut pa = spawn("/tmp/eqx-a.wav");
-    let mut pb = spawn("/tmp/eqx-b.wav");
+    let tone_a = std::env::temp_dir().join("eqx-a.wav");
+    let tone_b = std::env::temp_dir().join("eqx-b.wav");
+    write_tone_wav(&tone_a, fa, 0.1, 20.0);
+    write_tone_wav(&tone_b, fb, 0.1, 20.0);
+    let spawn = |f: &std::path::Path| Command::new("afplay").arg(f).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("afplay");
+    let mut pa = spawn(&tone_a);
+    let mut pb = spawn(&tone_b);
     std::thread::sleep(Duration::from_millis(1500));
     let procs = eqx_engine::list_audio_processes();
     let find = |pid: u32| procs.iter().find(|p| p.pid == pid as i32).cloned();
@@ -149,6 +153,8 @@ fn apptest() -> i32 {
         let _ = pb.kill();
         let _ = pa.wait();
         let _ = pb.wait();
+        let _ = std::fs::remove_file(&tone_a);
+        let _ = std::fs::remove_file(&tone_b);
         return 1;
     };
     println!("process A obj={} key={} running_output={}; B obj={} key={}", a.object_id, a.key(), a.running_output, b.object_id, b.key());
@@ -156,6 +162,12 @@ fn apptest() -> i32 {
     let mut engine = match Engine::start(None, &flat, &[vec![a.object_id]]) {
         Ok(e) => e,
         Err(e) => {
+            let _ = pa.kill();
+            let _ = pb.kill();
+            let _ = pa.wait();
+            let _ = pb.wait();
+            let _ = std::fs::remove_file(&tone_a);
+            let _ = std::fs::remove_file(&tone_b);
             println!("FAIL start: {e}");
             return 1;
         }
@@ -210,6 +222,8 @@ fn apptest() -> i32 {
     let _ = pb.kill();
     let _ = pa.wait();
     let _ = pb.wait();
+    let _ = std::fs::remove_file(&tone_a);
+    let _ = std::fs::remove_file(&tone_b);
     drop(engine);
     println!("{}", if failed == 0 { "APPTEST PASS" } else { "APPTEST FAIL" });
     failed
@@ -321,22 +335,21 @@ pub(crate) fn set_login_item(on: bool) -> Result<String, String> {
             let s = p.to_string_lossy().to_string();
             s.find(".app/Contents/MacOS/").map(|i| s[..i + 4].to_string())
         });
-        let args: Vec<String> = std::iter::once("on".to_string()).chain(app).collect();
-        if autostart(&args) == 0 { Ok("start at login: on".into()) } else { Err("could not enable start at login".into()) }
+        if autostart(cli::AutostartCmd::On { app }) == 0 { Ok("start at login: on".into()) } else { Err("could not enable start at login".into()) }
     } else {
         std::fs::remove_file(agent_plist_path()).map_err(|e| e.to_string())?;
         Ok("start at login: off".into())
     }
 }
 
-fn autostart(args: &[String]) -> i32 {
+pub(crate) fn autostart(cmd: cli::AutostartCmd) -> i32 {
     let uid = Command::new("id").arg("-u").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).unwrap_or_default();
     let domain = format!("gui/{uid}");
     let target = format!("{domain}/{AGENT_LABEL}");
     let plist = agent_plist_path();
-    match args.first().map(String::as_str) {
-        Some("on") => {
-            let app = args.get(1).cloned().unwrap_or_else(|| format!("{}/Applications/eqx.app", std::env::var("HOME").unwrap_or_default()));
+    match cmd {
+        cli::AutostartCmd::On { app } => {
+            let app = app.unwrap_or_else(|| format!("{}/Applications/eqx.app", std::env::var("HOME").unwrap_or_default()));
             let exe = format!("{app}/Contents/MacOS/eqx");
             if !std::path::Path::new(&exe).exists() {
                 eprintln!("{exe} not found; run ./bundle.sh install first, or pass the path to eqx.app");
@@ -363,20 +376,16 @@ fn autostart(args: &[String]) -> i32 {
                 1
             }
         }
-        Some("off") => {
+        cli::AutostartCmd::Off => {
             let _ = launchctl(&["bootout", &target]);
             let _ = std::fs::remove_file(&plist);
             println!("autostart off");
             0
         }
-        Some("status") => {
+        cli::AutostartCmd::Status => {
             let loaded = launchctl(&["print", &target]);
             println!("plist: {}  loaded: {}", if plist.exists() { "yes" } else { "no" }, if loaded { "yes" } else { "no" });
             0
-        }
-        _ => {
-            eprintln!("usage: eqx autostart on [path/to/eqx.app] | off | status");
-            2
         }
     }
 }
