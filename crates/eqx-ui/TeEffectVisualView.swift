@@ -1,6 +1,82 @@
+import AVFoundation
 import SwiftUI
 
+private final class IrWaveformCache {
+    static let shared = IrWaveformCache()
+    private var cache: [String: [Float]] = [:]
+
+    func peaks(for path: String, bins: Int = 96) -> [Float]? {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let hit = cache[trimmed] { return hit }
+
+        let resolved = resolveUrl(trimmed)
+        guard let url = resolved,
+              let file = try? AVAudioFile(forReading: url) else {
+            return nil
+        }
+
+        let total = Int(file.length)
+        guard total > 0 else { return nil }
+        let format = file.processingFormat
+        let chCount = Int(format.channelCount)
+        guard chCount > 0 else { return nil }
+
+        // Read up to 250k frames (covers >5s at 48kHz)
+        let cap = min(total, 262_144)
+        guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(cap)) else {
+            return nil
+        }
+        do {
+            try file.read(into: buf, frameCount: AVAudioFrameCount(cap))
+        } catch {
+            return nil
+        }
+
+        let n = Int(buf.frameLength)
+        guard n > 0, let channels = buf.floatChannelData else { return nil }
+
+        var out = [Float](repeating: 0, count: bins)
+        var maxPeak: Float = 1e-6
+        for b in 0..<bins {
+            let start = (b * n) / bins
+            let end = max(start + 1, ((b + 1) * n) / bins)
+            var pk: Float = 0
+            for i in start..<min(end, n) {
+                for c in 0..<chCount {
+                    pk = max(pk, abs(channels[c][i]))
+                }
+            }
+            out[b] = pk
+            maxPeak = max(maxPeak, pk)
+        }
+        if maxPeak > 0 {
+            for b in 0..<bins { out[b] /= maxPeak }
+        }
+        cache[trimmed] = out
+        return out
+    }
+
+    private func resolveUrl(_ raw: String) -> URL? {
+        let fm = FileManager.default
+        let expanded = (raw as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") && fm.fileExists(atPath: expanded) {
+            return URL(fileURLWithPath: expanded)
+        }
+        let home = fm.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent(".config/eqx/irs").appendingPathComponent(raw),
+            home.appendingPathComponent("Library/Application Support/eqx/irs").appendingPathComponent(raw),
+        ]
+        for url in candidates where fm.fileExists(atPath: url.path) {
+            return url
+        }
+        return nil
+    }
+}
+
 struct TeEffectVisualView: View {
+    @Bindable var store: EqxStore
     let effect: EffectSpec
     let bypassed: Bool
 
@@ -9,40 +85,67 @@ struct TeEffectVisualView: View {
     private var secondaryColor: Color { active ? TeColor.param(.green) : TeColor.dim }
     private var warnColor: Color { active ? TeColor.param(.orange) : TeColor.dim }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(headerTitle)
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.mid)
-                Spacer()
-                Text(headerMeta)
-                    .font(TeFont.body)
-                    .foregroundStyle(active ? TeColor.text : TeColor.dim)
-            }
+    private var spectrum: [Float] {
+        store.holdBypass ? [] : store.spectrumPeaks
+    }
 
-            Canvas { ctx, size in
-                drawGrid(ctx: ctx, size: size)
-                switch effect {
-                case .Compressor(let p): drawCompressor(ctx: ctx, size: size, p: p)
-                case .BassEnhancer(let p): drawBassEnhancer(ctx: ctx, size: size, p: p)
-                case .Loudness(let p): drawLoudness(ctx: ctx, size: size, p: p)
-                case .MagicBoost(let p): drawMagicBoost(ctx: ctx, size: size, p: p)
-                case .DeEsser(let p): drawDeEsser(ctx: ctx, size: size, p: p)
-                case .Exciter(let p): drawExciter(ctx: ctx, size: size, p: p)
-                case .Tube(let p): drawTube(ctx: ctx, size: size, p: p)
-                case .Crossfeed(let p): drawCrossfeed(ctx: ctx, size: size, p: p)
-                case .Widener(let p): drawWidener(ctx: ctx, size: size, p: p)
-                case .Reverb(let p): drawReverb(ctx: ctx, size: size, p: p)
-                case .AutoGain(let p): drawAutoGain(ctx: ctx, size: size, p: p)
-                case .StereoUtil(let p): drawStereoUtil(ctx: ctx, size: size, p: p)
-                case .Convolver(let p): drawConvolver(ctx: ctx, size: size, p: p)
-                case .AudioUnit(let a): drawAudioUnit(ctx: ctx, size: size, a: a)
+    private var liveInDb: Double {
+        guard let s = store.status, !store.holdBypass else { return -90.0 }
+        let peak = max(s.in_l_peak ?? 0.0, s.in_r_peak ?? 0.0)
+        let rms = max(s.in_rms ?? 0.0, max(s.in_l_rms ?? 0.0, s.in_r_rms ?? 0.0))
+        let v = max(peak, rms)
+        return v > 1e-6 ? 20.0 * log10(v) : -90.0
+    }
+
+    private var liveInRmsDb: Double {
+        guard let s = store.status, !store.holdBypass else { return -90.0 }
+        let rms = max(s.in_rms ?? 0.0, max(s.in_l_rms ?? 0.0, s.in_r_rms ?? 0.0))
+        return rms > 1e-6 ? 20.0 * log10(rms) : -90.0
+    }
+
+    private var liveOutLR: (Double, Double) {
+        guard let s = store.status, !store.holdBypass else { return (0.0, 0.0) }
+        return (max(s.out_l_rms, s.out_l_peak), max(s.out_r_rms, s.out_r_peak))
+    }
+
+    var body: some View {
+        if case .AudioUnit = effect {
+            EmptyView()
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(headerTitle)
+                        .font(TeFont.body)
+                        .foregroundStyle(TeColor.mid)
+                    Spacer()
+                    Text(headerMeta)
+                        .font(TeFont.body)
+                        .foregroundStyle(active ? TeColor.text : TeColor.dim)
                 }
+
+                Canvas { ctx, size in
+                    drawGrid(ctx: ctx, size: size)
+                    switch effect {
+                    case .Compressor(let p): drawCompressor(ctx: ctx, size: size, p: p)
+                    case .BassEnhancer(let p): drawBassEnhancer(ctx: ctx, size: size, p: p)
+                    case .Loudness(let p): drawLoudness(ctx: ctx, size: size, p: p)
+                    case .MagicBoost(let p): drawMagicBoost(ctx: ctx, size: size, p: p)
+                    case .DeEsser(let p): drawDeEsser(ctx: ctx, size: size, p: p)
+                    case .Exciter(let p): drawExciter(ctx: ctx, size: size, p: p)
+                    case .Tube(let p): drawTube(ctx: ctx, size: size, p: p)
+                    case .Crossfeed(let p): drawCrossfeed(ctx: ctx, size: size, p: p)
+                    case .Widener(let p): drawWidener(ctx: ctx, size: size, p: p)
+                    case .Reverb(let p): drawReverb(ctx: ctx, size: size, p: p)
+                    case .AutoGain(let p): drawAutoGain(ctx: ctx, size: size, p: p)
+                    case .StereoUtil(let p): drawStereoUtil(ctx: ctx, size: size, p: p)
+                    case .Convolver(let p): drawConvolver(ctx: ctx, size: size, p: p)
+                    case .AudioUnit: break
+                    }
+                }
+                .frame(height: 92)
+                .background(TeColor.canvas)
+                .overlay(Rectangle().strokeBorder(TeColor.gridZero, lineWidth: 1))
             }
-            .frame(height: 92)
-            .background(TeColor.canvas)
-            .overlay(Rectangle().strokeBorder(TeColor.gridZero, lineWidth: 1))
         }
     }
 
@@ -51,16 +154,16 @@ struct TeEffectVisualView: View {
         case .Compressor: return "Transfer curve (-60 to 0 dB)"
         case .BassEnhancer: return "Harmonic band (20 Hz - 2 kHz)"
         case .Loudness: return "Equal-loudness contour (20 Hz - 20 kHz)"
-        case .MagicBoost: return "3-band crossover (20 Hz - 20 kHz)"
+        case .MagicBoost: return "3-band boost envelope (20 Hz - 20 kHz)"
         case .DeEsser: return "Sibilance band (2 kHz - 16 kHz)"
         case .Exciter: return "High-frequency harmonics (500 Hz - 20 kHz)"
-        case .Tube: return "Saturation curve (-1 to +1)"
-        case .Crossfeed: return "Crossfeed filter (20 Hz - 20 kHz)"
-        case .Widener: return "Stereo width & bass mono"
-        case .Reverb: return "Decay envelope (0 - 1500 ms)"
-        case .AutoGain: return "Leveling curve (-60 to 0 LUFS)"
-        case .StereoUtil: return "Channel routing & M/S trim"
-        case .Convolver: return "Impulse response mix & gain"
+        case .Tube: return "Saturation curve & waveform shaping"
+        case .Crossfeed: return "L/R crossfeed bleed, ITD & lowpass"
+        case .Widener: return "Stereo spread & bass mono core"
+        case .Reverb: return "Decay envelope (0 - 1500 ms) & tone"
+        case .AutoGain: return "Leveling curve (-80 to 0 LUFS)"
+        case .StereoUtil: return "Channel routing, delay & M/S trim"
+        case .Convolver: return "Impulse response waveform, mix & gain"
         case .AudioUnit: return "Audio Unit state"
         }
     }
@@ -77,7 +180,7 @@ struct TeEffectVisualView: View {
         case .MagicBoost(let p):
             return "\(formatHz(p.low_xover)) / \(formatHz(p.high_xover))"
         case .DeEsser(let p):
-            return p.listen ? "SOLO SIBILANCE" : String(format: "%@ · Q %.1f", formatHz(p.freq), p.q)
+            return p.listen ? "SOLO SIBILANCE" : String(format: "%@ · %.0f dB · Q %.1f", formatHz(p.freq), p.threshold_db, p.q)
         case .Exciter(let p):
             return p.listen ? "SOLO HARMONICS" : "> \(formatHz(p.freq))"
         case .Tube(let p):
@@ -127,6 +230,64 @@ struct TeEffectVisualView: View {
         return CGFloat(t) * w
     }
 
+    private func drawSpectrum(ctx: GraphicsContext, size: CGSize, minF: Double, maxF: Double, baseY: CGFloat? = nil) {
+        let spec = spectrum
+        guard !spec.isEmpty else { return }
+        let n = spec.count
+        let bottom = baseY ?? size.height
+        let maxH = bottom - 4
+        var path = Path()
+        var fill = Path()
+        var started = false
+        var firstX: CGFloat = 0
+        var lastX: CGFloat = 0
+
+        for i in 0..<n {
+            let hz = 20.0 * pow(1000.0, (Double(i) + 0.5) / Double(n))
+            if hz < minF * 0.85 || hz > maxF * 1.15 { continue }
+            let x = logX(hz, minF: minF, maxF: maxF, w: size.width)
+            let norm = ((Double(spec[i]) + 60.0) / 60.0).clamped(to: 0...1)
+            let y = bottom - CGFloat(norm) * maxH
+            if !started {
+                firstX = x
+                fill.move(to: CGPoint(x: x, y: bottom))
+                fill.addLine(to: CGPoint(x: x, y: y))
+                path.move(to: CGPoint(x: x, y: y))
+                started = true
+            } else {
+                fill.addLine(to: CGPoint(x: x, y: y))
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+            lastX = x
+        }
+        if started {
+            fill.addLine(to: CGPoint(x: lastX, y: bottom))
+            fill.addLine(to: CGPoint(x: firstX, y: bottom))
+            fill.closeSubpath()
+            ctx.fill(fill, with: .color(TeColor.faint.opacity(0.28)))
+            ctx.stroke(path, with: .color(TeColor.faint.opacity(0.65)), lineWidth: 1)
+        }
+    }
+
+    private func compOutDb(_ inDb: Double, _ p: CompressorParams) -> (outDb: Double, gr: Double) {
+        let slope = 1.0 - 1.0 / max(1.0, p.ratio)
+        let halfKnee = p.knee_db * 0.5
+        let over = inDb - p.threshold_db
+        let gr: Double
+        if p.knee_db > 0.0 && over > -halfKnee && over < halfKnee {
+            let x = over + halfKnee
+            gr = slope * (x * x) / (2.0 * p.knee_db)
+        } else if over > 0.0 {
+            gr = over * slope
+        } else {
+            gr = 0.0
+        }
+        let wetGain = pow(10.0, (p.makeup_db - gr) / 20.0)
+        let gEff = (1.0 - p.mix) + p.mix * wetGain
+        let outDb = inDb + 20.0 * log10(max(1e-6, gEff))
+        return (outDb, gr)
+    }
+
     private func drawCompressor(ctx: GraphicsContext, size: CGSize, p: CompressorParams) {
         let w = size.width, h = size.height
         var unity = Path()
@@ -140,69 +301,116 @@ struct TeEffectVisualView: View {
         tLine.addLine(to: CGPoint(x: tx, y: h))
         ctx.stroke(tLine, with: .color(TeColor.gridZero), lineWidth: 1)
 
-        var curve = Path()
+        var wetCurve = Path()
+        var mixCurve = Path()
         let steps = 80
-        let slope = 1.0 - 1.0 / max(1.0, p.ratio)
-        let halfKnee = p.knee_db * 0.5
         for i in 0...steps {
             let xNorm = Double(i) / Double(steps)
             let inDb = -60.0 + xNorm * 60.0
-            let over = inDb - p.threshold_db
-            let gr: Double
-            if p.knee_db > 0.0 && over > -halfKnee && over < halfKnee {
-                let x = over + halfKnee
-                gr = slope * (x * x) / (2.0 * p.knee_db)
-            } else if over > 0.0 {
-                gr = over * slope
+            let (outDb, gr) = compOutDb(inDb, p)
+            let wetDb = inDb + p.makeup_db - gr
+
+            let yMix = h - CGFloat(((outDb + 60.0) / 60.0).clamped(to: 0...1)) * h
+            let yWet = h - CGFloat(((wetDb + 60.0) / 60.0).clamped(to: 0...1)) * h
+            let x = CGFloat(xNorm) * w
+            if i == 0 {
+                mixCurve.move(to: CGPoint(x: x, y: yMix))
+                wetCurve.move(to: CGPoint(x: x, y: yWet))
             } else {
-                gr = 0.0
+                mixCurve.addLine(to: CGPoint(x: x, y: yMix))
+                wetCurve.addLine(to: CGPoint(x: x, y: yWet))
             }
-            let wetOut = inDb - gr + p.makeup_db
-            let outDb = inDb * (1.0 - p.mix) + wetOut * p.mix
-            let yNorm = ((outDb + 60.0) / 60.0).clamped(to: 0...1)
-            let pt = CGPoint(x: CGFloat(xNorm) * w, y: h - CGFloat(yNorm) * h)
-            if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
         }
-        ctx.stroke(curve, with: .color(primaryColor), lineWidth: 2)
+        if p.mix < 0.99 {
+            ctx.stroke(wetCurve, with: .color(primaryColor.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        }
+        ctx.stroke(mixCurve, with: .color(primaryColor), lineWidth: 2)
+
+        let inDb = p.rms_mode ? liveInRmsDb : liveInDb
+        if inDb > -59.5 {
+            let (outDb, gr) = compOutDb(inDb, p)
+            let lx = CGFloat(((inDb + 60.0) / 60.0).clamped(to: 0...1)) * w
+            let ly = h - CGFloat(((outDb + 60.0) / 60.0).clamped(to: 0...1)) * h
+            var guide = Path()
+            guide.move(to: CGPoint(x: lx, y: h))
+            guide.addLine(to: CGPoint(x: lx, y: ly))
+            ctx.stroke(guide, with: .color(TeColor.faint.opacity(0.6)), lineWidth: 1)
+            let dotColor = (active && gr > 0.3) ? warnColor : TeColor.text
+            ctx.fill(Path(ellipseIn: CGRect(x: lx - 3.5, y: ly - 3.5, width: 7, height: 7)), with: .color(dotColor))
+
+            if active && gr > 0.2 {
+                let grH = CGFloat((gr / 24.0).clamped(to: 0...1)) * (h - 8)
+                ctx.fill(Path(CGRect(x: w - 6, y: 4, width: 4, height: grH)), with: .color(warnColor))
+            }
+        }
     }
 
     private func drawBassEnhancer(ctx: GraphicsContext, size: CGSize, p: BassParams) {
         let w = size.width, h = size.height
         let minF = 20.0, maxF = 2000.0
-        let baseY = h * 0.82
+        let baseY = h * 0.84
+        let steps = 90
+
+        drawSpectrum(ctx: ctx, size: size, minF: minF, maxF: maxF, baseY: baseY)
 
         let xFloor = logX(p.floor_hz, minF: minF, maxF: maxF, w: w)
         let xFreq = logX(p.freq, minF: minF, maxF: maxF, w: w)
-        let xHarmLo = logX(p.freq * 1.8, minF: minF, maxF: maxF, w: w)
-        let xCeil = logX(p.ceiling_hz, minF: minF, maxF: maxF, w: w)
 
-        // Fundamental pickup zone
-        let fundRect = CGRect(x: p.floor_active ? xFloor : 0, y: h * 0.25, width: max(4, xFreq - (p.floor_active ? xFloor : 0)), height: baseY - h * 0.25)
-        ctx.fill(Path(fundRect), with: .color(primaryColor.opacity(0.18)))
-
-        // Generated harmonics band
-        let harmHeight = CGFloat(0.15 + 0.6 * p.amount) * (baseY - 8)
-        let harmRect = CGRect(x: xHarmLo, y: baseY - harmHeight, width: max(4, xCeil - xHarmLo), height: harmHeight)
-        ctx.fill(Path(harmRect), with: .color(secondaryColor.opacity(0.24)))
-
-        var harmCurve = Path()
-        harmCurve.move(to: CGPoint(x: xHarmLo, y: baseY))
-        harmCurve.addLine(to: CGPoint(x: xHarmLo + 10, y: baseY - harmHeight))
-        harmCurve.addLine(to: CGPoint(x: max(xHarmLo + 12, xCeil - 10), y: baseY - harmHeight))
-        harmCurve.addLine(to: CGPoint(x: xCeil, y: baseY))
-        ctx.stroke(harmCurve, with: .color(secondaryColor), lineWidth: 2)
+        var ref = Path()
+        ref.move(to: CGPoint(x: xFreq, y: 0))
+        ref.addLine(to: CGPoint(x: xFreq, y: h))
+        ctx.stroke(ref, with: .color(TeColor.gridZero), lineWidth: 1)
 
         if p.floor_active {
             var fl = Path()
             fl.move(to: CGPoint(x: xFloor, y: 0))
             fl.addLine(to: CGPoint(x: xFloor, y: h))
             ctx.stroke(fl, with: .color(warnColor), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+
+            if !p.listen {
+                var dryPath = Path()
+                for i in 0...steps {
+                    let t = Double(i) / Double(steps)
+                    let f = minF * pow(maxF / minF, t)
+                    let mag = 1.0 / sqrt(1.0 + pow(max(10.0, p.floor_hz) / f, 4.0))
+                    let y = baseY - CGFloat(mag) * (baseY - h * 0.35)
+                    let pt = CGPoint(x: CGFloat(t) * w, y: y)
+                    if i == 0 { dryPath.move(to: pt) } else { dryPath.addLine(to: pt) }
+                }
+                ctx.stroke(dryPath, with: .color(TeColor.faint), lineWidth: 1.2)
+            }
         }
+
+        let hpCut = p.freq * 1.8
+        let lpCut = max(20.0, p.ceiling_hz)
+        let amp = CGFloat(0.18 + 0.68 * p.amount) * (baseY - 8)
+        var harmCurve = Path()
+        var harmFill = Path()
+        harmFill.move(to: CGPoint(x: 0, y: baseY))
+        for i in 0...steps {
+            let t = Double(i) / Double(steps)
+            let f = minF * pow(maxF / minF, t)
+            let hp2 = 1.0 / (1.0 + pow(hpCut / f, 4.0))
+            let lp1 = 1.0 / sqrt(1.0 + pow(f / lpCut, 4.0))
+            let mag = hp2 * lp1
+            let y = baseY - CGFloat(mag) * amp
+            let pt = CGPoint(x: CGFloat(t) * w, y: y)
+            if i == 0 { harmCurve.move(to: pt) } else { harmCurve.addLine(to: pt) }
+            harmFill.addLine(to: pt)
+        }
+        harmFill.addLine(to: CGPoint(x: w, y: baseY))
+        harmFill.closeSubpath()
+
+        let bandColor = p.listen ? warnColor : secondaryColor
+        ctx.fill(harmFill, with: .color(bandColor.opacity(0.22)))
+        ctx.stroke(harmCurve, with: .color(bandColor), lineWidth: 2)
     }
 
     private func drawLoudness(ctx: GraphicsContext, size: CGSize, p: LoudnessParams) {
         let w = size.width, h = size.height
-        let midY = h * 0.55
+        let midY = h * 0.5
+        drawSpectrum(ctx: ctx, size: size, minF: 20, maxF: 20000)
+
         var zero = Path()
         zero.move(to: CGPoint(x: 0, y: midY))
         zero.addLine(to: CGPoint(x: w, y: midY))
@@ -218,8 +426,8 @@ struct TeEffectVisualView: View {
             let lowShelf = lowGain / (1.0 + pow(f / max(20.0, p.bass_freq), 2.0))
             let highShelf = highGain / (1.0 + pow(10000.0 / f, 2.0))
             let totalDb = lowShelf + highShelf + p.output_db
-            let y = midY - CGFloat(totalDb / 18.0) * (h * 0.42)
-            let pt = CGPoint(x: CGFloat(t) * w, y: y.clamped(to: 4...(h - 4)))
+            let y = midY - CGFloat(totalDb / 24.0) * (h * 0.44)
+            let pt = CGPoint(x: CGFloat(t) * w, y: y.clamped(to: 3...(h - 3)))
             if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
         }
         ctx.stroke(path, with: .color(primaryColor), lineWidth: 2)
@@ -229,178 +437,387 @@ struct TeEffectVisualView: View {
         let w = size.width, h = size.height
         let xLow = logX(p.low_xover, minF: 20, maxF: 20000, w: w)
         let xHigh = logX(p.high_xover, minF: 20, maxF: 20000, w: w)
-        let baseY = h * 0.72
+        let baseY = h * 0.82
+
+        drawSpectrum(ctx: ctx, size: size, minF: 20, maxF: 20000, baseY: baseY)
+
+        var zero = Path()
+        zero.move(to: CGPoint(x: 0, y: baseY))
+        zero.addLine(to: CGPoint(x: w, y: baseY))
+        ctx.stroke(zero, with: .color(TeColor.gridZero), lineWidth: 1)
 
         var xovers = Path()
         xovers.move(to: CGPoint(x: xLow, y: 0)); xovers.addLine(to: CGPoint(x: xLow, y: h))
         xovers.move(to: CGPoint(x: xHigh, y: 0)); xovers.addLine(to: CGPoint(x: xHigh, y: h))
         ctx.stroke(xovers, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-        let lowLift = CGFloat(p.amount) * h * 0.45
-        let hiLift = CGFloat(p.clarity) * h * 0.42
+        let lowGain = 1.0 + 2.2 * p.amount
+        let midGain = 1.0 + 1.5 * p.amount
+        let highGain = (1.0 + 1.4 * (p.amount + p.clarity * 0.5)) * (1.0 + p.clarity * 0.45)
+        let maxDb = 16.0
+
+        let steps = 90
         var curve = Path()
-        curve.move(to: CGPoint(x: 0, y: baseY - lowLift))
-        curve.addLine(to: CGPoint(x: xLow, y: baseY - lowLift * 0.8))
-        curve.addLine(to: CGPoint(x: (xLow + xHigh) * 0.5, y: baseY))
-        curve.addLine(to: CGPoint(x: xHigh, y: baseY - hiLift * 0.7))
-        curve.addLine(to: CGPoint(x: w, y: baseY - hiLift))
+        var fill = Path()
+        fill.move(to: CGPoint(x: 0, y: baseY))
+        for i in 0...steps {
+            let t = Double(i) / Double(steps)
+            let f = 20.0 * pow(1000.0, t)
+            let wLow = 1.0 / sqrt(1.0 + pow(f / max(20.0, p.low_xover), 4.0))
+            let rem = 1.0 - wLow
+            let wMid = rem / sqrt(1.0 + pow(f / max(p.low_xover + 10.0, p.high_xover), 4.0))
+            let wHigh = max(0.0, rem - wMid)
+            let g = wLow * lowGain + wMid * midGain + wHigh * highGain
+            let db = 20.0 * log10(max(1.0, g))
+            let y = baseY - CGFloat((db / maxDb).clamped(to: 0...1)) * (baseY - 8)
+            let pt = CGPoint(x: CGFloat(t) * w, y: y)
+            if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
+            fill.addLine(to: pt)
+        }
+        fill.addLine(to: CGPoint(x: w, y: baseY))
+        fill.closeSubpath()
+
+        ctx.fill(fill, with: .color(primaryColor.opacity(0.20)))
         ctx.stroke(curve, with: .color(primaryColor), lineWidth: 2)
     }
 
     private func drawDeEsser(ctx: GraphicsContext, size: CGSize, p: DeEsserParams) {
         let w = size.width, h = size.height
-        let baseY = h * 0.78
-        let thY = h * CGFloat(1.0 - ((p.threshold_db + 48.0) / 48.0).clamped(to: 0.08...0.92))
+        let minF = 2000.0, maxF = 16000.0
+        let steps = 90
+        let q = max(0.5, p.q)
 
-        var th = Path()
-        th.move(to: CGPoint(x: 0, y: thY))
-        th.addLine(to: CGPoint(x: w, y: thY))
-        ctx.stroke(th, with: .color(warnColor), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        drawSpectrum(ctx: ctx, size: size, minF: minF, maxF: maxF)
 
-        let steps = 80
-        var path = Path()
-        let centerLog = log10(p.freq)
-        let bw = 0.35 / max(0.5, p.q)
-        for i in 0...steps {
-            let t = Double(i) / Double(steps)
-            let f = 2000.0 * pow(8.0, t)
-            let d = (log10(f) - centerLog) / bw
-            let bell = exp(-0.5 * d * d)
-            let y = baseY - CGFloat(bell * (0.25 + 0.55 * p.amount)) * (baseY - 8)
-            let pt = CGPoint(x: CGFloat(t) * w, y: y)
-            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        if p.listen {
+            let baseY = h * 0.84
+            var path = Path()
+            var fill = Path()
+            fill.move(to: CGPoint(x: 0, y: baseY))
+            for i in 0...steps {
+                let t = Double(i) / Double(steps)
+                let f = minF * pow(maxF / minF, t)
+                let x = (f / p.freq) - (p.freq / f)
+                let bp = 1.0 / sqrt(1.0 + q * q * x * x)
+                let y = baseY - CGFloat(bp) * (baseY - 10)
+                let pt = CGPoint(x: CGFloat(t) * w, y: y)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                fill.addLine(to: pt)
+            }
+            fill.addLine(to: CGPoint(x: w, y: baseY))
+            fill.closeSubpath()
+            ctx.fill(fill, with: .color(warnColor.opacity(0.22)))
+            ctx.stroke(path, with: .color(warnColor), lineWidth: 2)
+        } else {
+            let topY = h * 0.18
+            var zero = Path()
+            zero.move(to: CGPoint(x: 0, y: topY))
+            zero.addLine(to: CGPoint(x: w, y: topY))
+            ctx.stroke(zero, with: .color(TeColor.gridZero), lineWidth: 1)
+
+            let maxCutPx = CGFloat(p.amount.clamped(to: 0...1)) * (h - topY - 10)
+            var path = Path()
+            var fill = Path()
+            fill.move(to: CGPoint(x: 0, y: topY))
+            for i in 0...steps {
+                let t = Double(i) / Double(steps)
+                let f = minF * pow(maxF / minF, t)
+                let x = (f / p.freq) - (p.freq / f)
+                let bp = 1.0 / sqrt(1.0 + q * q * x * x)
+                let y = topY + CGFloat(bp) * maxCutPx
+                let pt = CGPoint(x: CGFloat(t) * w, y: y)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                fill.addLine(to: pt)
+            }
+            fill.addLine(to: CGPoint(x: w, y: topY))
+            fill.closeSubpath()
+            ctx.fill(fill, with: .color(primaryColor.opacity(0.22)))
+            ctx.stroke(path, with: .color(primaryColor), lineWidth: 2)
         }
-        ctx.stroke(path, with: .color(primaryColor), lineWidth: 2)
     }
 
     private func drawExciter(ctx: GraphicsContext, size: CGSize, p: ExciterParams) {
         let w = size.width, h = size.height
-        let xFreq = logX(p.freq, minF: 500, maxF: 20000, w: w)
-        let baseY = h * 0.82
-        let topY = baseY - CGFloat(0.15 + 0.65 * p.amount) * (baseY - 8)
+        let minF = 500.0, maxF = 20000.0
+        let baseY = h * 0.84
+        let amp = CGFloat(0.15 + 0.68 * p.amount) * (baseY - 8)
+        let steps = 90
 
-        let rect = CGRect(x: xFreq, y: topY, width: max(2, w - xFreq), height: baseY - topY)
-        ctx.fill(Path(rect), with: .color(secondaryColor.opacity(0.2)))
+        drawSpectrum(ctx: ctx, size: size, minF: minF, maxF: maxF, baseY: baseY)
+
+        let xFreq = logX(p.freq, minF: minF, maxF: maxF, w: w)
+        var ref = Path()
+        ref.move(to: CGPoint(x: xFreq, y: 0))
+        ref.addLine(to: CGPoint(x: xFreq, y: h))
+        ctx.stroke(ref, with: .color(TeColor.gridZero), lineWidth: 1)
 
         var path = Path()
-        path.move(to: CGPoint(x: 0, y: baseY))
-        path.addLine(to: CGPoint(x: max(0, xFreq - 16), y: baseY))
-        path.addLine(to: CGPoint(x: min(w, xFreq + 16), y: topY))
-        path.addLine(to: CGPoint(x: w, y: topY))
-        ctx.stroke(path, with: .color(secondaryColor), lineWidth: 2)
+        var fill = Path()
+        fill.move(to: CGPoint(x: 0, y: baseY))
+        for i in 0...steps {
+            let t = Double(i) / Double(steps)
+            let f = minF * pow(maxF / minF, t)
+            let hp4 = 1.0 / (1.0 + pow(p.freq / f, 4.0))
+            let y = baseY - CGFloat(hp4) * amp
+            let pt = CGPoint(x: CGFloat(t) * w, y: y)
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            fill.addLine(to: pt)
+        }
+        fill.addLine(to: CGPoint(x: w, y: baseY))
+        fill.closeSubpath()
+
+        let color = p.listen ? warnColor : secondaryColor
+        ctx.fill(fill, with: .color(color.opacity(0.20 + 0.12 * p.harmonics)))
+        ctx.stroke(path, with: .color(color), lineWidth: 2)
     }
 
     private func drawTube(ctx: GraphicsContext, size: CGSize, p: TubeParams) {
         let w = size.width, h = size.height
+        let txW = w * 0.36
+        let waveX0 = w * 0.42
+        let waveW = w - waveX0 - 8
+
+        // Left: Transfer curve (-1..+1)
+        var axes = Path()
+        axes.move(to: CGPoint(x: 0, y: h * 0.5)); axes.addLine(to: CGPoint(x: txW, y: h * 0.5))
+        axes.move(to: CGPoint(x: txW * 0.5, y: 0)); axes.addLine(to: CGPoint(x: txW * 0.5, y: h))
+        ctx.stroke(axes, with: .color(TeColor.gridZero), lineWidth: 1)
+
         var unity = Path()
-        unity.move(to: CGPoint(x: 0, y: h))
-        unity.addLine(to: CGPoint(x: w, y: 0))
+        unity.move(to: CGPoint(x: 4, y: h - 4))
+        unity.addLine(to: CGPoint(x: txW - 4, y: 4))
         ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
         let g = 1.0 + p.drive * 4.0
-        let b = p.bias * 0.45
-        let steps = 80
-        var path = Path()
+        let b = 0.2 * p.bias * p.drive
+        let biasOff = tanh(b)
+        func shape(_ x: Double) -> Double {
+            let shaped = (tanh(x * g + b) - biasOff) / g
+            return x * (1.0 - p.mix) + shaped * p.mix
+        }
+
+        let steps = 60
+        var txPath = Path()
         for i in 0...steps {
             let t = Double(i) / Double(steps)
             let x = -1.0 + 2.0 * t
-            let wet = tanh(x * g + b) - tanh(b)
-            let normWet = wet / max(0.1, tanh(g + b) - tanh(b))
-            let yVal = x * (1.0 - p.mix) + normWet * p.mix
-            let y = h * 0.5 - CGFloat(yVal.clamped(to: -1...1)) * (h * 0.44)
-            let pt = CGPoint(x: CGFloat(t) * w, y: y)
-            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            let yVal = shape(x)
+            let px = 4 + CGFloat(t) * (txW - 8)
+            let py = h * 0.5 - CGFloat(yVal.clamped(to: -1...1)) * (h * 0.42)
+            if i == 0 { txPath.move(to: CGPoint(x: px, y: py)) } else { txPath.addLine(to: CGPoint(x: px, y: py)) }
         }
-        ctx.stroke(path, with: .color(warnColor), lineWidth: 2)
+        ctx.stroke(txPath, with: .color(warnColor), lineWidth: 2)
+
+        // Divider
+        var div = Path()
+        div.move(to: CGPoint(x: w * 0.39, y: 6)); div.addLine(to: CGPoint(x: w * 0.39, y: h - 6))
+        ctx.stroke(div, with: .color(TeColor.gridZero), lineWidth: 1)
+
+        // Right: Dry vs Saturated sine wave preview
+        var wAxis = Path()
+        wAxis.move(to: CGPoint(x: waveX0, y: h * 0.5)); wAxis.addLine(to: CGPoint(x: waveX0 + waveW, y: h * 0.5))
+        ctx.stroke(wAxis, with: .color(TeColor.gridZero), lineWidth: 1)
+
+        var dryWave = Path()
+        var wetWave = Path()
+        let wSteps = 90
+        for i in 0...wSteps {
+            let t = Double(i) / Double(wSteps)
+            let x = sin(t * Double.pi * 3.0)
+            let yDry = h * 0.5 - CGFloat(x) * (h * 0.38)
+            let yWet = h * 0.5 - CGFloat(shape(x).clamped(to: -1...1)) * (h * 0.38)
+            let px = waveX0 + CGFloat(t) * waveW
+            if i == 0 {
+                dryWave.move(to: CGPoint(x: px, y: yDry))
+                wetWave.move(to: CGPoint(x: px, y: yWet))
+            } else {
+                dryWave.addLine(to: CGPoint(x: px, y: yDry))
+                wetWave.addLine(to: CGPoint(x: px, y: yWet))
+            }
+        }
+        ctx.stroke(dryWave, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        ctx.stroke(wetWave, with: .color(warnColor), lineWidth: 2)
     }
 
     private func drawCrossfeed(ctx: GraphicsContext, size: CGSize, p: CrossfeedParams) {
         let w = size.width, h = size.height
-        let steps = 80
-        var path = Path()
-        let baseAtten = ((p.level_db + 20.0) / 20.0).clamped(to: 0.05...1.0)
-        for i in 0...steps {
-            let t = Double(i) / Double(steps)
+        let routeW = w * 0.64
+        let lY = h * 0.28, rY = h * 0.72
+        let x0: CGFloat = 20, x1: CGFloat = routeW - 14
+        let midX = (x0 + x1) * 0.5
+
+        // Main L and R direct paths
+        var direct = Path()
+        direct.move(to: CGPoint(x: x0, y: lY)); direct.addLine(to: CGPoint(x: x1, y: lY))
+        direct.move(to: CGPoint(x: x0, y: rY)); direct.addLine(to: CGPoint(x: x1, y: rY))
+        ctx.stroke(direct, with: .color(primaryColor), lineWidth: 2)
+
+        // Crossfeed bleed paths (thickness/opacity by level_db, horizontal offset by delay_ms)
+        let normLevel = ((p.level_db + 20.0) / 20.0).clamped(to: 0.05...1.0)
+        let itdShift = CGFloat(p.delay_ms.clamped(to: 0...1)) * 22.0
+        var bleed = Path()
+        bleed.move(to: CGPoint(x: midX - 24, y: lY))
+        bleed.addLine(to: CGPoint(x: midX + 12 + itdShift, y: rY))
+        bleed.move(to: CGPoint(x: midX - 24, y: rY))
+        bleed.addLine(to: CGPoint(x: midX + 12 + itdShift, y: lY))
+        ctx.stroke(bleed, with: .color(secondaryColor.opacity(0.30 + 0.65 * normLevel)),
+                   style: StrokeStyle(lineWidth: 1.0 + CGFloat(normLevel) * 2.0, dash: [4, 2]))
+
+        // Live L/R dots
+        let (ol, or) = liveOutLR
+        if ol > 0.002 {
+            let r = 2.0 + CGFloat(min(1.0, ol * 1.4)) * 3.0
+            ctx.fill(Path(ellipseIn: CGRect(x: x1 - r, y: lY - r, width: r * 2, height: r * 2)), with: .color(secondaryColor))
+        }
+        if or > 0.002 {
+            let r = 2.0 + CGFloat(min(1.0, or * 1.4)) * 3.0
+            ctx.fill(Path(ellipseIn: CGRect(x: x1 - r, y: rY - r, width: r * 2, height: r * 2)), with: .color(secondaryColor))
+        }
+
+        // Right mini lowpass response (cutoff 200-2000 Hz)
+        let lpX0 = routeW + 8, lpW = w - lpX0 - 10
+        var div = Path()
+        div.move(to: CGPoint(x: routeW, y: 6)); div.addLine(to: CGPoint(x: routeW, y: h - 6))
+        ctx.stroke(div, with: .color(TeColor.gridZero), lineWidth: 1)
+
+        let gainLin = pow(10.0, p.level_db / 20.0)
+        var lpPath = Path()
+        for i in 0...40 {
+            let t = Double(i) / 40.0
             let f = 20.0 * pow(1000.0, t)
             let lp = 1.0 / sqrt(1.0 + pow(f / max(100.0, p.cutoff), 2.0))
-            let y = h * 0.88 - CGFloat(lp * baseAtten) * (h * 0.72)
-            let pt = CGPoint(x: CGFloat(t) * w, y: y)
-            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            let db = 20.0 * log10(max(1e-6, gainLin * lp))
+            let norm = ((db + 36.0) / 36.0).clamped(to: 0...1)
+            let pt = CGPoint(x: lpX0 + CGFloat(t) * lpW, y: h * 0.88 - CGFloat(norm) * (h * 0.74))
+            if i == 0 { lpPath.move(to: pt) } else { lpPath.addLine(to: pt) }
         }
-        ctx.stroke(path, with: .color(primaryColor), lineWidth: 2)
+        ctx.stroke(lpPath, with: .color(secondaryColor), lineWidth: 1.8)
     }
 
     private func drawWidener(ctx: GraphicsContext, size: CGSize, p: WidenerParams) {
         let w = size.width, h = size.height
-        let cy = h * 0.45
         let cx = w * 0.5
-        let maxHalf = w * 0.42
-        let curHalf = maxHalf * CGFloat((p.width / 2.0).clamped(to: 0.02...1.0))
+        let apex = CGPoint(x: cx, y: h - 10)
+        let topY: CGFloat = 10
+        let fanH = apex.y - topY
+        let maxSpread = w * 0.42
 
-        var track = Path()
-        track.addRect(CGRect(x: cx - maxHalf, y: cy - 8, width: maxHalf * 2, height: 16))
-        ctx.stroke(track, with: .color(TeColor.gridZero), lineWidth: 1)
+        // 100% unity reference cone
+        let unityHalf = maxSpread * 0.5
+        var unity = Path()
+        unity.move(to: apex); unity.addLine(to: CGPoint(x: cx - unityHalf, y: topY))
+        unity.move(to: apex); unity.addLine(to: CGPoint(x: cx + unityHalf, y: topY))
+        ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
+        // Center axis
         var center = Path()
-        center.move(to: CGPoint(x: cx, y: cy - 14))
-        center.addLine(to: CGPoint(x: cx, y: cy + 14))
-        ctx.stroke(center, with: .color(TeColor.faint), lineWidth: 1)
+        center.move(to: apex); center.addLine(to: CGPoint(x: cx, y: topY - 2))
+        ctx.stroke(center, with: .color(TeColor.gridZero), lineWidth: 1)
 
-        let fill = CGRect(x: cx - curHalf, y: cy - 7, width: curHalf * 2, height: 14)
-        ctx.fill(Path(fill), with: .color(primaryColor.opacity(0.65)))
+        // Stereo width fan
+        let half = maxSpread * CGFloat((p.width / 2.0).clamped(to: 0...1))
+        if half > 1.0 {
+            var fan = Path()
+            fan.move(to: apex)
+            fan.addLine(to: CGPoint(x: cx - half, y: topY))
+            fan.addLine(to: CGPoint(x: cx + half, y: topY))
+            fan.closeSubpath()
+            ctx.fill(fan, with: .color(primaryColor.opacity(0.22)))
 
+            var edges = Path()
+            edges.move(to: apex); edges.addLine(to: CGPoint(x: cx - half, y: topY))
+            edges.move(to: apex); edges.addLine(to: CGPoint(x: cx + half, y: topY))
+            ctx.stroke(edges, with: .color(primaryColor), lineWidth: 2)
+        } else {
+            var mono = Path()
+            mono.move(to: apex); mono.addLine(to: CGPoint(x: cx, y: topY))
+            ctx.stroke(mono, with: .color(primaryColor), lineWidth: 2.5)
+        }
+
+        // Bass mono core at bottom center
         if p.bass_mono_hz > 20.0 {
             let bmFrac = CGFloat((p.bass_mono_hz / 300.0).clamped(to: 0...1))
-            let bmRect = CGRect(x: cx - maxHalf, y: h * 0.75, width: maxHalf * 2 * bmFrac, height: 6)
-            ctx.fill(Path(bmRect), with: .color(secondaryColor))
+            let coreH = fanH * (0.18 + 0.55 * bmFrac)
+            var core = Path()
+            core.move(to: apex); core.addLine(to: CGPoint(x: cx, y: apex.y - coreH))
+            ctx.stroke(core, with: .color(secondaryColor), lineWidth: 4)
+        }
+
+        // Live L/R activity dots at fan tips
+        let (ol, or) = liveOutLR
+        if ol > 0.002 {
+            let r = 2.0 + CGFloat(min(1.0, ol * 1.4)) * 2.5
+            ctx.fill(Path(ellipseIn: CGRect(x: cx - half - r, y: topY - r, width: r * 2, height: r * 2)), with: .color(secondaryColor))
+        }
+        if or > 0.002 {
+            let r = 2.0 + CGFloat(min(1.0, or * 1.4)) * 2.5
+            ctx.fill(Path(ellipseIn: CGRect(x: cx + half - r, y: topY - r, width: r * 2, height: r * 2)), with: .color(secondaryColor))
         }
     }
 
     private func drawReverb(ctx: GraphicsContext, size: CGSize, p: ReverbParams) {
         let w = size.width, h = size.height
-        let baseY = h * 0.86
-        let preX = CGFloat((p.pre_delay_ms / 1500.0).clamped(to: 0...0.2)) * w
-        let decaySpan = max(0.15, 0.25 + p.room_size * 0.72) * (w - preX)
+        let baseY = h * 0.78
+        let maxMs = 1500.0
+        let preX = CGFloat((p.pre_delay_ms / maxMs).clamped(to: 0...0.2)) * w
         let amp = CGFloat(0.2 + 0.75 * p.mix) * (baseY - 10)
 
+        let fb = 0.7 + p.room_size * 0.28
+        let hfFb = fb * (1.0 - p.damping * 0.35)
+        let steps = 80
+
         var env = Path()
+        var hfEnv = Path()
         env.move(to: CGPoint(x: preX, y: baseY))
         env.addLine(to: CGPoint(x: preX, y: baseY - amp))
-        let steps = 60
+        hfEnv.move(to: CGPoint(x: preX, y: baseY))
+        hfEnv.addLine(to: CGPoint(x: preX, y: baseY - amp))
+
         for i in 1...steps {
-            let t = Double(i) / Double(steps)
-            let x = preX + CGFloat(t) * decaySpan
-            let y = baseY - amp * CGFloat(exp(-3.5 * t * (1.0 + p.damping * 0.8)))
-            env.addLine(to: CGPoint(x: x, y: y))
+            let tMs = (Double(i) / Double(steps)) * (maxMs - p.pre_delay_ms)
+            let x = preX + CGFloat(tMs / maxMs) * w
+            let decay = pow(fb, tMs / 31.2)
+            let hfDecay = pow(hfFb, tMs / 31.2)
+            env.addLine(to: CGPoint(x: x, y: baseY - amp * CGFloat(decay)))
+            hfEnv.addLine(to: CGPoint(x: x, y: baseY - amp * CGFloat(hfDecay)))
         }
         env.addLine(to: CGPoint(x: w, y: baseY))
-        ctx.fill(env, with: .color(primaryColor.opacity(0.22)))
+        hfEnv.addLine(to: CGPoint(x: w, y: baseY))
+
+        ctx.fill(env, with: .color(primaryColor.opacity(0.16)))
+        ctx.fill(hfEnv, with: .color(primaryColor.opacity(0.18)))
         ctx.stroke(env, with: .color(primaryColor), lineWidth: 2)
+
+        // Wet passband bar at bottom (low_cut_hz .. high_cut_hz on 20 Hz - 20 kHz)
+        let loX = logX(p.low_cut_hz, minF: 20, maxF: 20000, w: w)
+        let hiX = logX(p.high_cut_hz, minF: 20, maxF: 20000, w: w)
+        let barY = h * 0.87
+        ctx.fill(Path(CGRect(x: 0, y: barY, width: w, height: 4)), with: .color(TeColor.gridZero))
+        if hiX > loX + 2 {
+            ctx.fill(Path(CGRect(x: loX, y: barY, width: hiX - loX, height: 4)), with: .color(secondaryColor.opacity(0.75)))
+        }
     }
 
     private func drawAutoGain(ctx: GraphicsContext, size: CGSize, p: AutoGainParams) {
         let w = size.width, h = size.height
-        let minDb = -60.0, spanDb = 60.0
+        let minDb = -80.0, spanDb = 80.0
         func pt(_ inDb: Double, _ outDb: Double) -> CGPoint {
             let x = CGFloat(((inDb - minDb) / spanDb).clamped(to: 0...1)) * w
             let y = h - CGFloat(((outDb - minDb) / spanDb).clamped(to: 0...1)) * h
             return CGPoint(x: x, y: y)
         }
 
-        // 1:1 unity reference
         var unity = Path()
         unity.move(to: CGPoint(x: 0, y: h))
         unity.addLine(to: CGPoint(x: w, y: 0))
         ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-        // Target loudness horizontal reference
         let targetY = pt(minDb, p.target_lufs).y
         var targetLine = Path()
         targetLine.move(to: CGPoint(x: 0, y: targetY))
         targetLine.addLine(to: CGPoint(x: w, y: targetY))
         ctx.stroke(targetLine, with: .color(TeColor.gridZero), lineWidth: 1)
 
-        // Silence gate vertical reference
         let silX = pt(p.silence_db, minDb).x
         var silLine = Path()
         silLine.move(to: CGPoint(x: silX, y: 0))
@@ -469,50 +886,130 @@ struct TeEffectVisualView: View {
         ctx.fill(cutArea, with: .color(warnColor.opacity(0.22)))
         ctx.stroke(curve, with: .color(primaryColor), lineWidth: 2)
 
-        // Target point on unity
         let tp = pt(p.target_lufs, p.target_lufs)
         ctx.fill(Path(ellipseIn: CGRect(x: tp.x - 3, y: tp.y - 3, width: 6, height: 6)), with: .color(TeColor.text))
+
+        let inDb = liveInRmsDb
+        if inDb > -79.5 {
+            let outDb = outFor(inDb)
+            let lp = pt(inDb, outDb)
+            let dotColor = outDb > inDb + 0.2 ? secondaryColor : (outDb < inDb - 0.2 ? warnColor : TeColor.text)
+            ctx.fill(Path(ellipseIn: CGRect(x: lp.x - 3.5, y: lp.y - 3.5, width: 7, height: 7)), with: .color(dotColor))
+        }
     }
 
     private func drawStereoUtil(ctx: GraphicsContext, size: CGSize, p: StereoUtilParams) {
         let w = size.width, h = size.height
-        let lY = h * 0.34, rY = h * 0.68
-        let x0: CGFloat = 24, x1: CGFloat = w - 24
-        let midX = w * 0.5
+        let lY = h * 0.30, rY = h * 0.70
+        let x0: CGFloat = 24
+        let x1: CGFloat = w - 66
+        let midX = (x0 + x1) * 0.5
+
+        let delL = CGFloat((p.delay_l_ms / 20.0).clamped(to: 0...1)) * 18
+        let delR = CGFloat((p.delay_r_ms / 20.0).clamped(to: 0...1)) * 18
 
         var lines = Path()
         if p.mono {
-            lines.move(to: CGPoint(x: x0, y: lY)); lines.addLine(to: CGPoint(x: midX, y: h * 0.5))
-            lines.move(to: CGPoint(x: x0, y: rY)); lines.addLine(to: CGPoint(x: midX, y: h * 0.5))
+            lines.move(to: CGPoint(x: x0 + delL, y: lY)); lines.addLine(to: CGPoint(x: midX, y: h * 0.5))
+            lines.move(to: CGPoint(x: x0 + delR, y: rY)); lines.addLine(to: CGPoint(x: midX, y: h * 0.5))
             lines.move(to: CGPoint(x: midX, y: h * 0.5)); lines.addLine(to: CGPoint(x: x1, y: lY))
             lines.move(to: CGPoint(x: midX, y: h * 0.5)); lines.addLine(to: CGPoint(x: x1, y: rY))
         } else if p.swap_lr {
-            lines.move(to: CGPoint(x: x0, y: lY)); lines.addLine(to: CGPoint(x: x1, y: rY))
-            lines.move(to: CGPoint(x: x0, y: rY)); lines.addLine(to: CGPoint(x: x1, y: lY))
+            lines.move(to: CGPoint(x: x0 + delL, y: lY)); lines.addLine(to: CGPoint(x: x1, y: rY))
+            lines.move(to: CGPoint(x: x0 + delR, y: rY)); lines.addLine(to: CGPoint(x: x1, y: lY))
         } else {
-            lines.move(to: CGPoint(x: x0, y: lY)); lines.addLine(to: CGPoint(x: x1, y: lY))
-            lines.move(to: CGPoint(x: x0, y: rY)); lines.addLine(to: CGPoint(x: x1, y: rY))
+            lines.move(to: CGPoint(x: x0 + delL, y: lY)); lines.addLine(to: CGPoint(x: x1, y: lY))
+            lines.move(to: CGPoint(x: x0 + delR, y: rY)); lines.addLine(to: CGPoint(x: x1, y: rY))
         }
         ctx.stroke(lines, with: .color(primaryColor), lineWidth: 2)
 
-        // Balance dot
-        let bx = midX + CGFloat(p.balance) * (w * 0.32)
+        if p.invert_l {
+            let r = CGRect(x: x0 - 10, y: lY - 5, width: 10, height: 10)
+            ctx.stroke(Path(ellipseIn: r), with: .color(warnColor), lineWidth: 1.5)
+        }
+        if p.invert_r {
+            let r = CGRect(x: x0 - 10, y: rY - 5, width: 10, height: 10)
+            ctx.stroke(Path(ellipseIn: r), with: .color(warnColor), lineWidth: 1.5)
+        }
+
+        let (ol, or) = liveOutLR
+        if ol > 0.002 {
+            let r = 2.0 + CGFloat(min(1.0, ol * 1.4)) * 3.0
+            ctx.fill(Path(ellipseIn: CGRect(x: x1 - r, y: lY - r, width: r * 2, height: r * 2)), with: .color(secondaryColor))
+        }
+        if or > 0.002 {
+            let r = 2.0 + CGFloat(min(1.0, or * 1.4)) * 3.0
+            ctx.fill(Path(ellipseIn: CGRect(x: x1 - r, y: rY - r, width: r * 2, height: r * 2)), with: .color(secondaryColor))
+        }
+
+        let bx = midX + CGFloat(p.balance) * ((x1 - x0) * 0.32)
         let dot = CGRect(x: bx - 4, y: h * 0.5 - 4, width: 8, height: 8)
         ctx.fill(Path(ellipseIn: dot), with: .color(secondaryColor))
+
+        let msX = x1 + 16
+        let barH = h - 20
+        let cy = h * 0.5
+        for (idx, db) in [p.mid_db, p.side_db].enumerated() {
+            let x = msX + CGFloat(idx) * 18
+            ctx.stroke(Path(CGRect(x: x, y: 10, width: 10, height: barH)), with: .color(TeColor.gridZero), lineWidth: 1)
+            let frac = CGFloat((db / 12.0).clamped(to: -1...1))
+            let fh = abs(frac) * (barH * 0.5)
+            let fy = frac >= 0 ? cy - fh : cy
+            if fh > 0.5 {
+                ctx.fill(Path(CGRect(x: x + 1, y: fy, width: 8, height: fh)), with: .color(idx == 0 ? primaryColor : secondaryColor))
+            }
+        }
     }
 
     private func drawConvolver(ctx: GraphicsContext, size: CGSize, p: ConvolverParams) {
         let w = size.width, h = size.height
+        if let peaks = IrWaveformCache.shared.peaks(for: p.ir_path, bins: 96), !peaks.isEmpty {
+            let waveW = w - 44
+            let cy = h * 0.5
+            let ampScale = CGFloat(0.25 + 0.75 * p.mix) * CGFloat(pow(10.0, (p.gain_db / 48.0).clamped(to: -0.5...0.3)))
+            let maxH = (h * 0.42) * ampScale.clamped(to: 0.15...1.0)
+            var axis = Path()
+            axis.move(to: CGPoint(x: 10, y: cy)); axis.addLine(to: CGPoint(x: 10 + waveW, y: cy))
+            ctx.stroke(axis, with: .color(TeColor.gridZero), lineWidth: 1)
+
+            let bw = waveW / CGFloat(peaks.count)
+            for (i, pk) in peaks.enumerated() {
+                let bh = max(1.0, CGFloat(pk) * maxH * 2.0)
+                let x = 10 + CGFloat(i) * bw
+                ctx.fill(Path(CGRect(x: x, y: cy - bh * 0.5, width: max(1.0, bw - 0.5), height: bh)),
+                         with: .color(primaryColor.opacity(0.35 + 0.55 * p.mix)))
+            }
+
+            // Compact mix bar on the right
+            let bx = w - 22
+            let bh = h - 20
+            ctx.stroke(Path(CGRect(x: bx, y: 10, width: 10, height: bh)), with: .color(TeColor.gridZero), lineWidth: 1)
+            let mf = CGFloat(p.mix.clamped(to: 0...1)) * bh
+            ctx.fill(Path(CGRect(x: bx + 1, y: 10 + bh - mf, width: 8, height: mf)), with: .color(secondaryColor))
+            return
+        }
+
+        // Fallback when no IR is loaded
         let pad: CGFloat = 20
         let barW = w - pad * 2
-        let y = h * 0.5
-        ctx.stroke(Path(CGRect(x: pad, y: y - 7, width: barW, height: 14)), with: .color(TeColor.gridZero), lineWidth: 1)
-        ctx.fill(Path(CGRect(x: pad, y: y - 6, width: barW * CGFloat(p.mix.clamped(to: 0...1)), height: 12)), with: .color(p.ir_path.isEmpty ? TeColor.dim : primaryColor))
-    }
+        let mixY = h * 0.36
+        let gainY = h * 0.66
+        let fillColor = p.ir_path.isEmpty ? TeColor.dim : primaryColor
 
-    private func drawAudioUnit(ctx: GraphicsContext, size: CGSize, a: AuSpec) {
-        let w = size.width, h = size.height
-        let dot = CGRect(x: w * 0.5 - 5, y: h * 0.5 - 5, width: 10, height: 10)
-        ctx.fill(Path(ellipseIn: dot), with: .color(active ? secondaryColor : TeColor.dim))
+        ctx.stroke(Path(CGRect(x: pad, y: mixY - 6, width: barW, height: 12)), with: .color(TeColor.gridZero), lineWidth: 1)
+        ctx.fill(Path(CGRect(x: pad, y: mixY - 5, width: barW * CGFloat(p.mix.clamped(to: 0...1)), height: 10)), with: .color(fillColor))
+
+        let cx = pad + barW * 0.5
+        ctx.stroke(Path(CGRect(x: pad, y: gainY - 6, width: barW, height: 12)), with: .color(TeColor.gridZero), lineWidth: 1)
+        var center = Path()
+        center.move(to: CGPoint(x: cx, y: gainY - 8)); center.addLine(to: CGPoint(x: cx, y: gainY + 8))
+        ctx.stroke(center, with: .color(TeColor.faint), lineWidth: 1)
+
+        let gFrac = CGFloat((p.gain_db / 24.0).clamped(to: -1...1))
+        let gw = abs(gFrac) * (barW * 0.5)
+        let gx = gFrac >= 0 ? cx : cx - gw
+        if gw > 0.5 {
+            ctx.fill(Path(CGRect(x: gx, y: gainY - 5, width: gw, height: 10)), with: .color(secondaryColor))
+        }
     }
 }

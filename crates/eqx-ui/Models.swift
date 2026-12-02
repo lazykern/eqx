@@ -927,8 +927,14 @@ struct Status: Codable, Sendable {
     var eq_preset: String? = nil
     var fx_preset: String? = nil
     var sample_rate: Double = 48000.0
+    var in_rms: Double? = nil
+    var out_rms: Double? = nil
+    var in_l_rms: Double? = nil
+    var in_r_rms: Double? = nil
     var out_l_rms: Double = 0.0
     var out_r_rms: Double = 0.0
+    var in_l_peak: Double? = nil
+    var in_r_peak: Double? = nil
     var out_l_peak: Double = 0.0
     var out_r_peak: Double = 0.0
     var spectrum: [Float] = []
