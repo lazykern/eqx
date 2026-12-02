@@ -7,10 +7,10 @@ struct NormalAppsPage: View {
     var narrow: Bool
     var wide: Bool
 
-    @State private var ruleBundleId: String = ""
-    @State private var ruleEqPreset: String? = nil
-    @State private var ruleFxPreset: String? = nil
-    @State private var ruleTrigger: RuleTrigger = .playing
+    @State private var soundBundleId: String = ""
+    @State private var soundEqPreset: String? = nil
+    @State private var soundFxPreset: String? = nil
+    @State private var soundTrigger: AppSoundTrigger = .playing
 
     var body: some View {
         let inset: CGFloat = narrow ? 18 : 24
@@ -67,7 +67,7 @@ struct NormalAppsPage: View {
                         }
                     }
 
-                    appRulesSection
+                    appSoundsSection
                         .padding(.top, 14)
                 }
                 .padding(.horizontal, max(8, inset - 10))
@@ -208,14 +208,14 @@ struct NormalAppsPage: View {
             .background(NormalColor.over)
     }
 
-    // MARK: - App Preset Rules
+    // MARK: - Per-app sound
 
-    private var appRulesSection: some View {
+    private var appSoundsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             NormalSectionHeader("Per-app sound")
                 .padding(.horizontal, 10)
 
-            if store.appRules.isEmpty {
+            if store.appSounds.isEmpty {
                 HStack {
                     Text("No per-app sound yet. Switch presets automatically when an app plays or comes to the front.")
                         .font(NormalFont.body)
@@ -226,19 +226,19 @@ struct NormalAppsPage: View {
                 .padding(.vertical, 8)
             } else {
                 VStack(spacing: 2) {
-                    ForEach(store.appRules) { rule in
-                        appRuleRow(rule)
+                    ForEach(store.appSounds) { sound in
+                        appSoundRow(sound)
                     }
                 }
             }
 
-            addRuleRow
+            addAppSoundRow
                 .padding(.top, 4)
         }
     }
 
-    private func appRuleRow(_ rule: AppRule) -> some View {
-        let resolved = resolveApp(bundleId: rule.bundle_id)
+    private func appSoundRow(_ sound: AppSound) -> some View {
+        let resolved = resolveApp(bundleId: sound.bundle_id)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Image(nsImage: resolved.icon)
@@ -247,7 +247,7 @@ struct NormalAppsPage: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     NormalMarquee(text: resolved.name, font: NormalFont.body, color: NormalColor.text)
-                    Text(rule.bundle_id)
+                    Text(sound.bundle_id)
                         .font(NormalFont.body)
                         .foregroundStyle(NormalColor.dim)
                         .lineLimit(1)
@@ -255,18 +255,18 @@ struct NormalAppsPage: View {
                 .frame(minWidth: 140, maxWidth: .infinity, alignment: .leading)
 
                 if !narrow {
-                    ruleMetaCells(rule)
+                    soundMetaCells(sound)
                 }
 
                 NormalButton(title: "Remove", small: true) {
-                    store.removeAppRule(bundleId: rule.bundle_id)
+                    store.removeAppSound(bundleId: sound.bundle_id)
                 }
                 .accessibilityLabel("Remove per-app sound for \(resolved.name)")
             }
 
             if narrow {
                 HStack(spacing: 12) {
-                    ruleMetaCells(rule)
+                    soundMetaCells(sound)
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, 38)
@@ -278,14 +278,14 @@ struct NormalAppsPage: View {
     }
 
     @ViewBuilder
-    private func ruleMetaCells(_ rule: AppRule) -> some View {
+    private func soundMetaCells(_ sound: AppSound) -> some View {
         HStack(spacing: 5) {
             Text("EQ")
                 .font(NormalFont.body)
                 .foregroundStyle(NormalColor.dim)
-            Text(rule.preset ?? "None")
+            Text(sound.preset ?? "None")
                 .font(NormalFont.body)
-                .foregroundStyle(rule.preset != nil ? NormalColor.text : NormalColor.dim)
+                .foregroundStyle(sound.preset != nil ? NormalColor.text : NormalColor.dim)
                 .lineLimit(1)
         }
         .frame(width: narrow ? 110 : 140, alignment: .leading)
@@ -294,14 +294,14 @@ struct NormalAppsPage: View {
             Text("FX")
                 .font(NormalFont.body)
                 .foregroundStyle(NormalColor.dim)
-            Text(rule.fx_preset ?? "None")
+            Text(sound.fx_preset ?? "None")
                 .font(NormalFont.body)
-                .foregroundStyle(rule.fx_preset != nil ? NormalColor.text : NormalColor.dim)
+                .foregroundStyle(sound.fx_preset != nil ? NormalColor.text : NormalColor.dim)
                 .lineLimit(1)
         }
         .frame(width: narrow ? 110 : 140, alignment: .leading)
 
-        Text(rule.trigger == .frontmost ? "Frontmost" : "Playing")
+        Text(sound.trigger == .frontmost ? "Frontmost" : "Playing")
             .font(NormalFont.body)
             .foregroundStyle(NormalColor.mid)
             .padding(.horizontal, 6)
@@ -310,31 +310,31 @@ struct NormalAppsPage: View {
             .frame(width: 82, alignment: .leading)
     }
 
-    private var addRuleRow: some View {
-        let trimmedBundleId = ruleBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var addAppSoundRow: some View {
+        let trimmedBundleId = soundBundleId.trimmingCharacters(in: .whitespacesAndNewlines)
         return Group {
             if narrow {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        ruleAppPicker
-                        ruleBundleField
+                        soundAppPicker
+                        soundBundleField
                     }
                     HStack(spacing: 8) {
-                        rulePresetMenu(kind: .eq, selection: $ruleEqPreset)
-                        rulePresetMenu(kind: .fx, selection: $ruleFxPreset)
-                        ruleTriggerMenu
+                        soundPresetMenu(kind: .eq, selection: $soundEqPreset)
+                        soundPresetMenu(kind: .fx, selection: $soundFxPreset)
+                        soundTriggerMenu
                         Spacer(minLength: 4)
-                        addRuleButton(bundleId: trimmedBundleId)
+                        addAppSoundButton(bundleId: trimmedBundleId)
                     }
                 }
             } else {
                 HStack(spacing: 8) {
-                    ruleAppPicker
-                    ruleBundleField
-                    rulePresetMenu(kind: .eq, selection: $ruleEqPreset)
-                    rulePresetMenu(kind: .fx, selection: $ruleFxPreset)
-                    ruleTriggerMenu
-                    addRuleButton(bundleId: trimmedBundleId)
+                    soundAppPicker
+                    soundBundleField
+                    soundPresetMenu(kind: .eq, selection: $soundEqPreset)
+                    soundPresetMenu(kind: .fx, selection: $soundFxPreset)
+                    soundTriggerMenu
+                    addAppSoundButton(bundleId: trimmedBundleId)
                 }
             }
         }
@@ -343,8 +343,8 @@ struct NormalAppsPage: View {
         .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
     }
 
-    private var ruleAppPicker: some View {
-        let matched = store.apps.first(where: { $0.key == ruleBundleId })
+    private var soundAppPicker: some View {
+        let matched = store.apps.first(where: { $0.key == soundBundleId })
         return NormalMenuButton(width: narrow ? 136 : 156, small: true, helpText: "Pick an app from the running apps list") {
             if store.apps.isEmpty {
                 Text("No apps running")
@@ -353,9 +353,9 @@ struct NormalAppsPage: View {
                     NormalMenuOption(
                         title: app.label,
                         note: app.display_name.isEmpty ? nil : app.key,
-                        isSelected: ruleBundleId == app.key
+                        isSelected: soundBundleId == app.key
                     ) {
-                        ruleBundleId = app.key
+                        soundBundleId = app.key
                     }
                 }
             }
@@ -370,8 +370,8 @@ struct NormalAppsPage: View {
         .accessibilityValue(matched?.label ?? "None")
     }
 
-    private var ruleBundleField: some View {
-        TextField("Bundle ID (e.g. com.spotify.client)", text: $ruleBundleId)
+    private var soundBundleField: some View {
+        TextField("Bundle ID (e.g. com.spotify.client)", text: $soundBundleId)
             .textFieldStyle(.plain)
             .font(NormalFont.body)
             .foregroundStyle(NormalColor.text)
@@ -383,7 +383,7 @@ struct NormalAppsPage: View {
             .accessibilityLabel("App bundle ID")
     }
 
-    private func rulePresetMenu(kind: PresetKind, selection: Binding<String?>) -> some View {
+    private func soundPresetMenu(kind: PresetKind, selection: Binding<String?>) -> some View {
         let tag = kind == .fx ? "FX" : "EQ"
         let current = selection.wrappedValue
         let yours = store.userPresetsList(for: kind)
@@ -426,14 +426,14 @@ struct NormalAppsPage: View {
         .accessibilityValue(current ?? "None")
     }
 
-    private var ruleTriggerMenu: some View {
-        let label = ruleTrigger == .frontmost ? "Frontmost" : "Playing"
+    private var soundTriggerMenu: some View {
+        let label = soundTrigger == .frontmost ? "Frontmost" : "Playing"
         return NormalMenuButton(width: 96, small: true, helpText: "When this app's sound switches in") {
-            NormalMenuOption(title: "Playing", isSelected: ruleTrigger == .playing) {
-                ruleTrigger = .playing
+            NormalMenuOption(title: "Playing", isSelected: soundTrigger == .playing) {
+                soundTrigger = .playing
             }
-            NormalMenuOption(title: "Frontmost", isSelected: ruleTrigger == .frontmost) {
-                ruleTrigger = .frontmost
+            NormalMenuOption(title: "Frontmost", isSelected: soundTrigger == .frontmost) {
+                soundTrigger = .frontmost
             }
         } label: {
             Text(label)
@@ -446,18 +446,18 @@ struct NormalAppsPage: View {
         .accessibilityValue(label)
     }
 
-    private func addRuleButton(bundleId: String) -> some View {
+    private func addAppSoundButton(bundleId: String) -> some View {
         NormalButton(title: "Add", small: true, disabled: bundleId.isEmpty) {
             guard !bundleId.isEmpty else { return }
-            store.addAppRule(AppRule(
+            store.addAppSound(AppSound(
                 bundle_id: bundleId,
-                preset: ruleEqPreset,
-                fx_preset: ruleFxPreset,
-                trigger: ruleTrigger
+                preset: soundEqPreset,
+                fx_preset: soundFxPreset,
+                trigger: soundTrigger
             ))
-            ruleBundleId = ""
-            ruleEqPreset = nil
-            ruleFxPreset = nil
+            soundBundleId = ""
+            soundEqPreset = nil
+            soundFxPreset = nil
         }
         .accessibilityLabel("Add per-app sound")
     }

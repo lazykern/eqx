@@ -5,7 +5,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, FilterType, BASS_RANGE, STRENGTH_RANGE, TILT_RANGE};
 use serde_json::{Map, Value, json};
 
-use crate::proto::{AppRule, AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, OutputItem, PresetKind, Request, ResetScope, Response, RuleTrigger, Slot, StateEvent, Status, socket_path};
+use crate::proto::{AppSound, AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, OutputItem, PresetKind, Request, ResetScope, Response, AppSoundTrigger, Slot, StateEvent, Status, socket_path};
 use crate::{apo, autoeq, backup, presets, spinorama};
 
 #[derive(Parser, Debug)]
@@ -95,8 +95,8 @@ pub enum Cmd {
         reset: bool,
     },
     /// Per-app sound: switch presets automatically when an app plays or comes to the front
-    #[command(subcommand, alias = "per-app")]
-    Rules(RulesCmd),
+    #[command(subcommand, name = "per-app", alias = "rules")]
+    PerApp(AppSoundCmd),
     /// Play apps in a call (mic and sound in use) unprocessed: on, off or status
     Calls {
         #[arg(value_enum, default_value = "status")]
@@ -1014,7 +1014,7 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Au(c) => au(&mut ctx, c),
         Cmd::Volume { value } => volume(&mut ctx, &value),
         Cmd::Meter { lufs, reset } => meter(&mut ctx, lufs, reset),
-        Cmd::Rules(c) => rules(&mut ctx, &c),
+        Cmd::PerApp(c) => per_app(&mut ctx, &c),
         Cmd::Calls { action } => calls(&mut ctx, action),
     };
     match res {
@@ -2004,10 +2004,10 @@ fn au(ctx: &mut Ctx, c: AuCmd) -> Res {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum RulesCmd {
-    /// List app preset rules
+pub enum AppSoundCmd {
+    /// List per-app sounds
     List,
-    /// Add or update an app preset rule
+    /// Add or update an app's sound
     Add {
         /// Bundle ID (e.g. com.spotify.client) or process key
         bundle_id: String,
@@ -2021,7 +2021,7 @@ pub enum RulesCmd {
         #[arg(long, value_enum, default_value = "playing")]
         trigger: TriggerArg,
     },
-    /// Remove an app preset rule
+    /// Remove an app's sound
     Rm { bundle_id: String },
 }
 
@@ -2092,48 +2092,48 @@ fn meter(ctx: &mut Ctx, _lufs: bool, reset: bool) -> Result<(), Fail> {
     Ok(())
 }
 
-fn rules(ctx: &mut Ctx, cmd: &RulesCmd) -> Result<(), Fail> {
+fn per_app(ctx: &mut Ctx, cmd: &AppSoundCmd) -> Result<(), Fail> {
     match cmd {
-        RulesCmd::List => {
-            let r = ctx.call(&Request::ListAppRules)?;
+        AppSoundCmd::List => {
+            let r = ctx.call(&Request::ListAppSounds)?;
             ctx.show(&r, |r| {
-                let list = r.app_rules.as_deref().unwrap_or(&[]);
+                let list = r.app_sounds.as_deref().unwrap_or(&[]);
                 if list.is_empty() {
                     println!("no per-app sound set");
                 } else {
-                    for rule in list {
-                        let trig = match rule.trigger {
-                            RuleTrigger::Playing => "playing",
-                            RuleTrigger::Frontmost => "frontmost",
+                    for sound in list {
+                        let trig = match sound.trigger {
+                            AppSoundTrigger::Playing => "playing",
+                            AppSoundTrigger::Frontmost => "frontmost",
                         };
                         println!(
                             "{}\t{}\teq={}\tfx={}",
-                            rule.bundle_id,
+                            sound.bundle_id,
                             trig,
-                            rule.preset.as_deref().unwrap_or("-"),
-                            rule.fx_preset.as_deref().unwrap_or("-")
+                            sound.preset.as_deref().unwrap_or("-"),
+                            sound.fx_preset.as_deref().unwrap_or("-")
                         );
                     }
                 }
             });
             Ok(())
         }
-        RulesCmd::Add { bundle_id, eq, fx, trigger } => {
-            let rule = AppRule {
+        AppSoundCmd::Add { bundle_id, eq, fx, trigger } => {
+            let sound = AppSound {
                 bundle_id: bundle_id.clone(),
                 preset: eq.clone(),
                 fx_preset: fx.clone(),
                 trigger: match trigger {
-                    TriggerArg::Playing => RuleTrigger::Playing,
-                    TriggerArg::Frontmost => RuleTrigger::Frontmost,
+                    TriggerArg::Playing => AppSoundTrigger::Playing,
+                    TriggerArg::Frontmost => AppSoundTrigger::Frontmost,
                 },
             };
-            let r = ctx.call(&Request::AddAppRule { rule })?;
+            let r = ctx.call(&Request::AddAppSound { sound })?;
             ctx.show(&r, |_| println!("per-app sound saved for {bundle_id}"));
             Ok(())
         }
-        RulesCmd::Rm { bundle_id } => {
-            let r = ctx.call(&Request::RemoveAppRule { bundle_id: bundle_id.clone() })?;
+        AppSoundCmd::Rm { bundle_id } => {
+            let r = ctx.call(&Request::RemoveAppSound { bundle_id: bundle_id.clone() })?;
             ctx.show(&r, |_| println!("per-app sound removed for {bundle_id}"));
             Ok(())
         }
@@ -2431,6 +2431,8 @@ mod tests {
 
     #[test]
     fn eq_type_parses_and_labels() {
+        assert!(matches!(cmd(&["per-app", "list"]), Cmd::PerApp(AppSoundCmd::List)));
+        assert!(matches!(cmd(&["rules", "rm", "com.x"]), Cmd::PerApp(AppSoundCmd::Rm { .. })), "rules stays an alias");
         assert!(matches!(cmd(&["eq", "type"]), Cmd::Eq(EqCmd::Type { eq_type: None, copy_to_parametric: false })));
         assert!(matches!(cmd(&["eq", "type", "graphic31"]), Cmd::Eq(EqCmd::Type { eq_type: Some(TypeArg::Graphic31), .. })));
         assert!(matches!(cmd(&["eq", "type", "--copy-to-parametric"]), Cmd::Eq(EqCmd::Type { copy_to_parametric: true, .. })));

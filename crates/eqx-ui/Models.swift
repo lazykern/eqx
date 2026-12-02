@@ -928,16 +928,16 @@ struct LoudnessReading: Codable, Sendable, Equatable {
     var true_peak_r_dbtp: Float = -120.0
 }
 
-enum RuleTrigger: String, Codable, Sendable {
+enum AppSoundTrigger: String, Codable, Sendable {
     case playing, frontmost
 }
 
-struct AppRule: Codable, Sendable, Equatable, Identifiable {
+struct AppSound: Codable, Sendable, Equatable, Identifiable {
     var id: String { bundle_id }
     var bundle_id: String
     var preset: String? = nil
     var fx_preset: String? = nil
-    var trigger: RuleTrigger = .playing
+    var trigger: AppSoundTrigger = .playing
 }
 
 struct Status: Codable, Sendable {
@@ -962,7 +962,7 @@ struct Status: Codable, Sendable {
     var loudness: LoudnessReading? = nil
     var master_volume_db: Double? = nil
     var hw_volume: Bool? = nil
-    var active_rule: String? = nil
+    var active_app_sound: String? = nil
     var rev: UInt64? = nil
     var hold: Bool? = nil
     var compare: String? = nil
@@ -1011,8 +1011,8 @@ struct StateEvent: Decodable, Sendable {
     var app_volumes: [String: Double]?
     var master_volume_db: Double?
     var hw_volume: Bool?
-    var active_rule: String?
-    var app_rules: [AppRule]?
+    var active_app_sound: String?
+    var app_sounds: [AppSound]?
     var engine: EngineHealth?
     var calls_bypass: Bool?
     var calls: [CallApp]?

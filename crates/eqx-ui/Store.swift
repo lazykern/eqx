@@ -111,8 +111,8 @@ final class EqxStore {
     var spectrumPeakHold: [Float] = []
     var masterVolumeDb: Double = 0.0
     var hwVolume: Bool = true
-    var activeRule: String? = nil
-    var appRules: [AppRule] = []
+    var activeAppSound: String? = nil
+    var appSounds: [AppSound] = []
     var loudness: LoudnessReading? = nil
 
     private var prevAppGains: [String: Double] = [:]
@@ -530,7 +530,7 @@ final class EqxStore {
         if let v = st.master_volume_db { masterVolumeDb = v }
         if let hw = st.hw_volume { hwVolume = hw }
         if let l = st.loudness { loudness = l }
-        activeRule = st.active_rule
+        activeAppSound = st.active_app_sound
         if st.output_uid != lastOutputUid {
             lastOutputUid = st.output_uid
             refreshOutputs()
@@ -617,8 +617,8 @@ final class EqxStore {
         fallbackFxPreset = ev.fallback_fx_preset
         if let v = ev.master_volume_db { masterVolumeDb = v }
         if let hw = ev.hw_volume { hwVolume = hw }
-        activeRule = ev.active_rule
-        if let rules = ev.app_rules { appRules = rules }
+        activeAppSound = ev.active_app_sound
+        if let sounds = ev.app_sounds { appSounds = sounds }
 
         let eq = EqAdopt(
             type: ev.eq_type,
@@ -786,18 +786,18 @@ final class EqxStore {
         }
     }
 
-    func addAppRule(_ rule: AppRule) {
+    func addAppSound(_ sound: AppSound) {
         DispatchQueue.global(qos: .userInitiated).async {
-            var r: [String: Any] = ["bundle_id": rule.bundle_id, "trigger": rule.trigger.rawValue]
-            if let p = rule.preset { r["preset"] = p }
-            if let f = rule.fx_preset { r["fx_preset"] = f }
-            _ = SocketClient.call(["cmd": "add_app_rule", "rule": r])
+            var r: [String: Any] = ["bundle_id": sound.bundle_id, "trigger": sound.trigger.rawValue]
+            if let p = sound.preset { r["preset"] = p }
+            if let f = sound.fx_preset { r["fx_preset"] = f }
+            _ = SocketClient.call(["cmd": "add_app_sound", "sound": r])
         }
     }
 
-    func removeAppRule(bundleId: String) {
+    func removeAppSound(bundleId: String) {
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = SocketClient.call(["cmd": "remove_app_rule", "bundle_id": bundleId])
+            _ = SocketClient.call(["cmd": "remove_app_sound", "bundle_id": bundleId])
         }
     }
 

@@ -20,7 +20,7 @@ use crate::{apo, autoeq, backup, presets, spinorama};
 use crate::eqmodel::{EqModel, EqPresetSlots, EqType};
 use crate::proto::EqPresetInfo;
 use crate::proto::{
-    AppInfo, AppRule, AuItem, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, RuleTrigger, Slot, StateEvent, Status, config_dir,
+    AppInfo, AppSound, AuItem, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, AppSoundTrigger, Slot, StateEvent, Status, config_dir,
     socket_path,
 };
 
@@ -472,16 +472,24 @@ fn save_prefs(path: &std::path::Path, prefs: &DaemonPrefs) -> Result<(), String>
     std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
-fn app_rules_path() -> std::path::PathBuf {
-    config_dir().join("app_rules.json")
+fn app_sounds_path() -> std::path::PathBuf {
+    config_dir().join("app_sounds.json")
 }
 
-fn load_app_rules(path: &std::path::Path) -> Vec<AppRule> {
+/// Renames the pre-rename `app_rules.json` to `app_sounds.json` unless the new file already exists.
+fn migrate_app_sounds_file(dir: &std::path::Path) {
+    let (old, new) = (dir.join("app_rules.json"), dir.join("app_sounds.json"));
+    if old.exists() && !new.exists() {
+        let _ = std::fs::rename(old, new);
+    }
+}
+
+fn load_app_sounds(path: &std::path::Path) -> Vec<AppSound> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn save_app_rules(path: &std::path::Path, rules: &[AppRule]) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(rules).map_err(|e| e.to_string())?;
+fn save_app_sounds(path: &std::path::Path, sounds: &[AppSound]) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(sounds).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
@@ -501,39 +509,39 @@ fn apply_master_volume(state: &mut DaemonState) {
     state.status.hw_volume = state.hw_volume;
 }
 
-fn evaluate_app_rules(state: &mut DaemonState, now: Instant, procs: &[AudioProcess]) {
+fn evaluate_app_sounds(state: &mut DaemonState, now: Instant, procs: &[AudioProcess]) {
     if device_bypass(state) || (state.prefs.calls_bypass && !state.calls.active().is_empty()) {
         return;
     }
-    let matched = state.app_rules.iter().find(|r| match r.trigger {
-        RuleTrigger::Playing => procs.iter().any(|p| {
+    let matched = state.app_sounds.iter().find(|r| match r.trigger {
+        AppSoundTrigger::Playing => procs.iter().any(|p| {
             p.running_output && (p.bundle_id.eq_ignore_ascii_case(&r.bundle_id) || p.key().eq_ignore_ascii_case(&r.bundle_id))
         }),
-        RuleTrigger::Frontmost => state.front_app.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&r.bundle_id)),
+        AppSoundTrigger::Frontmost => state.front_app.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(&r.bundle_id)),
     }).cloned();
     let target = matched.as_ref().map(|r| r.bundle_id.clone());
-    if target == state.active_rule {
-        state.rule_pending = None;
+    if target == state.active_app_sound {
+        state.app_sound_pending = None;
         return;
     }
-    match &state.rule_pending {
+    match &state.app_sound_pending {
         Some((pending_target, since)) if *pending_target == target => {
             if now.duration_since(*since) < Duration::from_secs(2) {
                 return;
             }
         }
         _ => {
-            state.rule_pending = Some((target, now));
+            state.app_sound_pending = Some((target, now));
             return;
         }
     }
-    state.rule_pending = None;
-    state.active_rule = target;
-    if let Some(rule) = matched {
-        if let Some(eq_name) = rule.preset {
+    state.app_sound_pending = None;
+    state.active_app_sound = target;
+    if let Some(sound) = matched {
+        if let Some(eq_name) = sound.preset {
             let _ = handle(Request::LoadPreset { name: eq_name, kind: PresetKind::Eq }, state);
         }
-        if let Some(fx_name) = rule.fx_preset {
+        if let Some(fx_name) = sound.fx_preset {
             let _ = handle(Request::LoadPreset { name: fx_name, kind: PresetKind::Fx }, state);
         }
     } else if let Some(uid) = state.settings_uid.clone() {
@@ -800,9 +808,9 @@ struct DaemonState {
     sync: SyncState,
     hw_volume: bool,
     front_app: Option<String>,
-    active_rule: Option<String>,
-    app_rules: Vec<AppRule>,
-    rule_pending: Option<(Option<String>, Instant)>,
+    active_app_sound: Option<String>,
+    app_sounds: Vec<AppSound>,
+    app_sound_pending: Option<(Option<String>, Instant)>,
     reset_loudness_requested: bool,
 }
 
@@ -1236,8 +1244,8 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         app_volumes: newer(sync.sections.app_volumes).then(|| state.volumes.clone()),
         master_volume_db: state.status.master_volume_db,
         hw_volume: state.hw_volume,
-        active_rule: state.active_rule.clone(),
-        app_rules: Some(state.app_rules.clone()),
+        active_app_sound: state.active_app_sound.clone(),
+        app_sounds: Some(state.app_sounds.clone()),
     }
 }
 
@@ -1702,9 +1710,12 @@ fn run_loop() -> i32 {
         sync: SyncState { rev: rev_seed, ..Default::default() },
         hw_volume: default_output_device().map(device_has_volume).unwrap_or(true),
         front_app: None,
-        active_rule: None,
-        app_rules: load_app_rules(&app_rules_path()),
-        rule_pending: None,
+        active_app_sound: None,
+        app_sounds: {
+            migrate_app_sounds_file(&config_dir());
+            load_app_sounds(&app_sounds_path())
+        },
+        app_sound_pending: None,
         reset_loudness_requested: false,
     };
     state.settings = live_for(&state, &state.persisted);
@@ -1980,7 +1991,7 @@ fn run_loop() -> i32 {
                 state.status.spectrum_pre.clear();
                 state.status.loudness = None;
             }
-            state.status.active_rule = state.active_rule.clone();
+            state.status.active_app_sound = state.active_app_sound.clone();
 
             if !subscribers.is_empty() && (active_audio || last_silent_push.elapsed() >= Duration::from_millis(450)) {
                 last_silent_push = Instant::now();
@@ -2019,13 +2030,13 @@ fn run_loop() -> i32 {
                 }
                 _ => None,
             };
-            let need_procs = delta.is_some_and(|d| d <= 0.0) || state.prefs.calls_bypass || !state.calls.active().is_empty() || !state.app_rules.is_empty();
+            let need_procs = delta.is_some_and(|d| d <= 0.0) || state.prefs.calls_bypass || !state.calls.active().is_empty() || !state.app_sounds.is_empty();
             let procs = if need_procs { list_audio_processes() } else { Vec::new() };
             if update_calls(&mut state, now, &procs) {
                 deferred.processes = true;
             }
-            if !state.app_rules.is_empty() {
-                evaluate_app_rules(&mut state, now, &procs);
+            if !state.app_sounds.is_empty() {
+                evaluate_app_sounds(&mut state, now, &procs);
             }
             let prev_perm = perm;
             let poll_perm = if perm == Permission::Granted { Duration::from_secs(10) } else { Duration::from_secs(2) };
@@ -2412,49 +2423,49 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             state.front_app = if bundle_id.trim().is_empty() { None } else { Some(bundle_id) };
             Response::ok()
         }
-        Request::ListAppRules => Response { ok: true, app_rules: Some(state.app_rules.clone()), ..Default::default() },
-        Request::AddAppRule { rule } => {
-            if rule.bundle_id.trim().is_empty() {
+        Request::ListAppSounds => Response { ok: true, app_sounds: Some(state.app_sounds.clone()), ..Default::default() },
+        Request::AddAppSound { sound } => {
+            if sound.bundle_id.trim().is_empty() {
                 return Response::err("bundle_id cannot be empty");
             }
-            if let Some(p) = &rule.preset
+            if let Some(p) = &sound.preset
                 && presets::load_eq_preset(p).is_err()
             {
                 return Response::err(format!("unknown EQ preset '{p}'"));
             }
-            if let Some(p) = &rule.fx_preset
+            if let Some(p) = &sound.fx_preset
                 && presets::load_fx_preset(p).is_err()
             {
                 return Response::err(format!("unknown FX preset '{p}'"));
             }
-            if rule.preset.is_none() && rule.fx_preset.is_none() {
-                return Response::err("rule must specify at least one preset");
+            if sound.preset.is_none() && sound.fx_preset.is_none() {
+                return Response::err("per-app sound needs an EQ or effect preset");
             }
-            if let Some(existing) = state.app_rules.iter_mut().find(|r| r.bundle_id.eq_ignore_ascii_case(&rule.bundle_id)) {
-                *existing = rule;
+            if let Some(existing) = state.app_sounds.iter_mut().find(|r| r.bundle_id.eq_ignore_ascii_case(&sound.bundle_id)) {
+                *existing = sound;
             } else {
-                state.app_rules.push(rule);
+                state.app_sounds.push(sound);
             }
-            if let Err(e) = save_app_rules(&app_rules_path(), &state.app_rules) {
+            if let Err(e) = save_app_sounds(&app_sounds_path(), &state.app_sounds) {
                 return Response::err(e);
             }
             bump(state, Section::DeviceProfiles);
-            Response { ok: true, app_rules: Some(state.app_rules.clone()), rev: Some(state.sync.rev), ..Default::default() }
+            Response { ok: true, app_sounds: Some(state.app_sounds.clone()), rev: Some(state.sync.rev), ..Default::default() }
         }
-        Request::RemoveAppRule { bundle_id } => {
-            let before = state.app_rules.len();
-            state.app_rules.retain(|r| !r.bundle_id.eq_ignore_ascii_case(&bundle_id));
-            if state.app_rules.len() == before {
-                return Response::err(format!("no rule for '{bundle_id}'"));
+        Request::RemoveAppSound { bundle_id } => {
+            let before = state.app_sounds.len();
+            state.app_sounds.retain(|r| !r.bundle_id.eq_ignore_ascii_case(&bundle_id));
+            if state.app_sounds.len() == before {
+                return Response::err(format!("no per-app sound for '{bundle_id}'"));
             }
-            if let Err(e) = save_app_rules(&app_rules_path(), &state.app_rules) {
+            if let Err(e) = save_app_sounds(&app_sounds_path(), &state.app_sounds) {
                 return Response::err(e);
             }
-            if state.active_rule.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&bundle_id)) {
-                state.active_rule = None;
+            if state.active_app_sound.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&bundle_id)) {
+                state.active_app_sound = None;
             }
             bump(state, Section::DeviceProfiles);
-            Response { ok: true, app_rules: Some(state.app_rules.clone()), rev: Some(state.sync.rev), ..Default::default() }
+            Response { ok: true, app_sounds: Some(state.app_sounds.clone()), rev: Some(state.sync.rev), ..Default::default() }
         }
         Request::Hold { on } => set_hold(state, on),
         Request::Compare { slot, match_loudness } => compare(state, slot, match_loudness),
@@ -3113,9 +3124,9 @@ mod tests {
             sync: SyncState::default(),
             hw_volume: true,
             front_app: None,
-            active_rule: None,
-            app_rules: Vec::new(),
-            rule_pending: None,
+            active_app_sound: None,
+            app_sounds: Vec::new(),
+            app_sound_pending: None,
             reset_loudness_requested: false,
         }
     }
@@ -3352,6 +3363,21 @@ mod tests {
         assert_eq!(state.sync.compare, Some(Slot::B), "while comparing, the playing slot takes the preset");
         assert_eq!(state.eq_preset.as_deref(), Some("Vocal"));
         assert_eq!(state.sync.slots[0].as_ref().unwrap().settings.bands, flat.bands, "A stays the original");
+    }
+
+    #[test]
+    fn app_rules_file_is_renamed_to_app_sounds_once() {
+        let dir = std::env::temp_dir().join(format!("eqx-appsounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("app_rules.json"), r#"[{"bundle_id":"com.x","preset":"Vocal"}]"#).unwrap();
+        migrate_app_sounds_file(&dir);
+        assert!(!dir.join("app_rules.json").exists());
+        assert_eq!(load_app_sounds(&dir.join("app_sounds.json"))[0].bundle_id, "com.x");
+        std::fs::write(dir.join("app_rules.json"), "[]").unwrap();
+        migrate_app_sounds_file(&dir);
+        assert_eq!(load_app_sounds(&dir.join("app_sounds.json")).len(), 1, "an existing app_sounds.json wins");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
