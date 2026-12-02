@@ -84,9 +84,6 @@ struct NativeRootView: View {
             installKeyMonitor()
         }
         .onDisappear { removeKeyMonitor() }
-        .onReceive(NotificationCenter.default.publisher(for: .eqxCommandPalette)) { _ in
-            ui.sheet = (ui.sheet == .palette) ? nil : .palette
-        }
         .onReceive(NotificationCenter.default.publisher(for: .eqxSavePreset)) { _ in
             guard store.connected else { return }
             ui.sheet = .save(page == .effects ? .fx : .eq)
@@ -252,99 +249,134 @@ struct NativeRootView: View {
 
             Spacer(minLength: 8)
 
-            // Preset pill group
-            HStack(spacing: 2) {
-                Button { store.stepPreset(delta: -1, kind: pkind) } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 12))
-                        .frame(width: 28, height: 30)
-                }
-                .buttonStyle(.plain)
-                .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
+            // Preset pill group (editable on EQ / Effects; read-only active summary on other tabs)
+            if page == .sound || page == .effects {
+                HStack(spacing: 2) {
+                    Button { store.stepPreset(delta: -1, kind: pkind) } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 12))
+                            .frame(width: 28, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Previous \(pkind == .fx ? "effect" : "EQ") preset")
 
-                HStack(spacing: 4) {
-                    Text(pkind == .fx ? "Effects" : "EQ preset")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Menu {
-                        let cur = store.currentPresetName(for: pkind)
-                        ForEach(store.presetLoadGroups(for: pkind)) { group in
-                            Section(group.id) {
-                                ForEach(group.names, id: \.self) { p in
-                                    Button {
-                                        store.loadPreset(p, kind: pkind)
-                                    } label: {
-                                        HStack {
-                                            if let note = store.presetLoadNote(p, kind: pkind) {
-                                                Text(p) + Text(" — \(note)").foregroundColor(.secondary)
-                                            } else {
-                                                Text(p)
+                    HStack(spacing: 4) {
+                        Text(pkind == .fx ? "Effects" : "EQ preset")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Menu {
+                            let cur = store.currentPresetName(for: pkind)
+                            ForEach(store.presetLoadGroups(for: pkind)) { group in
+                                Section(group.id) {
+                                    ForEach(group.names, id: \.self) { p in
+                                        Button {
+                                            store.loadPreset(p, kind: pkind)
+                                        } label: {
+                                            HStack {
+                                                if let note = store.presetLoadNote(p, kind: pkind) {
+                                                    Text(p) + Text(" — \(note)").foregroundColor(.secondary)
+                                                } else {
+                                                    Text(p)
+                                                }
+                                                if cur == p { Image(systemName: "checkmark") }
                                             }
-                                            if cur == p { Image(systemName: "checkmark") }
                                         }
+                                        .help(pkind == .eq ? "Replaces that mode’s working EQ. You can undo the load." : "Loads this effect preset.")
                                     }
-                                    .help(pkind == .eq ? "Replaces that mode’s working EQ. You can undo the load." : "Loads this effect preset.")
                                 }
                             }
+                            Divider()
+                            Button(pkind == .fx ? "Manage Effect Presets…" : "Manage EQ Presets…") {
+                                ui.sheet = .manage(pkind)
+                            }
+                            if pkind == .eq {
+                                Button(store.resetActiveEqLabel) { store.resetActiveEq() }
+                                Button("Import EQ Preset…") { openImportPicker() }
+                            }
+                        } label: {
+                            Text(activeName)
+                                .font(.system(size: 13))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        Divider()
-                        Button(pkind == .fx ? "Manage Effect Presets…" : "Manage EQ Presets…") {
-                            ui.sheet = .manage(pkind)
+                        .menuStyle(.borderlessButton)
+                        .frame(maxWidth: 145)
+                        if pkind == .eq && !offline {
+                            Text(store.eqType.label)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(NativeColors.fillBg(for: colorScheme), in: RoundedRectangle(cornerRadius: 4))
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        if pkind == .eq {
-                            Button(store.resetActiveEqLabel) { store.resetActiveEq() }
-                            Button("Import EQ Preset…") { openImportPicker() }
-                        }
-                    } label: {
-                        Text(activeName)
-                            .font(.system(size: 13))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
                     }
-                    .menuStyle(.borderlessButton)
-                    .frame(maxWidth: 145)
-                    if pkind == .eq && !offline {
-                        Text(store.eqType.label)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(NativeColors.fillBg(for: colorScheme), in: RoundedRectangle(cornerRadius: 4))
+                    .padding(.horizontal, 8)
+                    .frame(height: 30)
+
+                    Button { store.stepPreset(delta: 1, kind: pkind) } label: {
+                        Image(systemName: "chevron.right").font(.system(size: 12))
+                            .frame(width: 28, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Next \(pkind == .fx ? "effect" : "EQ") preset")
+
+                    Divider().frame(height: 18)
+
+                    Button {
+                        ui.sheet = .save(pkind)
+                    } label: {
+                        Text("Save…")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .frame(height: 30)
                             .fixedSize(horizontal: true, vertical: false)
                     }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .help("Save preset (⌘S)")
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 30)
-
-                Button { store.stepPreset(delta: 1, kind: pkind) } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 12))
-                        .frame(width: 28, height: 30)
-                }
-                .buttonStyle(.plain)
-                .help("Next \(pkind == .fx ? "effect" : "EQ") preset")
-
-                Divider().frame(height: 18)
-
-                Button {
-                    ui.sheet = .save(pkind)
-                } label: {
-                    Text("Save…")
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 8)
-                        .frame(height: 30)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 4)
+                .frame(height: 36)
                 .fixedSize(horizontal: true, vertical: false)
-                .help("Save preset (⌘S)")
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .disabled(offline)
+                .opacity(offline ? 0.4 : 1)
+            } else {
+                HStack(spacing: 8) {
+                    Button { setPage(.sound) } label: {
+                        HStack(spacing: 4) {
+                            Text("EQ").font(.system(size: 12)).foregroundStyle(.secondary)
+                            Text(offline ? "None" : store.eqPresetLabel)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open EQ")
+
+                    Divider().frame(height: 16)
+
+                    Button { setPage(.effects) } label: {
+                        HStack(spacing: 4) {
+                            Text("FX").font(.system(size: 12)).foregroundStyle(.secondary)
+                            Text(offline ? "None" : store.fxPresetLabel)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Effects")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .fixedSize(horizontal: true, vertical: false)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
+                .disabled(offline)
+                .opacity(offline ? 0.4 : 1)
             }
-            .padding(.horizontal, 4)
-            .frame(height: 36)
-            .fixedSize(horizontal: true, vertical: false)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(NativeColors.separator(for: colorScheme), lineWidth: 0.5))
-            .disabled(offline)
-            .opacity(offline ? 0.4 : 1)
 
             // Power button
             Button { store.toggleEnabled() } label: {
@@ -472,7 +504,6 @@ struct NativeRootView: View {
                         }
                         Button("Manage EQ Presets…") { ui.sheet = .manage(.eq) }
                         Divider()
-                        Button("Command Palette…") { ui.sheet = .palette }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .font(.system(size: 15))
@@ -567,14 +598,13 @@ struct NativeRootView: View {
             let chars = ev.charactersIgnoringModifiers?.lowercased() ?? ""
 
             if ev.keyCode == 53 && ui.sheet != nil { ui.sheet = nil; return nil }
-            if cmd && !opt && chars == "k" { ui.sheet = ui.sheet == .palette ? nil : .palette; return nil }
             if typing { return ev }
             if cmd && opt && chars == "i" { ui.inspectorOpen.toggle(); return nil }
             if cmd && chars == "b" { setPage(.sound); store.toggleCompareSlot(); return nil }
             if cmd && chars == "," { setPage(.settings); return nil }
             if cmd && shift && chars == "c" { NotificationCenter.default.post(name: .eqxCopyParametric, object: nil); return nil }
             if cmd && !shift && !opt && chars == "i" { openImportPicker(); return nil }
-            if cmd && ev.keyCode == 51 && ui.sheet == nil { store.resetActiveEq(); ui.showHud("\(store.eqType.label) reset", icon: "arrow.counterclockwise"); return nil }
+            if cmd && ev.modifierFlags.contains(.shift) && ev.keyCode == 51 && ui.sheet == nil { store.resetActiveEq(); ui.showHud("\(store.eqType.label) reset", icon: "arrow.counterclockwise"); return nil }
             if cmd && ["1", "2", "3", "4", "5"].contains(chars), let i = Int(chars), i <= Page.allCases.count {
                 setPage(Page.allCases[i - 1])
                 return nil
@@ -806,8 +836,6 @@ struct NativeSheetHost: View {
             }
             .padding(20)
             .frame(width: 340)
-        case .palette:
-            NativeCommandPalette(store: store, ui: ui) { ui.sheet = nil }
         }
     }
 }

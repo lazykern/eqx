@@ -383,7 +383,7 @@ fn type_key(app: &mut App, k: Key) {
         Modal::SavePreset { buf, .. } => (buf, 64, |c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')),
         Modal::Command(b) => (b, 96, any),
         Modal::Edit(e) => (&mut e.buf, 16, |c| c.is_ascii_digit() || ".-+kKhHzZdbB%".contains(c)),
-        Modal::AddEffect { filter, sel }
+        Modal::AddEffect { filter, sel, .. }
         | Modal::QuickPreset { filter, sel, .. }
         | Modal::QuickOutput { filter, sel, .. }
         | Modal::BindDevice { filter, sel, .. }
@@ -391,11 +391,11 @@ fn type_key(app: &mut App, k: Key) {
             *sel = 0;
             (filter, 64, any)
         }
+        Modal::Import(b) => (b, 512, any),
         Modal::AutoEq { query, sel } => {
             *sel = 0;
             (query, 64, any)
         }
-        Modal::Import(b) => (b, 512, any),
     };
     match ch {
         None => {
@@ -675,18 +675,13 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                 _ => 6.0,
             };
         }
+        Action::AutoEq => {
+            if app.tab != Tab::Outputs { app.tab = Tab::Outputs; refresh_tab_data(app, client); }
+            app.modal = Some(Modal::AutoEq { query: arg.to_string(), sel: 0 });
+            if !arg.is_empty() { autoeq_search(app, client, arg); }
+        }
         Action::Spectrum => app.spectrum_mode = app.spectrum_mode.next(),
         Action::ClearClip => app.peaks.clear_clip(),
-        Action::AutoEq => {
-            if app.tab != Tab::Outputs {
-                app.tab = Tab::Outputs;
-                refresh_tab_data(app, client);
-            }
-            app.modal = Some(Modal::AutoEq { query: arg.to_string(), sel: 0 });
-            if !arg.is_empty() {
-                autoeq_search(app, client, arg);
-            }
-        }
         Action::Import => {
             if arg.is_empty() {
                 app.modal = Some(Modal::Import(String::new()));
@@ -767,7 +762,18 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                 app.selected = app.settings.bands.len() - 1;
                 push(client, app);
             }
-            Tab::Effects => app.modal = Some(Modal::AddEffect { sel: 0, filter: String::new() }),
+            Tab::Effects => {
+                if let Some(tx) = &app.async_tx {
+                    app.modal = Some(Modal::AddEffect { au_items: Vec::new(), sel: 0, filter: String::new(), loading: true });
+                    let _ = tx.send(AsyncReq::ListAudioUnits);
+                } else {
+                    let au_items = match client.call_slow(&Request::ListAudioUnits) {
+                        Ok(r) if r.ok => r.audio_units.unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    app.modal = Some(Modal::AddEffect { au_items, sel: 0, filter: String::new(), loading: false });
+                }
+            }
             _ => {}
         },
         Action::Delete => delete(app, client),
@@ -1257,6 +1263,36 @@ pub fn current_output_name(app: &App) -> String {
     app.outputs.iter().find(|o| o.is_default).map(|o| o.name.clone()).unwrap_or_else(|| "this output".into())
 }
 
+fn autoeq_search(app: &mut App, client: &mut impl Api, query: &str) {
+    let q = query.trim().to_string();
+    app.autoeq_query = q.clone();
+    app.autoeq_hits.clear();
+    if q.is_empty() { app.message = "type a headphone model".into(); }
+    else if let Some(tx) = &app.async_tx {
+        app.message = format!("searching AutoEq for '{q}'…");
+        let _ = tx.send(AsyncReq::AutoEqSearch(q));
+    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqSearch { query: q })) {
+        autoeq_results(app, r.autoeq_hits.unwrap_or_default());
+    }
+}
+
+pub fn autoeq_results(app: &mut App, hits: Vec<AutoEqHit>) {
+    app.autoeq_hits = hits;
+    if let Some(Modal::AutoEq { sel, .. }) = app.modal.as_mut() { *sel = 0; }
+    app.message = if app.autoeq_hits.is_empty() { "no matching AutoEq profiles".into() } else { format!("{} matches · Enter applies", app.autoeq_hits.len()) };
+}
+
+fn autoeq_apply(app: &mut App, client: &mut impl Api, hit: AutoEqHit) {
+    app.modal = None;
+    if let Some(tx) = &app.async_tx {
+        app.message = format!("applying {}…", hit.name);
+        let _ = tx.send(AsyncReq::AutoEqApply { path: hit.path, name: hit.name, source: hit.source });
+    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqApply { path: hit.path, name: hit.name.clone(), source: hit.source })) {
+        adopt_correction(app, r);
+        app.message = format!("correction: {}", hit.name);
+    }
+}
+
 pub fn adopt_correction(app: &mut App, r: Response) {
     if let Some(c) = r.corrections {
         app.corrections = c;
@@ -1367,41 +1403,6 @@ fn import_file(app: &mut App, client: &mut impl Api, raw: &str) {
     }
 }
 
-fn autoeq_search(app: &mut App, client: &mut impl Api, query: &str) {
-    let q = query.trim().to_string();
-    app.autoeq_query = q.clone();
-    app.autoeq_hits.clear();
-    if q.is_empty() {
-        app.message = "type a headphone model, e.g. hd 650".into();
-        return;
-    }
-    if let Some(tx) = &app.async_tx {
-        app.message = format!("searching AutoEq for '{q}'…");
-        let _ = tx.send(AsyncReq::AutoEqSearch(q));
-    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqSearch { query: q })) {
-        autoeq_results(app, r.autoeq_hits.unwrap_or_default());
-    }
-}
-
-pub fn autoeq_results(app: &mut App, hits: Vec<AutoEqHit>) {
-    app.autoeq_hits = hits;
-    if let Some(Modal::AutoEq { sel, .. }) = app.modal.as_mut() {
-        *sel = 0;
-    }
-    app.message = if app.autoeq_hits.is_empty() { "no matching AutoEq profiles".into() } else { format!("{} matches · Enter applies", app.autoeq_hits.len()) };
-}
-
-fn autoeq_apply(app: &mut App, client: &mut impl Api, hit: AutoEqHit) {
-    app.modal = None;
-    if let Some(tx) = &app.async_tx {
-        app.message = format!("applying {}…", hit.name);
-        let _ = tx.send(AsyncReq::AutoEqApply { path: hit.path, name: hit.name, source: hit.source });
-    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqApply { path: hit.path, name: hit.name.clone(), source: hit.source })) {
-        adopt_correction(app, r);
-        app.message = format!("correction: {}", hit.name);
-    }
-}
-
 pub struct Picker {
     pub title: String,
     pub prompt: &'static str,
@@ -1423,7 +1424,15 @@ pub fn picker(app: &App) -> Option<Picker> {
         rest
     };
     let (title, prompt, filter, items, sel) = match app.modal.as_ref()? {
-        Modal::AddEffect { sel, filter } => (" Add effect ".to_string(), "Filter", filter, named(EffectSpec::KINDS.iter().map(|s| s.to_string()).collect(), filter), *sel),
+        Modal::AddEffect { au_items, sel, filter, loading } => {
+            let mut list: Vec<(String, String)> = EffectSpec::KINDS.iter().map(|s| (format!("Built-in: {s}"), format!("builtin:{s}"))).collect();
+            for u in au_items {
+                list.push((format!("AU: {}", u.name), format!("au:{}:{}", u.subtype, u.manufacturer)));
+            }
+            let filtered = list.into_iter().filter(|(label, _)| hit(filter, label)).collect();
+            let title = if *loading { " Add effect / AU (scanning…) ".to_string() } else { " Add effect / AU ".to_string() };
+            (title, "Filter", filter, filtered, *sel)
+        }
         Modal::QuickPreset { filter, sel, kind } => {
             let s = match kind {
                 PresetKind::Eq => "EQ",
@@ -1635,14 +1644,28 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
             app.modal = None;
             match modal {
                 Modal::AddEffect { .. } => {
-                    if app.settings.effects.len() < eqx_dsp::MAX_EFFECTS
-                        && let Some(e) = EffectSpec::default_for(&value)
+                    if let Some(kind) = value.strip_prefix("builtin:") {
+                        if app.settings.effects.len() < eqx_dsp::MAX_EFFECTS
+                            && let Some(e) = EffectSpec::default_for(kind)
+                        {
+                            app.undo.push(app.snap());
+                            app.settings.effects.push(e);
+                            app.eff_sel = app.settings.effects.len() - 1;
+                            app.param_sel = 0;
+                            push(client, app);
+                        }
+                    } else if let Some(rest) = value.strip_prefix("au:")
+                        && let Some((subtype, manufacturer)) = rest.split_once(':')
                     {
-                        app.undo.push(app.snap());
-                        app.settings.effects.push(e);
-                        app.eff_sel = app.settings.effects.len() - 1;
-                        app.param_sel = 0;
-                        push(client, app);
+                        let req = Request::AddAudioUnit { subtype: subtype.to_string(), manufacturer: manufacturer.to_string() };
+                        if let Some(r) = report(app, client.call(&req))
+                            && let Some(st) = r.settings
+                        {
+                            app.undo.push(app.snap());
+                            adopt(app, st);
+                            app.eff_sel = app.settings.effects.len().saturating_sub(1);
+                            app.param_sel = 0;
+                        }
                     }
                 }
                 Modal::QuickPreset { kind, .. } => load_preset(app, client, value, kind),
@@ -1662,16 +1685,16 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
                         };
                     }
                 }
+                Modal::AutoEq { .. } => {
+                    if let Some(h) = value.parse::<usize>().ok().and_then(|i| app.autoeq_hits.get(i).cloned()) {
+                        autoeq_apply(app, client, h);
+                    }
+                }
                 Modal::Library { .. } => {
                     let out = current_output_name(app);
                     match app.library.get(&value).cloned() {
                         Some(c) => set_correction(app, client, Some(Correction { enabled: true, ..c }), format!("correction: {value} on {out}")),
                         None => set_correction(app, client, None, format!("no correction on {out}")),
-                    }
-                }
-                Modal::AutoEq { .. } => {
-                    if let Some(h) = value.parse::<usize>().ok().and_then(|i| app.autoeq_hits.get(i).cloned()) {
-                        autoeq_apply(app, client, h);
                     }
                 }
                 _ => {}

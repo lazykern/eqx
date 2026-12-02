@@ -20,6 +20,10 @@ struct SoundPage: View {
             PageTopBar {
                 ModeStrip(items: SoundMode.allCases.map { ($0.rawValue, $0.rawValue) }, selection: modeSelection)
             } trailing: {
+                Toggle("EQ", isOn: Binding(get: { !store.settings.eq_bypass }, set: store.setEqEnabled))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!store.canToggleProcessingStages)
                 HoldToBypassButton(store: store)
                 CompareControls(store: store)
                 PresetMenu(store: store)
@@ -89,9 +93,6 @@ struct SimpleSound: View {
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .panel()
 
-                if let s = store.suggestion {
-                    SuggestionBanner(store: store, suggestion: s)
-                }
 
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeader(title: "Presets") {
@@ -228,29 +229,6 @@ struct ToneSlider: View {
                 s.bands.append(b)
             }
         }, recordUndo: false)
-    }
-}
-
-struct SuggestionBanner: View {
-    @Bindable var store: EqxStore
-    var suggestion: AutoEqSuggestion
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "headphones").font(.title2).foregroundStyle(Palette.accent)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Correct for \(suggestion.hit.name)?").font(.body.weight(.semibold))
-                Text("Optional. Evens out the tuning of your headphones based on a lab measurement (by \(suggestion.hit.source)). Your sound settings stay as they are, and you can turn it off any time.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Not Now") { store.dismissSuggestion() }
-            Button("Apply") { store.applyAutoEq(suggestion.hit) }
-                .buttonStyle(.borderedProminent)
-                .disabled(store.autoEqApplying != nil)
-        }
-        .padding(14)
-        .panel(selected: true)
     }
 }
 
@@ -528,18 +506,20 @@ struct OutputStageRow: View {
     @Bindable var store: EqxStore
 
     var body: some View {
+        let eqOff = store.settings.eq_bypass
         let eff = BiquadEval.effectivePreampDb(store.settings, sampleRate: store.status?.sample_rate ?? 48000)
         HStack(spacing: 20) {
             Toggle("Auto preamp", isOn: Binding(get: { store.settings.auto_preamp }, set: { v in store.mutate { $0.auto_preamp = v } }))
                 .toggleStyle(.checkbox)
                 .fixedSize()
+                .disabled(eqOff)
                 .help("Lowers the level just enough that EQ boosts can't clip")
             HStack(spacing: 8) {
-                Text("Preamp").fixedSize()
+                Text("Preamp").fixedSize().foregroundStyle(eqOff ? .secondary : .primary)
                 Slider(value: Binding(get: { store.settings.auto_preamp ? eff : store.settings.preamp_db }, set: { v in store.mutate({ $0.preamp_db = (v * 10).rounded() / 10 }, recordUndo: false) }), in: -24...24, onEditingChanged: { if $0 { store.beginUndoGroup() } })
                     .frame(minWidth: 100, maxWidth: 180)
-                    .disabled(store.settings.auto_preamp)
-                Text(formatDb(store.settings.auto_preamp ? eff : store.settings.preamp_db)).font(.pixel(11)).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
+                    .disabled(eqOff || store.settings.auto_preamp)
+                Text(eqOff ? "Off" : formatDb(store.settings.auto_preamp ? eff : store.settings.preamp_db)).font(.pixel(11)).foregroundStyle(.secondary).frame(width: 70, alignment: .trailing)
             }
             HStack(spacing: 8) {
                 Text("Balance").fixedSize()

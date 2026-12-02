@@ -6,7 +6,6 @@ struct StudioView: View {
     @AppStorage("onboarded") private var onboarded = false
     @State private var saving = false
     @State private var showOnboarding = false
-    @State private var palette = false
 
     private var page: Page { Page(rawValue: pageRaw) ?? .sound }
 
@@ -39,16 +38,6 @@ struct StudioView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .background(Palette.canvas)
-        .overlay(alignment: .top) {
-            if palette {
-                ZStack(alignment: .top) {
-                    Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { palette = false }
-                    CommandPalette(store: store, commands: store.paletteCommands { pageRaw = $0.rawValue }) { palette = false }
-                        .padding(.top, 90)
-                }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .eqxCommandPalette)) { _ in palette.toggle() }
         .toolbar(.hidden, for: .windowToolbar)
         .tint(Palette.accent)
         .sheet(isPresented: $saving) { SavePresetSheet(store: store, isPresented: $saving) }
@@ -193,9 +182,9 @@ struct PresetMenu: View {
                     Button(p) { store.loadPreset(p) }
                 }
             }
-            Section("Sound and effects") {
-                ForEach(BuiltinPresets.withEffects.filter { store.presets.contains($0) }, id: \.self) { p in
-                    Button(p) { store.loadPreset(p) }
+            Section("Effects") {
+                ForEach(BuiltinPresets.fxBuiltins.filter { store.fxPresets.contains($0) }, id: \.self) { p in
+                    Button(p) { store.loadPreset(p, kind: .fx) }
                 }
             }
             if !store.userPresets.isEmpty {

@@ -1,10 +1,14 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TeEffectsPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: TeUiState
     var narrow: Bool
     var wide: Bool
+    @State private var showAdvanced: Set<Int> = []
+    @State private var keyMonitor: Any? = nil
 
     private var chain: [EffectSpec] { store.settings.effects }
 
@@ -17,14 +21,26 @@ struct TeEffectsPage: View {
         VStack(spacing: 0) {
             // Sub bar (40px)
             HStack(spacing: 14) {
-                Text("Effects").font(TeFont.body).foregroundStyle(TeColor.text)
-                Text(chain.isEmpty
-                     ? "No effects are on."
-                     : "Sound goes through these \(chain.count) effect\(chain.count == 1 ? "" : "s") in order, after the EQ and before the limiter.")
+                let effectsOn = !store.settings.effects_bypass
+                TeButton(title: effectsOn ? "Effects on" : "Effects off", isOn: effectsOn, hasLed: true, ledOn: effectsOn,
+                         small: true, disabled: !store.canToggleProcessingStages, helpText: "Bypass the entire effects chain, keeping its settings") {
+                    store.setEffectsEnabled(!effectsOn)
+                }
+                .accessibilityLabel("Effects")
+                .accessibilityValue(effectsOn ? "On" : "Off")
+                Text(!effectsOn ? "Effects are bypassed. Your settings are kept."
+                     : chain.isEmpty ? "No effects in the chain."
+                     : "\(chain.count) in chain, after EQ and before the limiter.")
                     .font(TeFont.body)
                     .foregroundStyle(TeColor.mid)
                     .lineLimit(1)
                 Spacer()
+                if !chain.isEmpty && !narrow {
+                    Text("← → select · ⌥← ⌥→ move · ↵ on/off · ⌫ remove")
+                        .font(TeFont.body)
+                        .foregroundStyle(TeColor.dim)
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, inset)
             .frame(height: 40)
@@ -46,6 +62,8 @@ struct TeEffectsPage: View {
             Rectangle().fill(TeColor.line).frame(height: 1)
             addEffectDock(inset: inset)
         }
+        .onAppear { installKeyMonitor() }
+        .onDisappear { removeKeyMonitor() }
     }
 
     @ViewBuilder
@@ -81,11 +99,12 @@ struct TeEffectsPage: View {
             HStack(spacing: 8) {
                 endpointCircle("EQ")
                 chainArrow
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 185, maximum: 280), spacing: 8)], spacing: 8) {
                     ForEach(Array(chain.enumerated()), id: \.offset) { idx, fx in
                         effectTile(fx: fx, index: idx, compact: true)
                     }
                 }
+                .frame(maxWidth: .infinity)
                 chainArrow
                 endpointCircle("Out")
             }
@@ -130,41 +149,160 @@ struct TeEffectsPage: View {
             }
 
             HStack(spacing: 4) {
-                TeButton(title: on ? "On" : "Off", isOn: on, hasLed: true, ledOn: on, small: true, width: 56) {
+                TeButton(title: on ? "On" : "Off", isOn: on, hasLed: true, ledOn: on, small: true, width: compact ? 52 : 56) {
                     ui.selectedFxIndex = index
                     store.setEffectEnabled(at: index, on: !on)
                 }
                 Spacer(minLength: 2)
-                TeButton(title: "←", small: true, disabled: index == 0, helpText: "Move earlier") {
+                TeButton(title: "‹", small: true, width: compact ? 24 : nil, disabled: index == 0, helpText: "Move earlier (⌥←)") {
                     store.moveEffect(from: index, by: -1)
                     ui.selectedFxIndex = max(0, index - 1)
                 }
-                TeButton(title: "→", small: true, disabled: index == chain.count - 1, helpText: "Move later") {
+                TeButton(title: "›", small: true, width: compact ? 24 : nil, disabled: index == chain.count - 1, helpText: "Move later (⌥→)") {
                     store.moveEffect(from: index, by: 1)
                     ui.selectedFxIndex = min(chain.count - 1, index + 1)
                 }
-                TeButton(title: "Remove", small: true) {
-                    let title = fx.title
-                    store.removeEffect(at: index)
-                    ui.selectedFxIndex = min(ui.selectedFxIndex, max(0, chain.count - 2))
-                    ui.showToast("\(title) removed")
+                TeButton(title: compact ? "×" : "Remove", small: true, width: compact ? 24 : nil, helpText: "Remove effect (⌫)") {
+                    removeEffect(at: index)
                 }
             }
         }
         .padding(compact ? 8 : 12)
         .frame(height: compact ? 84 : 190)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+        .clipped()
         .background(TeColor.canvas)
         .overlay(Rectangle().strokeBorder(sel ? TeColor.text : TeColor.gridZero, lineWidth: sel ? 2 : 1))
         .contentShape(Rectangle())
         .onTapGesture { ui.selectedFxIndex = index }
     }
 
+    private func removeEffect(at index: Int) {
+        guard index >= 0 && index < chain.count else { return }
+        let title = chain[index].title
+        let nextCount = chain.count - 1
+        store.removeEffect(at: index)
+        ui.selectedFxIndex = min(index, max(0, nextCount - 1))
+        ui.showToast("\(title) removed")
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            guard ui.overlay == nil && ui.manageKind == nil else { return ev }
+            if NSApp.keyWindow?.firstResponder is NSTextView { return ev }
+            let mods = ev.modifierFlags.intersection([.command, .option, .control, .shift])
+            guard !chain.isEmpty else { return ev }
+            let idx = selectedIndex
+
+            switch ev.keyCode {
+            case 123: // Left
+                if mods == .option {
+                    if idx > 0 {
+                        store.moveEffect(from: idx, by: -1)
+                        ui.selectedFxIndex = idx - 1
+                    }
+                    return nil
+                }
+                if mods.isEmpty {
+                    ui.selectedFxIndex = max(0, idx - 1)
+                    return nil
+                }
+            case 124: // Right
+                if mods == .option {
+                    if idx < chain.count - 1 {
+                        store.moveEffect(from: idx, by: 1)
+                        ui.selectedFxIndex = idx + 1
+                    }
+                    return nil
+                }
+                if mods.isEmpty {
+                    ui.selectedFxIndex = min(chain.count - 1, idx + 1)
+                    return nil
+                }
+            case 126: // Up
+                if mods.isEmpty {
+                    ui.selectedFxIndex = max(0, idx - 1)
+                    return nil
+                }
+            case 125: // Down
+                if mods.isEmpty {
+                    ui.selectedFxIndex = min(chain.count - 1, idx + 1)
+                    return nil
+                }
+            case 36, 76: // Return / Enter
+                if mods.isEmpty {
+                    store.setEffectEnabled(at: idx, on: !chain[idx].isEnabled)
+                    return nil
+                }
+            case 51, 117: // Backspace / Forward Delete
+                if mods.isEmpty {
+                    removeEffect(at: idx)
+                    return nil
+                }
+            default:
+                break
+            }
+            return ev
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let m = keyMonitor { NSEvent.removeMonitor(m) }
+        keyMonitor = nil
+    }
+
     private func selectedSettings(effect: EffectSpec, index: Int, inset: CGFloat) -> some View {
-        let defaults = effect.kind.makeDefault().params
+        let allParams = effect.params
+        let defaults = effect.kind == .audioUnit ? allParams : effect.kind.makeDefault().params
+        let hasAdv = allParams.contains(where: \.advanced)
+        let isAdvOpen = showAdvanced.contains(index)
+        let visible = allParams.enumerated().filter { !$0.element.advanced || isAdvOpen }
         return VStack(alignment: .leading, spacing: 10) {
-            TeSectionHeader("\(effect.title) settings")
-            ForEach(Array(effect.params.enumerated()), id: \.offset) { pIdx, param in
+            HStack {
+                TeSectionHeader("\(effect.title) settings")
+                Spacer()
+                if hasAdv {
+                    TeButton(title: isAdvOpen ? "Hide advanced" : "Advanced", isOn: isAdvOpen, small: true) {
+                        if isAdvOpen { showAdvanced.remove(index) } else { showAdvanced.insert(index) }
+                    }
+                }
+            }
+            if case .Convolver(let conv) = effect {
+                HStack(spacing: 12) {
+                    Text("Impulse file")
+                        .font(TeFont.body)
+                        .foregroundStyle(TeColor.mid)
+                        .frame(width: 112, alignment: .leading)
+                    let label = conv.ir_path.isEmpty ? "None selected" : URL(fileURLWithPath: conv.ir_path).lastPathComponent
+                    Menu {
+                        if !store.irFiles.isEmpty {
+                            ForEach(store.irFiles, id: \.self) { file in
+                                Button(file) { store.setConvolverIr(at: index, path: file) }
+                            }
+                            Divider()
+                        }
+                        Button("Choose .wav file...") { pickIrFile(index: index) }
+                        if !conv.ir_path.isEmpty {
+                            Divider()
+                            Button("Clear", role: .destructive) { store.setConvolverIr(at: index, path: "") }
+                        }
+                    } label: {
+                        Text(label)
+                            .font(TeFont.body)
+                            .foregroundStyle(conv.ir_path.isEmpty ? TeColor.dim : TeColor.text)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .onAppear { store.refreshIrs() }
+                    Spacer()
+                }
+                .frame(height: 30)
+            }
+            ForEach(visible, id: \.offset) { pIdx, param in
                 let role = colorRole(for: effect.kind, paramIndex: pIdx, label: param.label)
                 let col = TeColor.param(role)
                 let span = max(0.0001, param.range.upperBound - param.range.lowerBound)
@@ -175,44 +313,53 @@ struct TeEffectsPage: View {
                     Text(param.label)
                         .font(TeFont.body)
                         .foregroundStyle(TeColor.mid)
-                        .frame(width: 100, alignment: .leading)
+                        .frame(width: 112, alignment: .leading)
 
-                    TeSegmentedSlider(
-                        segments: 48,
-                        fraction: frac,
-                        color: col,
-                        onBeginUndo: { store.beginUndoGroup() },
-                        onChangeFraction: { t in
-                            let val = param.range.lowerBound + t * span
-                            updateParam(effectIndex: index, apply: param.apply, value: val, recordUndo: false)
-                        },
-                        onReset: {
-                            updateParam(effectIndex: index, apply: param.apply, value: defVal, recordUndo: false)
+                    if param.isToggle {
+                        let on = param.value >= 0.5
+                        TeButton(title: on ? "On" : "Off", isOn: on, hasLed: true, ledOn: on, small: true, width: 64) {
+                            store.beginUndoGroup()
+                            updateParam(effectIndex: index, apply: param.apply, value: on ? 0.0 : 1.0, recordUndo: false)
                         }
-                    )
-
-                    HStack {
                         Spacer()
-                        TeValueControl(
-                            displayText: param.display(param.value),
-                            editInitialText: String(format: "%.1f", param.value),
+                    } else {
+                        TeSegmentedSlider(
+                            segments: 48,
+                            fraction: frac,
                             color: col,
                             onBeginUndo: { store.beginUndoGroup() },
-                            onDeltaSteps: { steps in
-                                let step = span / 48.0
-                                let next = (param.value + steps * step).clamped(to: param.range)
-                                updateParam(effectIndex: index, apply: param.apply, value: next, recordUndo: false)
-                            },
-                            onCommitNumber: { raw in
-                                let mapped = (param.range.upperBound <= 2.0 && raw > 2.0) ? (raw / 100.0) : raw
-                                updateParam(effectIndex: index, apply: param.apply, value: mapped.clamped(to: param.range), recordUndo: false)
+                            onChangeFraction: { t in
+                                let val = param.range.lowerBound + t * span
+                                updateParam(effectIndex: index, apply: param.apply, value: val, recordUndo: false)
                             },
                             onReset: {
                                 updateParam(effectIndex: index, apply: param.apply, value: defVal, recordUndo: false)
                             }
                         )
+
+                        HStack {
+                            Spacer()
+                            TeValueControl(
+                                displayText: param.display(param.value),
+                                editInitialText: String(format: "%.1f", param.value),
+                                color: col,
+                                onBeginUndo: { store.beginUndoGroup() },
+                                onDeltaSteps: { steps in
+                                    let step = span / 48.0
+                                    let next = (param.value + steps * step).clamped(to: param.range)
+                                    updateParam(effectIndex: index, apply: param.apply, value: next, recordUndo: false)
+                                },
+                                onCommitNumber: { raw in
+                                    let mapped = (param.range.upperBound <= 2.0 && raw > 2.0) ? (raw / 100.0) : raw
+                                    updateParam(effectIndex: index, apply: param.apply, value: mapped.clamped(to: param.range), recordUndo: false)
+                                },
+                                onReset: {
+                                    updateParam(effectIndex: index, apply: param.apply, value: defVal, recordUndo: false)
+                                }
+                            )
+                        }
+                        .frame(width: 140)
                     }
-                    .frame(width: 140)
                 }
                 .frame(height: 30)
             }
@@ -221,18 +368,17 @@ struct TeEffectsPage: View {
     }
 
     private func addEffectDock(inset: CGFloat) -> some View {
-        let inChain = Set(chain.map(\.kind))
-        let avail = EffectKind.builtins.filter { !inChain.contains($0) }
+        let canAdd = chain.count < 16
         return VStack(alignment: .leading, spacing: 10) {
             Text("Add an effect").font(TeFont.body).foregroundStyle(TeColor.dim)
-            if avail.isEmpty {
-                Text("Every effect is already in the chain.").font(TeFont.body).foregroundStyle(TeColor.dim)
+            if !canAdd {
+                Text("Effect chain is full (16 slots max).").font(TeFont.body).foregroundStyle(TeColor.dim)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(avail) { kind in
+                        ForEach(EffectKind.builtins) { kind in
                             Button {
-                                store.setEffect(kind, on: true)
+                                store.addEffect(kind)
                                 ui.selectedFxIndex = max(0, store.settings.effects.count - 1)
                                 ui.showToast("\(kind.title) added")
                             } label: {
@@ -248,6 +394,29 @@ struct TeEffectsPage: View {
                             .buttonStyle(.plain)
                             .help(kind.blurb)
                         }
+                        Menu {
+                            if store.audioUnits.isEmpty {
+                                Text("No Audio Units found")
+                            } else {
+                                ForEach(store.audioUnits) { au in
+                                    Button(au.name) {
+                                        store.addAudioUnit(au)
+                                        ui.showToast("\(au.name) added")
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                TePictogram(kind: .fx(.audioUnit), color: TeColor.dim)
+                                Text("Audio Units").font(TeFont.body).foregroundStyle(TeColor.text)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 36)
+                            .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .onAppear { store.refreshAudioUnits() }
                     }
                 }
             }
@@ -256,6 +425,16 @@ struct TeEffectsPage: View {
         .padding(.top, 12)
         .padding(.bottom, 16)
         .frame(height: 92, alignment: .topLeading)
+    }
+
+    private func pickIrFile(index: Int) {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.wav]
+        p.allowsMultipleSelection = false
+        p.canChooseDirectories = false
+        if p.runModal() == .OK, let url = p.url {
+            store.setConvolverIr(at: index, path: url.path)
+        }
     }
 
     private func updateParam(effectIndex: Int, apply: (inout EffectSpec, Double) -> Void, value: Double, recordUndo: Bool) {

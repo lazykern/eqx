@@ -10,8 +10,12 @@ struct EffectsPage: View {
         let chain = store.settings.effects
         VStack(spacing: 0) {
             PageTopBar {
-                PixelLabel(text: chain.isEmpty ? "No effects" : "\(chain.count) in chain · after the EQ")
+                PixelLabel(text: store.settings.effects_bypass ? "Effects bypassed" : chain.isEmpty ? "No effects" : "\(chain.count) in chain · after the EQ")
             } trailing: {
+                Toggle("Effects", isOn: Binding(get: { !store.settings.effects_bypass }, set: store.setEffectsEnabled))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!store.canToggleProcessingStages)
                 PresetMenu(store: store).menuStyle(.borderlessButton).fixedSize()
                 AddEffectMenu(store: store).menuStyle(.borderlessButton).fixedSize()
             }
@@ -21,7 +25,7 @@ struct EffectsPage: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                ForEach(Array(chain.enumerated()), id: \.element.id) { idx, eff in
+                ForEach(Array(chain.enumerated()), id: \.offset) { idx, eff in
                     PanelStack {
                         HStack(spacing: 10) {
                             Image(systemName: eff.kind.symbol)
@@ -65,12 +69,13 @@ struct AddEffectMenu: View {
 
     var body: some View {
         Menu {
-            ForEach(EffectKind.builtins.filter { store.effectIndex($0) == nil }) { k in
-                Button { store.setEffect(k, on: true) } label: { Label(k.title, systemImage: k.symbol) }
+            ForEach(EffectKind.builtins) { k in
+                Button { store.addEffect(k) } label: { Label(k.title, systemImage: k.symbol) }
             }
         } label: {
             Label("Add Effect", systemImage: "plus")
         }
+        .disabled(store.settings.effects.count >= 16)
         .help("Add an effect")
     }
 }
@@ -83,10 +88,20 @@ struct ParamRow: View {
     var body: some View {
         HStack(spacing: 12) {
             Text(param.label).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-            Slider(value: Binding(get: { param.value }, set: { v in
-                store.mutate({ s in if effectIndex < s.effects.count { param.apply(&s.effects[effectIndex], v) } }, recordUndo: false)
-            }), in: param.range, onEditingChanged: { if $0 { store.beginUndoGroup() } })
-            Text(param.display(param.value)).font(.pixel(11)).foregroundStyle(Palette.ink).frame(width: 80, alignment: .trailing)
+            if param.isToggle {
+                Spacer()
+                Toggle(param.label, isOn: Binding(get: { param.value >= 0.5 }, set: { v in
+                    store.mutate({ s in if effectIndex < s.effects.count { param.apply(&s.effects[effectIndex], v ? 1.0 : 0.0) } })
+                }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            } else {
+                Slider(value: Binding(get: { param.value }, set: { v in
+                    store.mutate({ s in if effectIndex < s.effects.count { param.apply(&s.effects[effectIndex], v) } }, recordUndo: false)
+                }), in: param.range, onEditingChanged: { if $0 { store.beginUndoGroup() } })
+                Text(param.display(param.value)).font(.pixel(11)).foregroundStyle(Palette.ink).frame(width: 80, alignment: .trailing)
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -107,7 +122,7 @@ struct HeadphonesPage: View {
             } trailing: {
                 Button { importing = true } label: { Label("Import File…", systemImage: "square.and.arrow.down") }
                     .buttonStyle(.borderless)
-                    .help("Import an EqualizerAPO / AutoEq ParametricEQ.txt file")
+                    .help("Import an Equalizer APO / ParametricEQ.txt file")
             }
             PageScroll {
                 VStack(alignment: .leading, spacing: 12) {
@@ -141,10 +156,7 @@ struct HeadphonesPage: View {
                             .panelRow()
                         }
                     } else {
-                        if let s = store.suggestion {
-                            SuggestionBanner(store: store, suggestion: s)
-                        }
-                        Text("Off for this output. Search for your model below, or import a ParametricEQ.txt file.")
+                        Text("Off for this output. Import a ParametricEQ.txt file or choose a saved correction.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -181,44 +193,6 @@ struct HeadphonesPage: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 12) {
-                    SectionHeader("Find a correction")
-                    HStack {
-                        TextField("Search", text: $query, prompt: Text("Model, e.g. HD 650 or AirPods Pro 2"))
-                            .textFieldStyle(.roundedBorder)
-                            .labelsHidden()
-                            .onSubmit { store.searchAutoEq(query) }
-                        Button("Search") { store.searchAutoEq(query) }
-                            .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty)
-                        if store.autoEqSearching { ProgressView().controlSize(.small) }
-                    }
-                    if !store.autoEqHits.isEmpty {
-                        PanelStack {
-                            ForEach(Array(store.autoEqHits.prefix(30).enumerated()), id: \.element.id) { i, hit in
-                                if i > 0 { HairlineDivider() }
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(hit.name)
-                                        Text("Measured by \(hit.source)").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if store.autoEqApplying == hit.path {
-                                        ProgressView().controlSize(.small)
-                                    } else if store.settings.correction?.matches(hit, among: store.autoEqHits) == true {
-                                        PixelLabel(text: "In use", color: Palette.accent)
-                                    } else {
-                                        Button("Use") { store.applyAutoEq(hit) }
-                                            .buttonStyle(.borderless)
-                                            .disabled(store.autoEqApplying != nil)
-                                    }
-                                }
-                                .panelRow()
-                            }
-                        }
-                    } else if !store.autoEqSearching && !query.isEmpty {
-                        Text("Press Return to search the AutoEq database (about 5,000 headphones).").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
 
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeader(title: "Outputs") {
@@ -403,13 +377,6 @@ struct SettingsPage: View {
                     PanelStack {
                         SwitchRow(isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) })) {
                             Text("Start at Login")
-                        }
-                        .panelRow()
-                        HairlineDivider()
-                        HStack {
-                            Text("Command palette")
-                            Spacer()
-                            PixelLabel(text: "⌘K")
                         }
                         .panelRow()
                         HairlineDivider()

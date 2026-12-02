@@ -7,13 +7,24 @@ import UniformTypeIdentifiers
 struct NativeEffectsPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
+    @State private var showAdvanced: Set<Int> = []
 
     var body: some View {
         let chain = store.settings.effects
-        let inChain = Set(chain.map(\.kind))
-        let addable = EffectKind.builtins.filter { !inChain.contains($0) }
+        let canAdd = chain.count < 16
 
         VStack(alignment: .leading, spacing: 0) {
+            NativeSectionHeader("Effects Chain") {
+                if store.settings.effects_bypass {
+                    Text("Bypassed").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                Toggle("Effects", isOn: Binding(get: { !store.settings.effects_bypass }, set: store.setEffectsEnabled))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!store.canToggleProcessingStages)
+                    .help("Bypass the entire effects chain, keeping its settings")
+            }
             if chain.isEmpty {
                 NativeCard {
                     NativeRow {
@@ -50,47 +61,111 @@ struct NativeEffectsPage: View {
                             .fixedSize()
                         }
 
-                        let defaults = fx.kind.makeDefault().params
-                        ForEach(Array(fx.params.enumerated()), id: \.offset) { pIdx, param in
+                        if case .Convolver(let conv) = fx {
+                            NativeRowDivider()
+                            NativeRow {
+                                Text("Impulse file").frame(width: 110, alignment: .leading)
+                                Spacer()
+                                let label = conv.ir_path.isEmpty ? "Choose .wav..." : URL(fileURLWithPath: conv.ir_path).lastPathComponent
+                                Menu(label) {
+                                    if !store.irFiles.isEmpty {
+                                        ForEach(store.irFiles, id: \.self) { file in
+                                            Button(file) { store.setConvolverIr(at: idx, path: file) }
+                                        }
+                                        Divider()
+                                    }
+                                    Button("Choose .wav file...") {
+                                        let p = NSOpenPanel()
+                                        p.allowedContentTypes = [.wav]
+                                        p.allowsMultipleSelection = false
+                                        p.canChooseDirectories = false
+                                        if p.runModal() == .OK, let url = p.url {
+                                            store.setConvolverIr(at: idx, path: url.path)
+                                        }
+                                    }
+                                    if !conv.ir_path.isEmpty {
+                                        Divider()
+                                        Button("Clear", role: .destructive) { store.setConvolverIr(at: idx, path: "") }
+                                    }
+                                }
+                                .fixedSize()
+                                .onAppear { store.refreshIrs() }
+                            }
+                            .opacity(fx.isEnabled ? 1 : 0.45)
+                        }
+
+                        let allParams = fx.params
+                        let defaults = fx.kind == .audioUnit ? allParams : fx.kind.makeDefault().params
+                        let hasAdv = allParams.contains(where: \.advanced)
+                        let isAdvOpen = showAdvanced.contains(idx)
+                        let visible = allParams.enumerated().filter { !$0.element.advanced || isAdvOpen }
+                        ForEach(visible, id: \.offset) { pIdx, param in
                             NativeRowDivider()
                             NativeRow {
                                 Text(param.label).frame(width: 110, alignment: .leading)
-                                Slider(
-                                    value: Binding(
-                                        get: { param.value },
+                                if param.isToggle {
+                                    Spacer()
+                                    Toggle("", isOn: Binding(
+                                        get: { param.value >= 0.5 },
                                         set: { v in
                                             store.mutate { s in
                                                 guard idx < s.effects.count else { return }
-                                                param.apply(&s.effects[idx], v)
+                                                param.apply(&s.effects[idx], v ? 1.0 : 0.0)
                                             }
                                         }
-                                    ),
-                                    in: param.range
-                                )
-                                .tint(NativeColors.accent())
-                                .disabled(!fx.isEnabled)
+                                    ))
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .disabled(!fx.isEnabled)
+                                } else {
+                                    Slider(
+                                        value: Binding(
+                                            get: { param.value },
+                                            set: { v in
+                                                store.mutate { s in
+                                                    guard idx < s.effects.count else { return }
+                                                    param.apply(&s.effects[idx], v)
+                                                }
+                                            }
+                                        ),
+                                        in: param.range
+                                    )
+                                    .tint(NativeColors.accent())
+                                    .disabled(!fx.isEnabled)
 
-                                let defVal = pIdx < defaults.count ? defaults[pIdx].value : param.value
-                                NativeEditableValue(
-                                    displayText: param.display(param.value),
-                                    editInitialText: String(format: "%.1f", param.value),
-                                    width: 72,
-                                    onCommitNumber: { raw in
-                                        let mapped = (param.range.upperBound <= 2.0 && raw > 2.0) ? (raw / 100.0) : raw
-                                        store.mutate { s in
-                                            guard idx < s.effects.count else { return }
-                                            param.apply(&s.effects[idx], mapped.clamped(to: param.range))
+                                    let defVal = pIdx < defaults.count ? defaults[pIdx].value : param.value
+                                    NativeEditableValue(
+                                        displayText: param.display(param.value),
+                                        editInitialText: String(format: "%.1f", param.value),
+                                        width: 72,
+                                        onCommitNumber: { raw in
+                                            let mapped = (param.range.upperBound <= 2.0 && raw > 2.0) ? (raw / 100.0) : raw
+                                            store.mutate { s in
+                                                guard idx < s.effects.count else { return }
+                                                param.apply(&s.effects[idx], mapped.clamped(to: param.range))
+                                            }
+                                        },
+                                        onReset: {
+                                            store.mutate { s in
+                                                guard idx < s.effects.count else { return }
+                                                param.apply(&s.effects[idx], defVal)
+                                            }
                                         }
-                                    },
-                                    onReset: {
-                                        store.mutate { s in
-                                            guard idx < s.effects.count else { return }
-                                            param.apply(&s.effects[idx], defVal)
-                                        }
-                                    }
-                                )
+                                    )
+                                }
                             }
                             .opacity(fx.isEnabled ? 1 : 0.45)
+                        }
+                        if hasAdv {
+                            NativeRowDivider()
+                            NativeRow {
+                                Button(isAdvOpen ? "Hide Advanced" : "Show Advanced") {
+                                    if isAdvOpen { showAdvanced.remove(idx) } else { showAdvanced.insert(idx) }
+                                }
+                                .buttonStyle(.link)
+                                .font(.system(size: 11))
+                                Spacer()
+                            }
                         }
                     }
                 }
@@ -98,14 +173,27 @@ struct NativeEffectsPage: View {
 
             HStack(spacing: 10) {
                 Menu("Add Effect") {
-                    ForEach(addable) { k in
-                        Button(k.title) { store.setEffect(k, on: true) }
+                    ForEach(EffectKind.builtins) { k in
+                        Button(k.title) { store.addEffect(k) }
                     }
                 }
                 .fixedSize()
-                .disabled(addable.isEmpty)
+                .disabled(!canAdd)
 
-                Text(addable.isEmpty ? "Every effect is in the chain" : "Effects run top to bottom, after the EQ.")
+                Menu("Add Audio Unit") {
+                    if store.audioUnits.isEmpty {
+                        Text("No Audio Units found")
+                    } else {
+                        ForEach(store.audioUnits) { au in
+                            Button(au.name) { store.addAudioUnit(au) }
+                        }
+                    }
+                }
+                .fixedSize()
+                .disabled(!canAdd)
+                .onAppear { store.refreshAudioUnits() }
+
+                Text(!canAdd ? "Effect chain is full (16 slots max)" : "Effects run top to bottom, after the EQ.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .padding(.top, 16)
@@ -122,7 +210,6 @@ struct NativeHeadphonesPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     @Environment(\.colorScheme) private var colorScheme
-    @State private var searchDebounce: Task<Void, Never>? = nil
     @State private var dropTargeted = false
 
     var body: some View {
@@ -197,70 +284,17 @@ struct NativeHeadphonesPage: View {
                     }
                 }
                 NativeFooterNote("Strength scales the measured filters. Bass adds a shelf at 105 Hz; tilt pivots around 1 kHz.")
-            } else if let sug = store.suggestion, sug.outputUid == store.currentOutputUid {
-                NativeCard {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "headphones").font(.system(size: 20)).foregroundStyle(NativeColors.accent())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Correct for \(sug.hit.name)?").font(.system(size: 13, weight: .semibold))
-                            Text("AutoEq has a measurement of these headphones from \(sug.hit.source). Correction flattens their frequency response so presets sound as intended.")
-                                .font(.system(size: 12)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Not Now") { store.dismissSuggestion() }
-                        Button("Correct Them") { store.applyAutoEq(sug.hit) }.buttonStyle(.borderedProminent)
-                    }
-                    .padding(12)
-                }
             } else {
                 NativeCard {
                     NativeRow {
-                        Text("Off for this output. Search for your model, or import a file.")
+                        Text("Off for this output. Import a ParametricEQ.txt file or choose a saved correction.")
                             .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                 }
             }
 
-            NativeSectionHeader("Find a Correction")
+            NativeSectionHeader("Import a Correction")
             NativeCard {
-                NativeRow {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("Search AutoEq by model", text: Binding(get: { ui.hpQuery }, set: { q in
-                            ui.hpQuery = q
-                            searchDebounce?.cancel()
-                            searchDebounce = Task {
-                                try? await Task.sleep(for: .milliseconds(160))
-                                if !Task.isCancelled { store.searchAutoEq(q.isEmpty ? "HD" : q) }
-                            }
-                        }))
-                        .textFieldStyle(.plain)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(NativeColors.fillBg(for: colorScheme))
-                    .clipShape(Capsule())
-                }
-
-                ForEach(store.autoEqHits.prefix(8)) { hit in
-                    NativeRowDivider()
-                    let inUse = store.settings.correction?.name == hit.name && store.settings.correction?.source == hit.source
-                    NativeRow {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(hit.name)
-                            Text(hit.source).font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if inUse {
-                            Label("In Use", systemImage: "checkmark")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Button("Use") { store.applyAutoEq(hit) }.controlSize(.small)
-                        }
-                    }
-                }
-
                 HStack(spacing: 10) {
                     Image(systemName: "doc.text")
                     Text("Or drop a ParametricEQ.txt file here, or")
@@ -285,7 +319,6 @@ struct NativeHeadphonesPage: View {
                     return true
                 }
             }
-            NativeFooterNote("Results come from AutoEq. The same model can appear once per measurement source.")
 
             NativeSectionHeader("Outputs")
             NativeCard {
@@ -540,7 +573,6 @@ struct NativeSettingsPage: View {
     @State private var customColor = Color.orange
 
     private let keys: [(String, String)] = [
-        ("Search every action", "⌘K"),
         ("Turn eqx on or off, from any app", "⌃⌥⌘E"),
         ("Go to a page", "⌘1–5"),
         ("Settings", "⌘,"),

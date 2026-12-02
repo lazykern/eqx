@@ -8,7 +8,6 @@ struct TeHeadphonesPage: View {
     var narrow: Bool
     var wide: Bool
 
-    @State private var searchDebounce: Task<Void, Never>? = nil
     @State private var dropTargeted = false
 
     var body: some View {
@@ -87,10 +86,7 @@ struct TeHeadphonesPage: View {
                         ) {
                             store.setCorrectionEnabled(!corr.enabled)
                         }
-                        TeButton(title: "Change") {
-                            ui.hpFindView = true
-                            triggerSearch(ui.hpQuery)
-                        }
+                        TeButton(title: "Change") { ui.hpFindView = true }
                         TeButton(title: "Remove") {
                             let outName = store.currentOutputName
                             store.setCorrection(nil)
@@ -104,31 +100,6 @@ struct TeHeadphonesPage: View {
 
                 adjustmentRow(corr)
             }
-        } else if let sug = store.suggestion, sug.outputUid == store.currentOutputUid {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Correction for \(store.currentOutputName)")
-                    .font(TeFont.body).foregroundStyle(TeColor.dim)
-                Text("Correct for \(sug.hit.name)?")
-                    .font(TeFont.big).foregroundStyle(TeColor.text)
-                Text("AutoEq has a measurement of these headphones from \(sug.hit.source). Correction flattens their frequency response so presets sound as intended.")
-                    .font(TeFont.body).foregroundStyle(TeColor.mid)
-                    .frame(maxWidth: 640, alignment: .leading)
-                HStack(spacing: 8) {
-                    TeButton(title: "Correct them", isOn: true) {
-                        store.applyAutoEq(sug.hit)
-                        ui.showToast("Correcting for \(sug.hit.name)")
-                    }
-                    TeButton(title: "Choose another") {
-                        ui.hpFindView = true
-                        triggerSearch(ui.hpQuery)
-                    }
-                    TeButton(title: "Not now") {
-                        store.dismissSuggestion()
-                        ui.showToast("eqx won't ask again for this output")
-                    }
-                }
-                .padding(.top, 6)
-            }
         } else {
             let isBuiltinSpeaker = store.currentOutputName.lowercased().contains("macbook")
                 || store.currentOutputName.lowercased().contains("built-in")
@@ -139,14 +110,11 @@ struct TeHeadphonesPage: View {
                     .font(TeFont.big).foregroundStyle(TeColor.text)
                 Text(isBuiltinSpeaker
                      ? "Built-in speakers don't need a headphone correction. Speaker boost in Effects can help them."
-                     : "eqx can't tell which headphones these are. Pick saved ones, search AutoEq or import a ParametricEQ.txt file.")
+                     : "eqx can't tell which headphones these are. Pick a saved correction or import a ParametricEQ.txt file.")
                     .font(TeFont.body).foregroundStyle(TeColor.mid)
                     .frame(maxWidth: 640, alignment: .leading)
                 HStack(spacing: 8) {
-                    TeButton(title: "Find a correction") {
-                        ui.hpFindView = true
-                        triggerSearch(ui.hpQuery)
-                    }
+                    TeButton(title: "Manage corrections") { ui.hpFindView = true }
                 }
                 .padding(.top, 6)
             }
@@ -549,85 +517,9 @@ struct TeHeadphonesPage: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                    // Right: Search AutoEq
-                    VStack(alignment: .leading, spacing: 8) {
-                        TeSectionHeader("Search AutoEq")
-
-                        HStack(spacing: 10) {
-                            TePictogram(kind: .search, color: TeColor.dim)
-                            TextField("Headphone model", text: Binding(
-                                get: { ui.hpQuery },
-                                set: { next in
-                                    ui.hpQuery = next
-                                    triggerSearch(next)
-                                }
-                            ))
-                            .textFieldStyle(.plain)
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.text)
-
-                            Text(store.autoEqSearching ? "Searching…" : "\(groupedHits.count) models")
-                                .font(TeFont.body).foregroundStyle(TeColor.dim)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 34)
-                        .background(TeColor.canvas)
-                        .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
-
-                        Text("Some models were measured by more than one source. Pick a source to use it.")
-                            .font(TeFont.body).foregroundStyle(TeColor.dim)
-                            .padding(.top, 2)
-
-                        if groupedHits.isEmpty {
-                            Text(store.autoEqSearching ? "Searching AutoEq…" : "No measurements match. Try a shorter name.")
-                                .font(TeFont.body).foregroundStyle(TeColor.mid)
-                                .padding(.vertical, 10)
-                        } else {
-                            ForEach(groupedHits.prefix(12), id: \.name) { group in
-                                HStack(spacing: 8) {
-                                    TeMarquee(text: group.name, font: TeFont.body, color: TeColor.text)
-                                    ForEach(group.hits) { hit in
-                                        TeButton(title: hit.source.isEmpty ? "Apply" : hit.source, small: true) {
-                                            store.applyAutoEq(hit)
-                                            ui.hpFindView = false
-                                            ui.showToast("\(hit.name) applied")
-                                        }
-                                    }
-                                }
-                                .padding(.horizontal, 4)
-                                .frame(height: 34)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .padding(.horizontal, inset)
                 .padding(.vertical, 18)
-            }
-        }
-    }
-
-    private struct HitGroup {
-        var name: String
-        var hits: [AutoEqHit]
-    }
-
-    private var groupedHits: [HitGroup] {
-        var groups: [String: [AutoEqHit]] = [:]
-        var order: [String] = []
-        for h in store.autoEqHits {
-            if groups[h.name] == nil { order.append(h.name) }
-            groups[h.name, default: []].append(h)
-        }
-        return order.map { HitGroup(name: $0, hits: groups[$0] ?? []) }
-    }
-
-    private func triggerSearch(_ query: String) {
-        searchDebounce?.cancel()
-        searchDebounce = Task {
-            try? await Task.sleep(for: .milliseconds(160))
-            if !Task.isCancelled {
-                store.searchAutoEq(query.isEmpty ? "HD" : query)
             }
         }
     }

@@ -47,6 +47,11 @@ struct NativeSoundPage: View {
                     NativeEqTypePickerPopover(store: store, isPresented: $showTypePicker)
                 }
                 Spacer(minLength: 0)
+                Toggle("EQ", isOn: Binding(get: { !store.settings.eq_bypass }, set: store.setEqEnabled))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!store.canToggleProcessingStages)
+                    .help("Bypass only the EQ, keeping its settings")
             }
             .frame(minHeight: 26)
 
@@ -87,6 +92,9 @@ struct NativeSoundPage: View {
                 outputCard
 
                 NativeSectionHeader("Effects") {
+                    if store.settings.effects_bypass {
+                        Text("Bypassed").font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
                     Button("Edit Effects…") {
                         NotificationCenter.default.post(name: .eqxSelectPage, object: Page.effects)
                     }
@@ -431,27 +439,31 @@ struct NativeSoundPage: View {
     private var outputCard: some View {
         NativeCard {
             NativeRow {
+                let eqOff = store.settings.eq_bypass
                 Text("Preamp")
+                    .foregroundStyle(eqOff ? .secondary : .primary)
                 Spacer()
                 Toggle("Auto", isOn: Binding(get: { store.settings.auto_preamp }, set: { v in
                     store.mutate { $0.auto_preamp = v }
                 }))
                 .toggleStyle(.checkbox)
+                .disabled(eqOff)
 
                 NativeEditableValue(
-                    displayText: String(format: "%.1f dB", store.settings.preamp_db),
-                    editInitialText: String(format: "%.1f", store.settings.preamp_db),
-                    color: store.settings.auto_preamp ? .secondary : .primary,
+                    displayText: eqOff ? "Off" : String(format: "%.1f dB", store.displayedPreampDb),
+                    editInitialText: String(format: "%.1f", store.displayedPreampDb),
+                    color: (eqOff || store.settings.auto_preamp) ? .secondary : .primary,
                     width: 72,
                     onCommitNumber: { v in store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...6) } },
                     onReset: { store.mutate { $0.auto_preamp = true; $0.preamp_db = 0 } }
                 )
+                .disabled(eqOff)
 
                 Stepper("", value: Binding(get: { store.settings.preamp_db }, set: { v in
                     store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...6) }
                 }), in: -24...6, step: 0.5)
                 .labelsHidden()
-                .disabled(store.settings.auto_preamp)
+                .disabled(eqOff || store.settings.auto_preamp)
             }
             NativeRowDivider()
 
@@ -674,7 +686,7 @@ struct NativeEqGraphView: View {
                                 .frame(width: 22, height: 22)
                         }
                         Circle()
-                            .fill(b.enabled ? accent : Color.gray)
+                            .fill(b.enabled && !store.settings.eq_bypass ? accent : Color.gray)
                             .frame(width: radius * 2, height: radius * 2)
                             .overlay(Circle().stroke(colorScheme == .dark ? Color(hex: 0x1E1E20) : Color.white, lineWidth: 2))
                         if store.eqType == .parametric {
@@ -822,7 +834,8 @@ struct NativeEqGraphView: View {
         }
 
         // Main EQ curve
-        let bands = curveBands()
+        let eqBypassed = dim || store.settings.eq_bypass
+        let bands = store.settings.eq_bypass ? [] : curveBands()
         var line = Path()
         var fill = Path()
         fill.move(to: CGPoint(x: gutterL, y: yOf(0, h)))
@@ -836,9 +849,9 @@ struct NativeEqGraphView: View {
         fill.addLine(to: CGPoint(x: w - gutterR, y: yOf(0, h)))
         fill.closeSubpath()
 
-        ctx.fill(fill, with: .color(accent.opacity(dim ? 0.04 : 0.13)))
-        ctx.stroke(line, with: .color(dim ? accent.opacity(0.35) : accent),
-                   style: StrokeStyle(lineWidth: 2, lineJoin: .round, dash: dim ? [5, 4] : []))
+        ctx.fill(fill, with: .color(accent.opacity(eqBypassed ? 0.04 : 0.13)))
+        ctx.stroke(line, with: .color(eqBypassed ? accent.opacity(0.35) : accent),
+                   style: StrokeStyle(lineWidth: 2, lineJoin: .round, dash: eqBypassed ? [5, 4] : []))
     }
 }
 

@@ -110,16 +110,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             none.state = c == nil ? .on : .off
             sub.addItem(none)
         }
-        if c == nil, let s = store.suggestion {
-            let it = item("Correct for \(s.hit.name)") { [weak self] in self?.store.applyAutoEq(s.hit) }
-            it.toolTip = "Evens out the built-in tuning of \(s.hit.name) using a lab measurement. Optional; turn it off any time."
-            it.isEnabled = store.autoEqApplying == nil
-            sub.addItem(it)
-        }
-        sub.addItem(item("Find Your Headphones…") { [weak self] in
-            self?.openingEditor = true
-            self?.onOpenEditor(.headphones)
-        })
 
         let parent = NSMenuItem(title: store.currentOutputName, action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: DeviceIcon.symbol(for: store.currentOutputName), accessibilityDescription: "Output")

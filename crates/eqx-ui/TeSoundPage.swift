@@ -74,6 +74,14 @@ struct TeSoundPage: View {
 
     private func subBar(inset: CGFloat) -> some View {
         HStack(spacing: narrow ? 12 : 18) {
+            let eqOn = !store.settings.eq_bypass
+            TeButton(title: eqOn ? "EQ on" : "EQ off", isOn: eqOn, hasLed: true, ledOn: eqOn, small: true,
+                     disabled: !store.canToggleProcessingStages, helpText: "Bypass only the EQ, keeping its settings") {
+                store.setEqEnabled(!eqOn)
+            }
+            .accessibilityLabel("Equalizer")
+            .accessibilityValue(eqOn ? "On" : "Off")
+
             HStack(spacing: 10) {
                 Text("EQ type")
                     .font(TeFont.body)
@@ -88,7 +96,7 @@ struct TeSoundPage: View {
                     openTypePicker()
                 }
                 .background(TeWindowRectReader(anchor: typePickerAnchor))
-                if !store.isEqPlaying && store.connected {
+                if (store.settings.bypass || store.deviceBypass) && store.connected {
                     Text("(\(store.eqOffReason))")
                         .font(TeFont.body)
                         .foregroundStyle(TeColor.dim)
@@ -374,7 +382,7 @@ struct TeEqGraphView: View {
                     )
 
                     if interactive {
-                        nodesOverlay(pw: pw, ph: ph, bypass: bypass)
+                        nodesOverlay(pw: pw, ph: ph, bypass: bypass || store.settings.eq_bypass)
                     }
 
                     if !interactive && store.eqType.graphicCount != nil && ui.graphicHintUntil > Date() {
@@ -486,7 +494,8 @@ struct TeEqGraphView: View {
         }
 
         // Main EQ curve
-        let mainPts = bypass ? Array(repeating: 0.0, count: nPts) : curvePoints(bands: effectiveEqCurveBands())
+        let eqBypassed = bypass || store.settings.eq_bypass
+        let mainPts = eqBypassed ? Array(repeating: 0.0, count: nPts) : curvePoints(bands: effectiveEqCurveBands())
         var line = Path()
         for (i, g) in mainPts.enumerated() {
             let pt = CGPoint(x: CGFloat(i) / CGFloat(nPts - 1) * w, y: yOf(g.clamped(to: -dbRange * 1.25...dbRange * 1.25), h))
@@ -496,10 +505,10 @@ struct TeEqGraphView: View {
         fill.addLine(to: CGPoint(x: w, y: yOf(0, h)))
         fill.addLine(to: CGPoint(x: 0, y: yOf(0, h)))
         fill.closeSubpath()
-        if !bypass {
+        if !eqBypassed {
             ctx.fill(fill, with: .color(TeColor.text.opacity(0.06)))
         }
-        ctx.stroke(line, with: .color(bypass ? Color(hex: 0x55555B) : TeColor.text), lineWidth: 2)
+        ctx.stroke(line, with: .color(eqBypassed ? Color(hex: 0x55555B) : TeColor.text), lineWidth: 2)
     }
 
     @ViewBuilder

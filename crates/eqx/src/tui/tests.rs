@@ -7,7 +7,7 @@ use ratatui::backend::TestBackend;
 
 use crate::presets;
 use crate::eqmodel::default_bands;
-use crate::proto::{AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, EqType, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::proto::{AppInfo, AuItem, CallApp, EngineHealth, EngineState, EqType, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::input::{apply_state, apply_status, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, picker, refresh, refresh_tab_data, tab_chain};
 use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
@@ -95,7 +95,7 @@ impl Fake {
                 let eq = vec!["Flat".into(), "Bass boost".into()];
                 r.presets = Some(eq.clone());
                 r.eq_presets = Some(eq);
-                r.fx_presets = Some(vec!["Headphones - crossfeed".into(), "Night - quiet loud parts".into()]);
+                r.fx_presets = Some(vec!["Warm analog".into(), "Late night".into()]);
             }
             Request::LoadPreset { name, kind } => {
                 match kind {
@@ -163,11 +163,10 @@ impl Fake {
                     PresetKind::Fx => r.device_fx_profiles = Some(m),
                 }
             }
-            Request::AutoEqSearch { .. } => {
-                r.autoeq_hits = Some(vec![AutoEqHit { name: "Sennheiser HD 650".into(), source: "oratory1990".into(), path: "oratory1990/HD650".into() }]);
+            Request::ListAudioUnits => {
+                r.audio_units = Some(vec![AuItem { name: "Apple: AUDelay".into(), subtype: "dely".into(), manufacturer: "appl".into() }]);
             }
             Request::SetEqType { eq_type } => r.settings = Some(EqSettings { bands: crate::eqmodel::default_bands(*eq_type), ..presets::graphic_10_flat() }),
-            Request::AutoEqApply { name, .. } => return Ok(self.set_corr(Some(corr(name, 10)))),
             Request::SetCorrection { correction } => return Ok(self.set_corr(correction.clone())),
             Request::ImportCorrection { name, text } => {
                 let n = text.lines().filter(|l| l.starts_with("Filter")).count();
@@ -609,7 +608,7 @@ fn modals_help_presets_outputs_and_bind() {
 }
 
 #[test]
-fn devices_tab_searches_applies_toggles_picks_clears_and_imports_corrections() {
+fn devices_tab_toggles_picks_clears_and_imports_corrections() {
     let mut app = App::new(presets::graphic_10_flat());
     let mut c = Fake::new();
     key(&mut app, &mut c, KeyCode::Char('5'));
@@ -618,16 +617,7 @@ fn devices_tab_searches_applies_toggles_picks_clears_and_imports_corrections() {
     key(&mut app, &mut c, KeyCode::Char(' '));
     assert!(app.message.contains("no correction"), "{}", app.message);
 
-    key(&mut app, &mut c, KeyCode::Char('/'));
-    assert!(matches!(app.modal, Some(Modal::AutoEq { .. })));
-    keys(&mut app, &mut c, "hd 650");
-    key(&mut app, &mut c, KeyCode::Enter);
-    assert_eq!(app.autoeq_hits.len(), 1);
-    assert!(app.modal.is_some(), "first Enter searches");
-    key(&mut app, &mut c, KeyCode::Enter);
-    assert!(app.modal.is_none());
-    assert_eq!(app.settings.correction.as_ref().map(|c| c.name.as_str()), Some("Sennheiser HD 650"));
-    assert!(app.library.contains_key("Sennheiser HD 650"));
+    app.library.insert("Sennheiser HD 650".into(), corr("Sennheiser HD 650", 10));
     assert_eq!(app.undo.len(), 0, "corrections are not part of sound undo");
 
     key(&mut app, &mut c, KeyCode::Char(' '));
@@ -666,18 +656,6 @@ fn devices_tab_searches_applies_toggles_picks_clears_and_imports_corrections() {
     keys(&mut app, &mut c, "/nonexistent/x.txt");
     key(&mut app, &mut c, KeyCode::Enter);
     assert!(app.message.contains("/nonexistent/x.txt"));
-}
-
-#[test]
-fn palette_autoeq_lands_on_devices_tab() {
-    let mut app = App::new(presets::graphic_10_flat());
-    let mut c = Fake::new();
-    key(&mut app, &mut c, KeyCode::Char(':'));
-    keys(&mut app, &mut c, "autoeq hd 650");
-    key(&mut app, &mut c, KeyCode::Enter);
-    assert_eq!(app.tab, Tab::Outputs);
-    assert!(matches!(app.modal, Some(Modal::AutoEq { .. })));
-    assert_eq!(app.autoeq_hits.len(), 1);
 }
 
 #[test]
@@ -1171,12 +1149,11 @@ fn eq_type_shows_and_switches_by_picker_and_palette() {
     let sorted = crate::tui::input::sort_eq_presets(vec![
         "Zed custom".into(),
         "Alpha custom".into(),
-        "Laptop speakers".into(),
+        "Podcast - speech".into(),
         "Bass boost".into(),
-        "Basic - bass mids treble".into(),
         "Vocal".into(),
     ]);
-    assert_eq!(sorted, ["Zed custom", "Alpha custom", "Basic - bass mids treble", "Bass boost", "Vocal", "Laptop speakers"]);
+    assert_eq!(sorted, ["Zed custom", "Alpha custom", "Bass boost", "Vocal", "Podcast - speech"]);
 }
 
 #[test]
@@ -1241,7 +1218,7 @@ fn dual_preset_pickers_save_kinds_and_fx_fallback() {
     assert!(picker(&app).unwrap().items.iter().any(|(l, v)| v == "Bass boost" && l == "Bass boost  [Graphic 10]"));
     key(&mut app, &mut c, KeyCode::Tab);
     assert!(matches!(app.modal, Some(Modal::QuickPreset { kind: PresetKind::Fx, .. })));
-    assert!(picker(&app).unwrap().items.iter().any(|(l, _)| l == "Headphones - crossfeed"));
+    assert!(picker(&app).unwrap().items.iter().any(|(l, _)| l == "Warm analog"));
     key(&mut app, &mut c, KeyCode::Esc);
 
     // Outputs tab BindDevice Tab toggles EQ/FX binding, and :fallback fx works
@@ -1254,9 +1231,9 @@ fn dual_preset_pickers_save_kinds_and_fx_fallback() {
     key(&mut app, &mut c, KeyCode::Enter);
     assert!(matches!(c.sent.last(), Some(Request::SetDeviceProfile { kind: PresetKind::Fx, preset: Some(_), .. })));
 
-    palette(&mut app, &mut c, "fallback fx Headphones");
-    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { kind: PresetKind::Fx, preset: Some(p) }) if p == "Headphones - crossfeed"));
-    assert_eq!(app.fallback_fx_preset.as_deref(), Some("Headphones - crossfeed"));
+    palette(&mut app, &mut c, "fallback fx Warm");
+    assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { kind: PresetKind::Fx, preset: Some(p) }) if p == "Warm analog"));
+    assert_eq!(app.fallback_fx_preset.as_deref(), Some("Warm analog"));
     palette(&mut app, &mut c, "fallback fx none");
     assert!(matches!(c.sent.last(), Some(Request::SetFallbackPreset { kind: PresetKind::Fx, preset: None })));
     assert!(app.fallback_fx_preset.is_none());
@@ -1266,21 +1243,21 @@ fn dual_preset_pickers_save_kinds_and_fx_fallback() {
 fn undo_after_preset_load_restores_preamps_and_preset_names() {
     let mut app = App::new(EqSettings { preamp_db: -1.5, auto_preamp: false, ..presets::load_eq_preset("Vocal").unwrap().to_settings() });
     app.eq_preset = Some("Vocal".into());
-    app.fx_preset = Some("Night - quiet loud parts".into());
+    app.fx_preset = Some("Late night".into());
     let mut c = Fake::new();
 
     key(&mut app, &mut c, KeyCode::Char('4'));
     key(&mut app, &mut c, KeyCode::Down); // Bass boost
     key(&mut app, &mut c, KeyCode::Enter);
     assert_eq!(app.eq_preset.as_deref(), Some("Bass boost"));
-    assert_eq!(app.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+    assert_eq!(app.fx_preset.as_deref(), Some("Late night"));
 
     key(&mut app, &mut c, KeyCode::Char('u'));
     assert_eq!(app.eq_preset.as_deref(), Some("Vocal"));
-    assert_eq!(app.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+    assert_eq!(app.fx_preset.as_deref(), Some("Late night"));
     assert_eq!(app.settings.preamp_db, -1.5);
     let Some(Request::Set { settings, .. }) = c.sent.last() else { panic!("{:?}", c.sent.last()) };
     assert_eq!(settings["eq_preset"], "Vocal");
-    assert_eq!(settings["fx_preset"], "Night - quiet loud parts");
+    assert_eq!(settings["fx_preset"], "Late night");
     assert_eq!(settings["eq_preamps"]["graphic10"]["preamp_db"], -1.5);
 }

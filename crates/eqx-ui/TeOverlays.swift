@@ -159,9 +159,10 @@ struct TePresetsManagePage: View {
 
             Button {
                 focusedRowId = rowKey
-                store.loadPreset(name, kind: kind)
-                onClose()
-                ui.showToast("\(kind == .fx ? "Effects" : "EQ"): \(name) loaded")
+                ui.requestLoadPreset(name, kind: kind, store: store) {
+                    onClose()
+                    ui.showToast("\(kind == .fx ? "Effects" : "EQ"): \(name) loaded")
+                }
             } label: {
                 HStack(spacing: 10) {
                     TeMarquee(text: name, font: TeFont.body, color: isPlaying ? TeColor.text : TeColor.mid)
@@ -320,11 +321,11 @@ struct TeOverlayHost: View {
     var body: some View {
         VStack {
             switch overlay {
-            case .palette:
-                TeCommandPalette(store: store, ui: ui, onClose: onClose)
-                    .padding(.top, 90)
-            case .save(let kind):
-                TeSavePresetSheet(store: store, ui: ui, kind: kind, onClose: onClose)
+            case .save(let kind, let thenLoad):
+                TeSavePresetSheet(store: store, ui: ui, kind: kind, thenLoad: thenLoad, onClose: onClose)
+                    .padding(.top, 44)
+            case .unsavedPreset(let nextName, let kind):
+                TeUnsavedPresetSheet(store: store, ui: ui, nextName: nextName, kind: kind, onClose: onClose)
                     .padding(.top, 44)
             case .import:
                 TeImportPresetSheet(store: store, ui: ui, onClose: onClose)
@@ -353,6 +354,7 @@ struct TeCommandPalette: View {
 
     @State private var query = ""
     @State private var selectedIndex = 0
+    @State private var scrollTick = 0
     @State private var monitor: Any? = nil
     @FocusState private var searchFocused: Bool
 
@@ -398,7 +400,7 @@ struct TeCommandPalette: View {
         if !store.redoStack.isEmpty {
             out.append(ActionItem(category: "Edit", label: "Redo", shortcut: "⇧ ⌘ Z") { store.redo() })
         }
-        out.append(ActionItem(category: "EQ", label: store.resetActiveEqLabel, shortcut: "⌘ ⌫") {
+        out.append(ActionItem(category: "EQ", label: store.resetActiveEqLabel, shortcut: "⇧ ⌘ ⌫") {
             store.resetActiveEq()
             ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
         })
@@ -440,7 +442,9 @@ struct TeCommandPalette: View {
         })
 
         for p in (store.userPresetsList(for: .eq) + store.builtinPresetsList(for: .eq)) {
-            out.append(ActionItem(category: "EQ preset", label: "Load EQ preset \(p)", shortcut: "") { store.loadPreset(p, kind: .eq) })
+            out.append(ActionItem(category: "EQ preset", label: "Load EQ preset \(p)", shortcut: "") {
+                ui.requestLoadPreset(p, kind: .eq, store: store)
+            })
             let inMb = store.isInMenubar(p, kind: .eq)
             out.append(ActionItem(
                 category: "EQ preset",
@@ -451,7 +455,9 @@ struct TeCommandPalette: View {
             })
         }
         for p in (store.userPresetsList(for: .fx) + store.builtinPresetsList(for: .fx)) {
-            out.append(ActionItem(category: "Effect preset", label: "Load effect preset \(p)", shortcut: "") { store.loadPreset(p, kind: .fx) })
+            out.append(ActionItem(category: "Effect preset", label: "Load effect preset \(p)", shortcut: "") {
+                ui.requestLoadPreset(p, kind: .fx, store: store)
+            })
             let inMb = store.isInMenubar(p, kind: .fx)
             out.append(ActionItem(
                 category: "Effect preset",
@@ -587,7 +593,7 @@ struct TeCommandPalette: View {
                     .padding(6)
                 }
                 .frame(maxHeight: 364)
-                .onChange(of: clampedSel) { _, idx in proxy.scrollTo(idx, anchor: .center) }
+                .onChange(of: scrollTick) { _, _ in proxy.scrollTo(clampedSel) }
             }
 
             Rectangle().fill(TeColor.line).frame(height: 1)
@@ -603,16 +609,18 @@ struct TeCommandPalette: View {
         .frame(width: 620)
         .background(TeColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x34343A), lineWidth: 1))
-        .onChange(of: query) { _, _ in selectedIndex = 0 }
+        .onChange(of: query) { _, _ in selectedIndex = 0; scrollTick &+= 1 }
         .onAppear {
             searchFocused = true
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
                 if ev.keyCode == 125 { // Down
                     selectedIndex = min(max(0, bounded.count - 1), selectedIndex + 1)
+                    scrollTick &+= 1
                     return nil
                 }
                 if ev.keyCode == 126 { // Up
                     selectedIndex = max(0, selectedIndex - 1)
+                    scrollTick &+= 1
                     return nil
                 }
                 if ev.keyCode == 36 || ev.keyCode == 76 { // Return
@@ -655,6 +663,7 @@ struct TeSavePresetSheet: View {
     @Bindable var store: EqxStore
     @Bindable var ui: TeUiState
     var kind: PresetKind
+    var thenLoad: String? = nil
     var onClose: () -> Void
 
     @State private var name = ""
@@ -741,7 +750,55 @@ struct TeSavePresetSheet: View {
     private func save(_ finalName: String) {
         store.savePreset(finalName, kind: kind)
         onClose()
-        ui.showToast("\(kind == .fx ? "Effect" : "EQ") preset \(finalName) saved")
+        if let thenLoad {
+            store.loadPreset(thenLoad, kind: kind)
+            ui.manageKind = nil
+            ui.showToast("Saved \(finalName) and loaded \(thenLoad)")
+        } else {
+            ui.showToast("\(kind == .fx ? "Effect" : "EQ") preset \(finalName) saved")
+        }
+    }
+}
+
+struct TeUnsavedPresetSheet: View {
+    @Bindable var store: EqxStore
+    @Bindable var ui: TeUiState
+    var nextName: String
+    var kind: PresetKind
+    var onClose: () -> Void
+
+    private var currentName: String {
+        (kind == .fx ? store.fxPreset : store.eqPreset) ?? "current preset"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Unsaved changes to \(currentName)")
+                .font(TeFont.big).foregroundStyle(TeColor.text)
+            Text("You modified \"\(currentName)\". Switching to \"\(nextName)\" will discard your changes unless you save them first.")
+                .font(TeFont.body).foregroundStyle(TeColor.mid)
+                .padding(.top, 8)
+
+            HStack(spacing: 10) {
+                Spacer()
+                TeButton(title: "Cancel", action: onClose)
+                TeButton(title: "Save first…") {
+                    ui.overlay = .save(kind, thenLoad: nextName)
+                }
+                TeButton(title: "Discard & switch", isOn: true) {
+                    store.loadPreset(nextName, kind: kind)
+                    ui.manageKind = nil
+                    onClose()
+                }
+            }
+            .padding(.top, 18)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(width: 480)
+        .background(TeColor.canvas)
+        .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
     }
 }
 

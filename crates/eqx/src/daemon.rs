@@ -5,9 +5,10 @@ use std::os::unix::process::CommandExt;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use eqx_dsp::{Coeffs, Correction, CorrectionAdjust, EqSettings};
+use eqx_dsp::{AuParamValue, AuSpec, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, MAX_AUS, MAX_EFFECTS};
 use eqx_dsp::spectrum::Analyzer;
 use serde::{Deserialize, Serialize};
+use eqx_engine::au::{AuHandle, create_au, list_effect_units};
 use eqx_engine::{
     AudioProcess, CallTracker, Debouncer, Engine, HalEvent, HalEvents, HalWatcher, LiveEngine, MAX_APPS, MeterSnapshot, Permission, Phase, PowerEvent, Rebuild, WakeGate, allow_idle_sleep, bypass_stale,
     capture_permission, default_output_uid, friendly_app_name, in_call_keys, is_virtual_loopback, layout_stale, list_audio_processes, list_output_devices, nominal_sample_rate, plan_rebuild,
@@ -19,7 +20,7 @@ use crate::eqmodel::{EqModel, EqPresetSlots, EqType};
 use crate::presets;
 use crate::proto::EqPresetInfo;
 use crate::proto::{
-    AppInfo, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir,
+    AppInfo, AuItem, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status, config_dir,
     socket_path,
 };
 
@@ -85,16 +86,15 @@ fn run_network_part(req: Request) -> Result<Request, Box<Response>> {
     match req {
         Request::AutoEqSearch { query } => Err(Box::new(match autoeq::fetch_index_cached() {
             Ok(entries) => {
-                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query)
-                    .into_iter()
-                    .take(50)
-                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
-                    .collect();
+                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query).into_iter().take(50)
+                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() }).collect();
                 Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
             }
             Err(e) => Response::err(e),
         })),
-        Request::AutoEqApply { path, name, source } => autoeq::fetch_entry_by_path(&path).map(|(preamp_db, bands)| apply_request(name, source, path, preamp_db, bands)).map_err(|e| Box::new(Response::err(e))),
+        Request::AutoEqApply { path, name, source } => autoeq::fetch_entry_by_path(&path)
+            .map(|(preamp_db, bands)| apply_request(name, source, path, preamp_db, bands))
+            .map_err(|e| Box::new(Response::err(e))),
         req => Ok(req),
     }
 }
@@ -416,7 +416,9 @@ fn start_engine(uid: Option<String>, settings: EqSettings, (layout, bypass): (La
     let (tx, rx) = mpsc::channel();
     let target = uid.clone();
     std::thread::spawn(move || {
-        let r = Engine::start_gated(target, &settings.for_engine(48_000.0), &apps, &bypass_ids);
+        let mut eng = settings.for_engine(48_000.0);
+        presets::prepare_convolvers(&mut eng, 48_000.0);
+        let r = Engine::start_gated(target, &eng, &apps, &bypass_ids);
         match &r {
             Ok(e) => println!("engine on {} @ {} Hz", e.output_uid, e.sample_rate),
             Err(e) => eprintln!("engine not running: {e}"),
@@ -582,6 +584,54 @@ fn supervise_menubar_ui(bin: &std::path::Path, open_on_first_start: bool) {
     }
 }
 
+pub struct AuSlot {
+    subtype: String,
+    manufacturer: String,
+    handle: AuHandle,
+    last: Vec<(u32, f64)>,
+}
+
+pub type AuSlots = Vec<Option<AuSlot>>;
+
+pub fn sync_audio_units(engine: &mut Engine, settings: &EqSettings, slots: &mut AuSlots) {
+    let specs: Vec<&AuSpec> = settings.effects.iter().filter_map(|e| if let EffectSpec::AudioUnit(a) = e { Some(a) } else { None }).take(MAX_AUS).collect();
+    slots.resize_with(MAX_AUS, || None);
+    for (k, slot_opt) in slots.iter_mut().enumerate().take(MAX_AUS) {
+        match specs.get(k) {
+            None => {
+                if slot_opt.take().is_some() {
+                    let _ = engine.install_processor(k, None);
+                }
+            }
+            Some(spec) => {
+                let same = slot_opt.as_ref().map(|s| s.subtype == spec.subtype && s.manufacturer == spec.manufacturer).unwrap_or(false);
+                if !same {
+                    if slot_opt.take().is_some() {
+                        let _ = engine.install_processor(k, None);
+                    }
+                    match create_au(&spec.subtype, &spec.manufacturer, engine.sample_rate) {
+                        Ok((handle, proc)) => {
+                            if engine.install_processor(k, Some(proc)).is_ok() {
+                                *slot_opt = Some(AuSlot { subtype: spec.subtype.clone(), manufacturer: spec.manufacturer.clone(), handle, last: Vec::new() });
+                            }
+                        }
+                        Err(e) => eprintln!("audio unit {}/{}: {e}", spec.subtype, spec.manufacturer),
+                    }
+                }
+                if let Some(slot) = slot_opt.as_mut() {
+                    for p in &spec.params {
+                        if slot.last.iter().find(|(id, _)| *id == p.id).map(|(_, v)| *v) != Some(p.value) {
+                            slot.handle.set_param(p.id, p.value as f32);
+                            slot.last.retain(|(id, _)| *id != p.id);
+                            slot.last.push((p.id, p.value));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct DaemonState {
     settings: EqSettings,
     persisted: EqSettings,
@@ -591,6 +641,7 @@ struct DaemonState {
     eq_preset: Option<String>,
     fx_preset: Option<String>,
     engine: Option<Engine>,
+    au_slots: AuSlots,
     output_name: String,
     settings_uid: Option<String>,
     volumes: BTreeMap<String, f64>,
@@ -733,7 +784,7 @@ fn loudness_estimate(s: &EqSettings, sr: f64) -> f64 {
 }
 
 fn level_match(s: &mut EqSettings, other: &EqSettings, sr: f64) {
-    if s.bypass || other.bypass {
+    if s.bypass || s.eq_bypass || other.bypass {
         return;
     }
     let mine = loudness_estimate(s, sr);
@@ -760,6 +811,9 @@ fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
     let mut s = persisted.clone();
     if state.sync.hold || device_bypass(state) {
         s.bypass = true;
+        if state.sync.hold && state.sync.match_loudness {
+            s.ab_loudness_match = true;
+        }
         return s;
     }
     if let Some(sel) = state.sync.compare
@@ -775,7 +829,10 @@ fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
 fn play(state: &mut DaemonState) -> Result<(), String> {
     let live = live_for(state, &state.persisted);
     if let Some(e) = state.engine.as_mut() {
-        e.set_settings(live.for_engine(e.sample_rate))?;
+        sync_audio_units(e, &live, &mut state.au_slots);
+        let mut eng = live.for_engine(e.sample_rate);
+        presets::prepare_convolvers(&mut eng, e.sample_rate);
+        e.set_settings(eng)?;
     }
     state.settings = live;
     Ok(())
@@ -973,6 +1030,9 @@ fn state_event(state: &DaemonState, since: Option<u64>) -> StateEvent {
         eq_preset_edited: state.eq_preset.as_deref().is_some_and(|name| {
             presets::load_eq_preset(name).is_ok_and(|preset| !preset.matches(&state.eq))
         }),
+        fx_preset_edited: state.fx_preset.as_deref().is_some_and(|name| {
+            presets::load_fx_preset(name).is_ok_and(|preset| !preset.matches(&state.persisted.effects))
+        }),
         eq_presets: eq_list,
         fx_presets: fx_list,
         eq_menubar_presets: presets_dirty.then(|| cleaned_menubar(PresetKind::Eq, &state.prefs.eq_menubar_presets)),
@@ -1063,10 +1123,13 @@ fn apply_settings_eq(state: &mut DaemonState, s: EqSettings, eq_preset: Option<S
         s.auto_preamp = pre.auto_preamp;
     }
     let live = if persist { live_for(state, &s) } else { EqSettings { bypass: s.bypass || device_bypass(state), ..s.clone() } };
-    if let Some(e) = state.engine.as_mut()
-        && let Err(err) = e.set_settings(live.for_engine(e.sample_rate))
-    {
-        return Response::err(err);
+    if let Some(e) = state.engine.as_mut() {
+        sync_audio_units(e, &live, &mut state.au_slots);
+        let mut eng = live.for_engine(e.sample_rate);
+        presets::prepare_convolvers(&mut eng, e.sample_rate);
+        if let Err(err) = e.set_settings(eng) {
+            return Response::err(err);
+        }
     }
     let b = before(state);
     let prev_active = state.eq.active;
@@ -1410,6 +1473,7 @@ fn run_loop() -> i32 {
         fx_preset: fx_preset.clone(),
         eq: eq.clone(),
         engine: None,
+        au_slots: Vec::new(),
         output_name: String::new(),
         settings_uid,
         volumes,
@@ -1487,12 +1551,16 @@ fn run_loop() -> i32 {
                     }
                     gate.finished(Instant::now(), true);
                     state.engine_error = None;
-                    let _ = new.set_settings(state.settings.for_engine(new.sample_rate));
+                    let mut eng = state.settings.for_engine(new.sample_rate);
+                    presets::prepare_convolvers(&mut eng, new.sample_rate);
+                    let _ = new.set_settings(eng);
                     apply_gains(&new, &layout, &state.volumes);
                     state.active_layout = layout;
                     state.active_bypass = bypass;
                     drop(state.engine.replace(*new));
-                    let e = state.engine.as_ref().unwrap();
+                    state.au_slots.clear();
+                    let e = state.engine.as_mut().unwrap();
+                    sync_audio_units(e, &state.settings, &mut state.au_slots);
                     e.activate();
                     state.output_name = resolve_output_name(&e.output_uid);
                     analyzer = Some(Analyzer::new(e.sample_rate));
@@ -1992,6 +2060,32 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             state.eq_preset_slots.parametric = None;
             change_eq(state, EqModel::copy_to_parametric)
         }
+        Request::ListIrs => Response { ok: true, irs: Some(presets::list_irs()), ..Default::default() },
+        Request::ListAudioUnits => {
+            let items = list_effect_units().into_iter().map(|u| AuItem { name: u.name, subtype: u.subtype, manufacturer: u.manufacturer }).collect();
+            Response { ok: true, audio_units: Some(items), ..Default::default() }
+        }
+        Request::AddAudioUnit { subtype, manufacturer } => {
+            let n = state.persisted.effects.iter().filter(|e| matches!(e, EffectSpec::AudioUnit(_))).count();
+            if n >= MAX_AUS {
+                return Response::err(format!("at most {MAX_AUS} AudioUnits"));
+            }
+            if state.persisted.effects.len() >= MAX_EFFECTS {
+                return Response::err(format!("effect chain is full ({MAX_EFFECTS} max)"));
+            }
+            let Some(info) = list_effect_units().into_iter().find(|u| u.subtype == subtype && u.manufacturer == manufacturer) else {
+                return Response::err(format!("no effect AudioUnit {subtype}/{manufacturer}"));
+            };
+            let sr = state.engine.as_ref().map(|e| e.sample_rate).unwrap_or(48_000.0);
+            let params: Vec<AuParamValue> = match create_au(&subtype, &manufacturer, sr) {
+                Ok((h, _)) => h.parameters(),
+                Err(e) => return Response::err(e),
+            };
+            let mut s = state.persisted.clone();
+            s.effects.push(EffectSpec::AudioUnit(AuSpec { enabled: true, name: info.name, subtype, manufacturer, params }));
+            let eq_preset = state.eq_preset.clone();
+            apply_settings_eq(state, s, eq_preset, None, true, None)
+        }
         Request::Hold { on } => set_hold(state, on),
         Request::Compare { slot, match_loudness } => compare(state, slot, match_loudness),
         Request::CompareStore { slot } => compare_store(state, slot),
@@ -2204,7 +2298,6 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             }
             device_options(state)
         }
-        Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
         Request::SetCorrection { correction } => set_correction(state, correction),
         Request::ImportCorrection { name, text } => match crate::apo::parse(&text) {
             Ok(cfg) => {
@@ -2215,22 +2308,30 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         },
         Request::ListCorrections => Response { ok: true, corrections: Some(state.corrections.clone()), library: Some(state.library.clone()), ..Default::default() },
         Request::CorrectionAdjust { strength, bass_db, tilt_db, keep_bass } => adjust_correction(state, strength, bass_db, tilt_db, keep_bass),
-        Request::ImportPreset { name, text, overwrite } => {
-            let mut order = cleaned_user_order(PresetKind::Eq, state.prefs.user_order(PresetKind::Eq));
-            match presets::import_apo(&name, &text, overwrite) {
-                Ok((_, warnings)) => {
-                    if !is_builtin_preset(PresetKind::Eq, &name) && !order.contains(&name) {
+        Request::ImportPreset { name, text, overwrite, kind } => {
+            let mut order = cleaned_user_order(kind, state.prefs.user_order(kind));
+            let res: Result<Vec<String>, String> = match kind {
+                PresetKind::Eq => presets::import_apo(&name, &text, overwrite).map(|(_, w)| w),
+                PresetKind::Fx => presets::import_fx_json(&name, &text, overwrite).map(|_| Vec::new()),
+            };
+            let already = match kind {
+                PresetKind::Eq => presets::exists_eq(&name),
+                PresetKind::Fx => presets::exists_fx(&name),
+            };
+            match res {
+                Ok(warnings) => {
+                    if !is_builtin_preset(kind, &name) && !order.contains(&name) {
                         order.push(name);
                     }
                     let mut prefs = state.prefs.clone();
-                    *prefs.user_order_mut(PresetKind::Eq) = order;
+                    *prefs.user_order_mut(kind) = order;
                     if let Err(e) = store_prefs(state, prefs) {
                         return Response::err(e);
                     }
                     bump(state, Section::Presets);
                     presets_response(state, warnings)
                 }
-                Err(e) if !overwrite && presets::exists_eq(&name) => Response { code: Some("exists".into()), ..Response::err(e) },
+                Err(e) if !overwrite && already => Response { code: Some("exists".into()), ..Response::err(e) },
                 Err(e) => Response::err(e),
             }
         }
@@ -2264,6 +2365,7 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             }
             Response { ok: true, calls_bypass: Some(state.prefs.calls_bypass), calls: Some(state.status.calls.clone()), ..Default::default() }
         }
+        Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
         Request::Quit => {
             println!("quit requested");
             flush_current(state);
@@ -2380,11 +2482,11 @@ mod tests {
         assert_eq!(state.persisted.balance, 0.2);
         assert!(state.persisted.graphic_compensation, "graphic compensation is a setting, never overwritten by presets");
         assert_eq!(state.persisted.bands, bass.bands);
-        assert!(handle(Request::LoadPreset { name: "Headphones - crossfeed".into(), kind: PresetKind::Fx }, &mut state).ok);
+        assert!(handle(Request::LoadPreset { name: "Warm analog".into(), kind: PresetKind::Fx }, &mut state).ok);
         assert_eq!(state.persisted.correction.as_ref().unwrap().name, "HD 650");
         assert_eq!(state.persisted.balance, 0.2);
         assert_eq!(state.persisted.bands, bass.bands);
-        assert_eq!(state.persisted.effects.len(), 1);
+        assert_eq!(state.persisted.effects.len(), 2);
     }
 
     #[test]
@@ -2401,11 +2503,11 @@ mod tests {
         let (s, _, _, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "speakers", &none, &none, None, None, &corrections);
         assert!(s.correction.is_none());
         let profiles = BTreeMap::from([("hp".to_string(), "Bass boost".to_string())]);
-        let fx_profiles = BTreeMap::from([("hp".to_string(), "Headphones - crossfeed".to_string())]);
+        let fx_profiles = BTreeMap::from([("hp".to_string(), "Warm analog".to_string())]);
         let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, &fx_profiles, None, None, &corrections);
         assert_eq!(eq_p.as_deref(), Some("Bass boost"));
-        assert_eq!(fx_p.as_deref(), Some("Headphones - crossfeed"));
-        assert_eq!(s.effects.len(), 1);
+        assert_eq!(fx_p.as_deref(), Some("Warm analog"));
+        assert_eq!(s.effects.len(), 2);
         assert_eq!(s.correction.unwrap().name, "HD 650");
     }
 
@@ -2415,16 +2517,16 @@ mod tests {
         let base = EqSettings { bands: presets::load_eq_preset("Vocal").unwrap().bands, balance: 0.2, ..Default::default() };
         let corrections = BTreeMap::from([("hp".to_string(), corr("HD 650"))]);
         let profiles = BTreeMap::from([("hp".to_string(), "Bass boost".to_string())]);
-        let fx_profiles = BTreeMap::from([("hp".to_string(), "Headphones - crossfeed".to_string())]);
-        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, &fx_profiles, Some("Flat"), Some("Night - quiet loud parts"), &corrections);
+        let fx_profiles = BTreeMap::from([("hp".to_string(), "Warm analog".to_string())]);
+        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "hp", &profiles, &fx_profiles, Some("Flat"), Some("Late night"), &corrections);
         assert_eq!(eq_p.as_deref(), Some("Bass boost"), "a binding wins over the fallback");
-        assert_eq!(fx_p.as_deref(), Some("Headphones - crossfeed"));
+        assert_eq!(fx_p.as_deref(), Some("Warm analog"));
         assert_eq!(s.correction.unwrap().name, "HD 650");
-        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, &fx_profiles, Some("Flat"), Some("Night - quiet loud parts"), &corrections);
+        let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, &fx_profiles, Some("Flat"), Some("Late night"), &corrections);
         assert_eq!(eq_p.as_deref(), Some("Flat"));
-        assert_eq!(fx_p.as_deref(), Some("Night - quiet loud parts"));
+        assert_eq!(fx_p.as_deref(), Some("Late night"));
         assert_eq!(s.bands, presets::load_eq_preset("Flat").unwrap().bands);
-        assert_eq!(s.effects.len(), 1);
+        assert_eq!(s.effects.len(), 2);
         assert_eq!(s.balance, 0.2, "balance stays with the listener");
         assert!(s.correction.is_none());
         let (s, eq_p, fx_p, _) = settings_for_output(&base, &EqModel::from_bands(&base.bands), "tv", &profiles, &fx_profiles, Some("no such preset"), Some("no such fx"), &corrections);
@@ -2496,6 +2598,7 @@ mod tests {
             eq_preset: None,
             fx_preset: None,
             engine: None,
+            au_slots: Vec::new(),
             output_name: String::new(),
             settings_uid: Some("hp-uid".into()),
             volumes: BTreeMap::new(),
@@ -2518,6 +2621,30 @@ mod tests {
     fn set(state: &mut DaemonState, line: &str) {
         let r = handle(serde_json::from_str(line).unwrap(), state);
         assert!(r.ok, "{:?}", r.error);
+    }
+
+    #[test]
+    fn stage_switches_persist_without_replacing_presets_or_each_other() {
+        let _sb = Sandbox::new("stage-switches");
+        let mut state = state_with(current());
+        assert!(!state.persisted.eq_bypass && !state.persisted.effects_bypass);
+        set(&mut state, r#"{"cmd":"load_preset","kind":"eq","name":"Bass boost"}"#);
+        set(&mut state, r#"{"cmd":"load_preset","kind":"fx","name":"Warm analog"}"#);
+        let before = state.persisted.clone();
+        set(&mut state, r#"{"cmd":"set","settings":{"eq_bypass":true}}"#);
+        assert!(state.settings.eq_bypass && !state.settings.effects_bypass);
+        set(&mut state, r#"{"cmd":"set","settings":{"effects_bypass":true}}"#);
+        assert!(state.settings.eq_bypass && state.settings.effects_bypass && !state.settings.bypass);
+        let got = handle(Request::Get, &mut state).settings.unwrap();
+        assert_eq!(got.bands, before.bands);
+        assert_eq!(got.effects, before.effects);
+        assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Warm analog"));
+        flush_current(&mut state);
+        let saved = presets::load_current();
+        assert!(saved.eq_bypass && saved.effects_bypass);
+        set(&mut state, r#"{"cmd":"load_preset","kind":"fx","name":"Room space"}"#);
+        assert!(state.persisted.eq_bypass && state.persisted.effects_bypass);
     }
 
     #[test]
@@ -2927,9 +3054,9 @@ mod tests {
         assert_eq!(old, DaemonPrefs { calls_bypass: false, ..Default::default() });
         let unknown: DaemonPrefs = serde_json::from_str(r#"{"calls_bypass":true,"from_the_future":1}"#).unwrap();
         assert!(unknown.off_outputs.is_empty());
-        let p = DaemonPrefs { calls_bypass: true, off_outputs: BTreeSet::from(["hdmi".to_string()]), fallback_preset: Some("Flat".into()), fallback_fx_preset: Some("Night - quiet loud parts".into()), ..Default::default() };
+        let p = DaemonPrefs { calls_bypass: true, off_outputs: BTreeSet::from(["hdmi".to_string()]), fallback_preset: Some("Flat".into()), fallback_fx_preset: Some("Late night".into()), ..Default::default() };
         let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(v, serde_json::json!({"calls_bypass": true, "off_outputs": ["hdmi"], "fallback_preset": "Flat", "fallback_fx_preset": "Night - quiet loud parts"}));
+        assert_eq!(v, serde_json::json!({"calls_bypass": true, "off_outputs": ["hdmi"], "fallback_preset": "Flat", "fallback_fx_preset": "Late night"}));
         assert_eq!(serde_json::from_value::<DaemonPrefs>(v).unwrap(), p);
     }
 
@@ -3017,14 +3144,14 @@ mod tests {
         assert_eq!(state_event(&state, None).fallback_preset.as_deref(), Some("Flat"));
         assert!(state.eq_preset.is_none(), "setting a fallback does not load it");
 
-        let r = call(&mut state, serde_json::json!({"cmd":"set_fallback_preset","preset":"Headphones - crossfeed","kind":"fx"}));
-        assert_eq!(r.fallback_fx_preset.as_deref(), Some("Headphones - crossfeed"));
+        let r = call(&mut state, serde_json::json!({"cmd":"set_fallback_preset","preset":"Warm analog","kind":"fx"}));
+        assert_eq!(r.fallback_fx_preset.as_deref(), Some("Warm analog"));
 
         switch_output_layers(&mut state, "tv");
         assert_eq!(state.eq_preset.as_deref(), Some("Flat"));
-        assert_eq!(state.fx_preset.as_deref(), Some("Headphones - crossfeed"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Warm analog"));
         assert_eq!(state.persisted.bands, presets::load_eq_preset("Flat").unwrap().bands);
-        assert_eq!(state.persisted.effects.len(), 1);
+        assert_eq!(state.persisted.effects.len(), 2);
         set(&mut state, r#"{"cmd":"set","settings":{"preamp_db":-3}}"#);
         switch_output_layers(&mut state, "tv");
         assert_eq!(state.persisted.preamp_db, -3.0, "rebuilding on the same output keeps edits");
@@ -3153,6 +3280,26 @@ mod tests {
         assert!(reset.eq_preset.is_none());
         assert!(!reset.eq_preset_edited);
         assert_eq!(reset.settings.correction, correction);
+
+        assert!(call(&mut state, serde_json::json!({"cmd":"load_preset","name":"Warm analog","kind":"fx"})).ok);
+        let fx_loaded = state_event(&state, None);
+        assert_eq!(fx_loaded.fx_preset.as_deref(), Some("Warm analog"));
+        assert!(!fx_loaded.fx_preset_edited);
+
+        let mut edited_fx = fx_loaded.settings.effects.clone();
+        edited_fx[0].set_enabled(false);
+        set(&mut state, &serde_json::json!({"cmd":"set","settings":{"effects": edited_fx}}).to_string());
+        let fx_edited = state_event(&state, None);
+        assert_eq!(fx_edited.fx_preset.as_deref(), Some("Warm analog"));
+        assert!(fx_edited.fx_preset_edited);
+
+        set(&mut state, &serde_json::json!({"cmd":"set","settings":{"effects": fx_loaded.settings.effects}}).to_string());
+        assert!(!state_event(&state, None).fx_preset_edited);
+
+        assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"effects"})).ok);
+        let fx_reset = state_event(&state, None);
+        assert!(fx_reset.fx_preset.is_none());
+        assert!(!fx_reset.fx_preset_edited);
     }
 
     #[test]
@@ -3281,14 +3428,14 @@ mod tests {
             graphic_compensation: true,
             ..Default::default()
         });
-        state.fx_preset = Some("Night - quiet loud parts".into());
+        state.fx_preset = Some("Late night".into());
         let bass = presets::load_eq_preset("Bass boost").unwrap();
         assert!(handle(Request::LoadPreset { name: "Bass boost".into(), kind: PresetKind::Eq }, &mut state).ok);
         assert_eq!((state.eq.active, &state.persisted.bands), (EqType::Graphic10, &bass.bands));
         assert_eq!(state.persisted.preamp_db, bass.preamp_db);
         assert_eq!(state.eq.slots.simple, default_bands(EqType::Simple));
         assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
-        assert_eq!(state.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Late night"));
         assert_eq!(state.persisted.effects.len(), 1);
         assert!(state.persisted.graphic_compensation);
 
@@ -3307,14 +3454,14 @@ mod tests {
         let mut state = state_with(EqSettings { bands: gains(EqType::Graphic31, 1.5), preamp_db: -3.0, graphic_compensation: true, ..Default::default() });
         state.eq_preset = Some("CustomEQ".into());
         let before_eq = state.eq.clone();
-        assert!(handle(Request::LoadPreset { name: "Headphones - crossfeed".into(), kind: PresetKind::Fx }, &mut state).ok);
+        assert!(handle(Request::LoadPreset { name: "Warm analog".into(), kind: PresetKind::Fx }, &mut state).ok);
         assert_eq!(state.eq, before_eq);
         assert_eq!(state.persisted.bands, gains(EqType::Graphic31, 1.5));
         assert_eq!(state.persisted.preamp_db, -3.0);
         assert!(state.persisted.graphic_compensation);
-        assert_eq!(state.persisted.effects.len(), 1);
+        assert_eq!(state.persisted.effects.len(), 2);
         assert_eq!(state.eq_preset.as_deref(), Some("CustomEQ"));
-        assert_eq!(state.fx_preset.as_deref(), Some("Headphones - crossfeed"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Warm analog"));
     }
 
     #[test]
@@ -3409,7 +3556,7 @@ mod tests {
 
         // Built-ins in eq_presets come after Yours and are sorted by type
         let eq = r3.eq_presets.unwrap();
-        assert_eq!(&eq[0..3], ["Alpha", "Zed", "Basic - bass mids treble"]);
+        assert_eq!(&eq[0..3], ["Alpha", "Zed", "Flat"]);
 
         // Deleting removes from both lists
         let r4 = handle(Request::DeletePreset { name: "Alpha".into(), kind: PresetKind::Eq }, &mut state);
@@ -3555,9 +3702,9 @@ mod tests {
         let _sb = Sandbox::new("keep-preset-names");
         let mut state = state_with(EqSettings { bands: gains(EqType::Graphic10, 0.0), ..Default::default() });
         assert!(handle(Request::LoadPreset { name: "Bass boost".into(), kind: PresetKind::Eq }, &mut state).ok);
-        assert!(handle(Request::LoadPreset { name: "Night - quiet loud parts".into(), kind: PresetKind::Fx }, &mut state).ok);
+        assert!(handle(Request::LoadPreset { name: "Late night".into(), kind: PresetKind::Fx }, &mut state).ok);
         assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
-        assert_eq!(state.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Late night"));
 
         // Editing EQ bands & preamp keeps the loaded EQ preset name.
         eq_set(&mut state, &gains(EqType::Graphic10, 3.0));
@@ -3566,13 +3713,13 @@ mod tests {
 
         // Editing effects keeps the loaded FX preset name.
         assert!(call(&mut state, serde_json::json!({"cmd":"set","settings":{"effects":[]}})).ok);
-        assert_eq!(state.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Late night"));
 
         // Switching EQ types tracks each slot's preset name independently.
-        switch(&mut state, "simple");
+        switch(&mut state, "parametric");
         assert!(state.eq_preset.is_none());
-        assert!(handle(Request::LoadPreset { name: "Basic - bass mids treble".into(), kind: PresetKind::Eq }, &mut state).ok);
-        assert_eq!(state.eq_preset.as_deref(), Some("Basic - bass mids treble"));
+        assert!(handle(Request::LoadPreset { name: "Podcast - speech".into(), kind: PresetKind::Eq }, &mut state).ok);
+        assert_eq!(state.eq_preset.as_deref(), Some("Podcast - speech"));
         switch(&mut state, "graphic10");
         assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
 
@@ -3586,7 +3733,7 @@ mod tests {
         // Reset EQ clears the active slot's preset name, keeping effects preset.
         assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"eq"})).ok);
         assert!(state.eq_preset.is_none());
-        assert_eq!(state.fx_preset.as_deref(), Some("Night - quiet loud parts"));
+        assert_eq!(state.fx_preset.as_deref(), Some("Late night"));
 
         // Reset Effects clears fx_preset.
         assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"effects"})).ok);

@@ -81,49 +81,428 @@ struct CompressorParams: Codable, Equatable, Sendable {
     var attack_ms: Double = 5.0
     var release_ms: Double = 120.0
     var makeup_db: Double = 0.0
+    var knee_db: Double = 0.0
+    var mix: Double = 1.0
+    var rms_mode: Bool = false
+    var sc_hpf_hz: Double = 20.0
+
+    init(
+        enabled: Bool = true,
+        threshold_db: Double = -18.0,
+        ratio: Double = 3.0,
+        attack_ms: Double = 5.0,
+        release_ms: Double = 120.0,
+        makeup_db: Double = 0.0,
+        knee_db: Double = 0.0,
+        mix: Double = 1.0,
+        rms_mode: Bool = false,
+        sc_hpf_hz: Double = 20.0
+    ) {
+        self.enabled = enabled
+        self.threshold_db = threshold_db
+        self.ratio = ratio
+        self.attack_ms = attack_ms
+        self.release_ms = release_ms
+        self.makeup_db = makeup_db
+        self.knee_db = knee_db
+        self.mix = mix
+        self.rms_mode = rms_mode
+        self.sc_hpf_hz = sc_hpf_hz
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        threshold_db = try c.decodeIfPresent(Double.self, forKey: .threshold_db) ?? -18.0
+        ratio = try c.decodeIfPresent(Double.self, forKey: .ratio) ?? 3.0
+        attack_ms = try c.decodeIfPresent(Double.self, forKey: .attack_ms) ?? 5.0
+        release_ms = try c.decodeIfPresent(Double.self, forKey: .release_ms) ?? 120.0
+        makeup_db = try c.decodeIfPresent(Double.self, forKey: .makeup_db) ?? 0.0
+        knee_db = try c.decodeIfPresent(Double.self, forKey: .knee_db) ?? 0.0
+        mix = try c.decodeIfPresent(Double.self, forKey: .mix) ?? 1.0
+        rms_mode = try c.decodeIfPresent(Bool.self, forKey: .rms_mode) ?? false
+        sc_hpf_hz = try c.decodeIfPresent(Double.self, forKey: .sc_hpf_hz) ?? 20.0
+    }
 }
 
 struct BassParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var freq: Double = 80.0
     var amount: Double = 0.5
+    var harmonics: Double = 0.5
+    var character: Double = 0.5
+    var floor_hz: Double = 20.0
+    var floor_active: Bool = false
+    var ceiling_hz: Double = 500.0
+    var listen: Bool = false
+
+    init(
+        enabled: Bool = true,
+        freq: Double = 80.0,
+        amount: Double = 0.5,
+        harmonics: Double = 0.5,
+        character: Double = 0.5,
+        floor_hz: Double = 20.0,
+        floor_active: Bool = false,
+        ceiling_hz: Double = 500.0,
+        listen: Bool = false
+    ) {
+        self.enabled = enabled
+        self.freq = freq
+        self.amount = amount
+        self.harmonics = harmonics
+        self.character = character
+        self.floor_hz = floor_hz
+        self.floor_active = floor_active
+        self.ceiling_hz = ceiling_hz
+        self.listen = listen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        freq = try c.decodeIfPresent(Double.self, forKey: .freq) ?? 80.0
+        amount = try c.decodeIfPresent(Double.self, forKey: .amount) ?? 0.5
+        harmonics = try c.decodeIfPresent(Double.self, forKey: .harmonics) ?? 0.5
+        character = try c.decodeIfPresent(Double.self, forKey: .character) ?? 0.5
+        floor_hz = try c.decodeIfPresent(Double.self, forKey: .floor_hz) ?? 20.0
+        floor_active = try c.decodeIfPresent(Bool.self, forKey: .floor_active) ?? false
+        ceiling_hz = try c.decodeIfPresent(Double.self, forKey: .ceiling_hz) ?? 500.0
+        listen = try c.decodeIfPresent(Bool.self, forKey: .listen) ?? false
+    }
 }
 
 struct CrossfeedParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var level_db: Double = -6.0
     var cutoff: Double = 700.0
+    var delay_ms: Double = 0.33
+
+    init(enabled: Bool = true, level_db: Double = -6.0, cutoff: Double = 700.0, delay_ms: Double = 0.33) {
+        self.enabled = enabled
+        self.level_db = level_db
+        self.cutoff = cutoff
+        self.delay_ms = delay_ms
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        level_db = try c.decodeIfPresent(Double.self, forKey: .level_db) ?? -6.0
+        cutoff = try c.decodeIfPresent(Double.self, forKey: .cutoff) ?? 700.0
+        delay_ms = try c.decodeIfPresent(Double.self, forKey: .delay_ms) ?? 0.33
+    }
 }
 
 struct WidenerParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var width: Double = 1.3
+    var bass_mono_hz: Double = 0.0
+
+    init(enabled: Bool = true, width: Double = 1.3, bass_mono_hz: Double = 0.0) {
+        self.enabled = enabled
+        self.width = width
+        self.bass_mono_hz = bass_mono_hz
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 1.3
+        bass_mono_hz = try c.decodeIfPresent(Double.self, forKey: .bass_mono_hz) ?? 0.0
+    }
 }
 
 struct ExciterParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var freq: Double = 4500.0
     var amount: Double = 0.35
+    var harmonics: Double = 0.5
+    var blend: Double = 0.25
+    var listen: Bool = false
+
+    init(enabled: Bool = true, freq: Double = 4500.0, amount: Double = 0.35, harmonics: Double = 0.5, blend: Double = 0.25, listen: Bool = false) {
+        self.enabled = enabled
+        self.freq = freq
+        self.amount = amount
+        self.harmonics = harmonics
+        self.blend = blend
+        self.listen = listen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        freq = try c.decodeIfPresent(Double.self, forKey: .freq) ?? 4500.0
+        amount = try c.decodeIfPresent(Double.self, forKey: .amount) ?? 0.35
+        harmonics = try c.decodeIfPresent(Double.self, forKey: .harmonics) ?? 0.5
+        blend = try c.decodeIfPresent(Double.self, forKey: .blend) ?? 0.25
+        listen = try c.decodeIfPresent(Bool.self, forKey: .listen) ?? false
+    }
 }
 
 struct TubeParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var drive: Double = 0.35
     var mix: Double = 0.5
+    var bias: Double = 0.4
+    var tone: Double = 1.0
+
+    init(enabled: Bool = true, drive: Double = 0.35, mix: Double = 0.5, bias: Double = 0.4, tone: Double = 1.0) {
+        self.enabled = enabled
+        self.drive = drive
+        self.mix = mix
+        self.bias = bias
+        self.tone = tone
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        drive = try c.decodeIfPresent(Double.self, forKey: .drive) ?? 0.35
+        mix = try c.decodeIfPresent(Double.self, forKey: .mix) ?? 0.5
+        bias = try c.decodeIfPresent(Double.self, forKey: .bias) ?? 0.4
+        tone = try c.decodeIfPresent(Double.self, forKey: .tone) ?? 1.0
+    }
 }
 
 struct LoudnessParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var amount: Double = 0.5
+    var bass_bias: Double = 0.5
+    var treble_bias: Double = 0.5
+
+    init(enabled: Bool = true, amount: Double = 0.5, bass_bias: Double = 0.5, treble_bias: Double = 0.5) {
+        self.enabled = enabled
+        self.amount = amount
+        self.bass_bias = bass_bias
+        self.treble_bias = treble_bias
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        amount = try c.decodeIfPresent(Double.self, forKey: .amount) ?? 0.5
+        bass_bias = try c.decodeIfPresent(Double.self, forKey: .bass_bias) ?? 0.5
+        treble_bias = try c.decodeIfPresent(Double.self, forKey: .treble_bias) ?? 0.5
+    }
 }
 
 struct MagicBoostParams: Codable, Equatable, Sendable {
     var enabled: Bool = true
     var amount: Double = 0.5
     var clarity: Double = 0.3
+    var low_xover: Double = 250.0
+    var high_xover: Double = 3500.0
+
+    init(enabled: Bool = true, amount: Double = 0.5, clarity: Double = 0.3, low_xover: Double = 250.0, high_xover: Double = 3500.0) {
+        self.enabled = enabled
+        self.amount = amount
+        self.clarity = clarity
+        self.low_xover = low_xover
+        self.high_xover = high_xover
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        amount = try c.decodeIfPresent(Double.self, forKey: .amount) ?? 0.5
+        clarity = try c.decodeIfPresent(Double.self, forKey: .clarity) ?? 0.3
+        low_xover = try c.decodeIfPresent(Double.self, forKey: .low_xover) ?? 250.0
+        high_xover = try c.decodeIfPresent(Double.self, forKey: .high_xover) ?? 3500.0
+    }
+}
+
+struct DeEsserParams: Codable, Equatable, Sendable {
+    var enabled: Bool = true
+    var freq: Double = 6500.0
+    var threshold_db: Double = -24.0
+    var amount: Double = 0.5
+    var q: Double = 2.0
+    var listen: Bool = false
+
+    init(enabled: Bool = true, freq: Double = 6500.0, threshold_db: Double = -24.0, amount: Double = 0.5, q: Double = 2.0, listen: Bool = false) {
+        self.enabled = enabled
+        self.freq = freq
+        self.threshold_db = threshold_db
+        self.amount = amount
+        self.q = q
+        self.listen = listen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        freq = try c.decodeIfPresent(Double.self, forKey: .freq) ?? 6500.0
+        threshold_db = try c.decodeIfPresent(Double.self, forKey: .threshold_db) ?? -24.0
+        amount = try c.decodeIfPresent(Double.self, forKey: .amount) ?? 0.5
+        q = try c.decodeIfPresent(Double.self, forKey: .q) ?? 2.0
+        listen = try c.decodeIfPresent(Bool.self, forKey: .listen) ?? false
+    }
+}
+
+struct ReverbParams: Codable, Equatable, Sendable {
+    var enabled: Bool = true
+    var room_size: Double = 0.45
+    var damping: Double = 0.5
+    var width: Double = 0.8
+    var mix: Double = 0.2
+    var pre_delay_ms: Double = 10.0
+
+    init(enabled: Bool = true, room_size: Double = 0.45, damping: Double = 0.5, width: Double = 0.8, mix: Double = 0.2, pre_delay_ms: Double = 10.0) {
+        self.enabled = enabled
+        self.room_size = room_size
+        self.damping = damping
+        self.width = width
+        self.mix = mix
+        self.pre_delay_ms = pre_delay_ms
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        room_size = try c.decodeIfPresent(Double.self, forKey: .room_size) ?? 0.45
+        damping = try c.decodeIfPresent(Double.self, forKey: .damping) ?? 0.5
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0.8
+        mix = try c.decodeIfPresent(Double.self, forKey: .mix) ?? 0.2
+        pre_delay_ms = try c.decodeIfPresent(Double.self, forKey: .pre_delay_ms) ?? 10.0
+    }
+}
+
+struct AutoGainParams: Codable, Equatable, Sendable {
+    var enabled: Bool = true
+    var target_lufs: Double = -18.0
+    var max_boost_db: Double = 9.0
+    var speed: Double = 0.5
+
+    init(enabled: Bool = true, target_lufs: Double = -18.0, max_boost_db: Double = 9.0, speed: Double = 0.5) {
+        self.enabled = enabled
+        self.target_lufs = target_lufs
+        self.max_boost_db = max_boost_db
+        self.speed = speed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        target_lufs = try c.decodeIfPresent(Double.self, forKey: .target_lufs) ?? -18.0
+        max_boost_db = try c.decodeIfPresent(Double.self, forKey: .max_boost_db) ?? 9.0
+        speed = try c.decodeIfPresent(Double.self, forKey: .speed) ?? 0.5
+    }
+}
+
+struct StereoUtilParams: Codable, Equatable, Sendable {
+    var enabled: Bool = true
+    var mono: Bool = false
+    var swap_lr: Bool = false
+    var invert_l: Bool = false
+    var invert_r: Bool = false
+    var delay_l_ms: Double = 0.0
+    var delay_r_ms: Double = 0.0
+
+    init(enabled: Bool = true, mono: Bool = false, swap_lr: Bool = false, invert_l: Bool = false, invert_r: Bool = false, delay_l_ms: Double = 0.0, delay_r_ms: Double = 0.0) {
+        self.enabled = enabled
+        self.mono = mono
+        self.swap_lr = swap_lr
+        self.invert_l = invert_l
+        self.invert_r = invert_r
+        self.delay_l_ms = delay_l_ms
+        self.delay_r_ms = delay_r_ms
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        mono = try c.decodeIfPresent(Bool.self, forKey: .mono) ?? false
+        swap_lr = try c.decodeIfPresent(Bool.self, forKey: .swap_lr) ?? false
+        invert_l = try c.decodeIfPresent(Bool.self, forKey: .invert_l) ?? false
+        invert_r = try c.decodeIfPresent(Bool.self, forKey: .invert_r) ?? false
+        delay_l_ms = try c.decodeIfPresent(Double.self, forKey: .delay_l_ms) ?? 0.0
+        delay_r_ms = try c.decodeIfPresent(Double.self, forKey: .delay_r_ms) ?? 0.0
+    }
+}
+
+struct ConvolverParams: Codable, Equatable, Sendable {
+    var enabled: Bool = true
+    var ir_path: String = ""
+    var mix: Double = 1.0
+    var gain_db: Double = 0.0
+
+    init(enabled: Bool = true, ir_path: String = "", mix: Double = 1.0, gain_db: Double = 0.0) {
+        self.enabled = enabled
+        self.ir_path = ir_path
+        self.mix = mix
+        self.gain_db = gain_db
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        ir_path = try c.decodeIfPresent(String.self, forKey: .ir_path) ?? ""
+        mix = try c.decodeIfPresent(Double.self, forKey: .mix) ?? 1.0
+        gain_db = try c.decodeIfPresent(Double.self, forKey: .gain_db) ?? 0.0
+    }
+}
+
+struct AuParamValue: Codable, Equatable, Sendable {
+    var id: UInt32 = 0
+    var name: String = ""
+    var min: Double = 0.0
+    var max: Double = 1.0
+    var value: Double = 0.0
+
+    init(id: UInt32 = 0, name: String = "", min: Double = 0.0, max: Double = 1.0, value: Double = 0.0) {
+        self.id = id
+        self.name = name
+        self.min = min
+        self.max = max
+        self.value = value
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UInt32.self, forKey: .id) ?? 0
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        min = try c.decodeIfPresent(Double.self, forKey: .min) ?? 0.0
+        max = try c.decodeIfPresent(Double.self, forKey: .max) ?? 1.0
+        value = try c.decodeIfPresent(Double.self, forKey: .value) ?? 0.0
+    }
+}
+
+struct AuSpec: Codable, Equatable, Sendable {
+    var enabled: Bool = true
+    var name: String = ""
+    var subtype: String = ""
+    var manufacturer: String = ""
+    var params: [AuParamValue] = []
+
+    init(enabled: Bool = true, name: String = "", subtype: String = "", manufacturer: String = "", params: [AuParamValue] = []) {
+        self.enabled = enabled
+        self.name = name
+        self.subtype = subtype
+        self.manufacturer = manufacturer
+        self.params = params
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        subtype = try c.decodeIfPresent(String.self, forKey: .subtype) ?? ""
+        manufacturer = try c.decodeIfPresent(String.self, forKey: .manufacturer) ?? ""
+        params = try c.decodeIfPresent([AuParamValue].self, forKey: .params) ?? []
+    }
+}
+
+struct AuItem: Codable, Identifiable, Equatable, Sendable {
+    var id: String { "\(subtype)/\(manufacturer)" }
+    var name: String
+    var subtype: String
+    var manufacturer: String
 }
 
 enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
+    case AudioUnit(AuSpec)
     case Compressor(CompressorParams)
     case BassEnhancer(BassParams)
     case Crossfeed(CrossfeedParams)
@@ -132,9 +511,15 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     case Tube(TubeParams)
     case Loudness(LoudnessParams)
     case MagicBoost(MagicBoostParams)
+    case DeEsser(DeEsserParams)
+    case Reverb(ReverbParams)
+    case AutoGain(AutoGainParams)
+    case StereoUtil(StereoUtilParams)
+    case Convolver(ConvolverParams)
 
     var id: String {
         switch self {
+        case .AudioUnit(let a): return "au-\(a.subtype)-\(a.manufacturer)"
         case .Compressor: return "comp"
         case .BassEnhancer: return "bass"
         case .Crossfeed: return "crossfeed"
@@ -143,12 +528,18 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         case .Tube: return "tube"
         case .Loudness: return "loudness"
         case .MagicBoost: return "magicboost"
+        case .DeEsser: return "deesser"
+        case .Reverb: return "reverb"
+        case .AutoGain: return "autogain"
+        case .StereoUtil: return "stereoutil"
+        case .Convolver: return "convolver"
         }
     }
 
     var isEnabled: Bool {
         get {
             switch self {
+            case .AudioUnit(let a): return a.enabled
             case .Compressor(let c): return c.enabled
             case .BassEnhancer(let b): return b.enabled
             case .Crossfeed(let c): return c.enabled
@@ -157,10 +548,16 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             case .Tube(let t): return t.enabled
             case .Loudness(let l): return l.enabled
             case .MagicBoost(let m): return m.enabled
+            case .DeEsser(let d): return d.enabled
+            case .Reverb(let r): return r.enabled
+            case .AutoGain(let a): return a.enabled
+            case .StereoUtil(let u): return u.enabled
+            case .Convolver(let v): return v.enabled
             }
         }
         set {
             switch self {
+            case .AudioUnit(var a): a.enabled = newValue; self = .AudioUnit(a)
             case .Compressor(var c): c.enabled = newValue; self = .Compressor(c)
             case .BassEnhancer(var b): b.enabled = newValue; self = .BassEnhancer(b)
             case .Crossfeed(var c): c.enabled = newValue; self = .Crossfeed(c)
@@ -169,6 +566,11 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             case .Tube(var t): t.enabled = newValue; self = .Tube(t)
             case .Loudness(var l): l.enabled = newValue; self = .Loudness(l)
             case .MagicBoost(var m): m.enabled = newValue; self = .MagicBoost(m)
+            case .DeEsser(var d): d.enabled = newValue; self = .DeEsser(d)
+            case .Reverb(var r): r.enabled = newValue; self = .Reverb(r)
+            case .AutoGain(var a): a.enabled = newValue; self = .AutoGain(a)
+            case .StereoUtil(var u): u.enabled = newValue; self = .StereoUtil(u)
+            case .Convolver(var v): v.enabled = newValue; self = .Convolver(v)
             }
         }
     }
@@ -179,6 +581,7 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind)
         switch kind {
+        case "AudioUnit": self = .AudioUnit(try AuSpec(from: decoder))
         case "Compressor": self = .Compressor(try CompressorParams(from: decoder))
         case "BassEnhancer": self = .BassEnhancer(try BassParams(from: decoder))
         case "Crossfeed": self = .Crossfeed(try CrossfeedParams(from: decoder))
@@ -187,6 +590,11 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
         case "Tube": self = .Tube(try TubeParams(from: decoder))
         case "Loudness": self = .Loudness(try LoudnessParams(from: decoder))
         case "MagicBoost": self = .MagicBoost(try MagicBoostParams(from: decoder))
+        case "DeEsser": self = .DeEsser(try DeEsserParams(from: decoder))
+        case "Reverb": self = .Reverb(try ReverbParams(from: decoder))
+        case "AutoGain": self = .AutoGain(try AutoGainParams(from: decoder))
+        case "StereoUtil": self = .StereoUtil(try StereoUtilParams(from: decoder))
+        case "Convolver": self = .Convolver(try ConvolverParams(from: decoder))
         default:
             throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown effect kind \(kind)")
         }
@@ -195,6 +603,9 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .AudioUnit(let p):
+            try c.encode("AudioUnit", forKey: .kind)
+            try p.encode(to: encoder)
         case .Compressor(let p):
             try c.encode("Compressor", forKey: .kind)
             try p.encode(to: encoder)
@@ -218,6 +629,21 @@ enum EffectSpec: Codable, Equatable, Identifiable, Sendable {
             try p.encode(to: encoder)
         case .MagicBoost(let p):
             try c.encode("MagicBoost", forKey: .kind)
+            try p.encode(to: encoder)
+        case .DeEsser(let p):
+            try c.encode("DeEsser", forKey: .kind)
+            try p.encode(to: encoder)
+        case .Reverb(let p):
+            try c.encode("Reverb", forKey: .kind)
+            try p.encode(to: encoder)
+        case .AutoGain(let p):
+            try c.encode("AutoGain", forKey: .kind)
+            try p.encode(to: encoder)
+        case .StereoUtil(let p):
+            try c.encode("StereoUtil", forKey: .kind)
+            try p.encode(to: encoder)
+        case .Convolver(let p):
+            try c.encode("Convolver", forKey: .kind)
             try p.encode(to: encoder)
         }
     }
@@ -268,12 +694,6 @@ struct Correction: Codable, Equatable, Sendable {
         if bass_db != 0.0 { try c.encode(bass_db, forKey: .bass_db) }
         if tilt_db != 0.0 { try c.encode(tilt_db, forKey: .tilt_db) }
         if keep_bass { try c.encode(keep_bass, forKey: .keep_bass) }
-    }
-
-    /// Older corrections have no path; match those by name only when the name is unambiguous among the hits.
-    func matches(_ hit: AutoEqHit, among hits: [AutoEqHit]) -> Bool {
-        if !path.isEmpty { return path == hit.path }
-        return name == hit.name && hits.filter { $0.name == hit.name }.count == 1
     }
 
     static let strengthRange: ClosedRange<Double> = 0...100
@@ -346,11 +766,13 @@ struct EqSettings: Codable, Equatable, Sendable {
     var limiter_ceiling_db: Double = -0.3
     var graphic_compensation: Bool = true
     var bypass: Bool = false
+    var eq_bypass: Bool = false
+    var effects_bypass: Bool = false
     var effects: [EffectSpec] = []
     var solo_band: Int? = nil
 
     enum CodingKeys: String, CodingKey {
-        case bands, correction, preamp_db, auto_preamp, balance, limiter_ceiling_db, graphic_compensation, bypass, effects, solo_band
+        case bands, correction, preamp_db, auto_preamp, balance, limiter_ceiling_db, graphic_compensation, bypass, eq_bypass, effects_bypass, effects, solo_band
     }
 
     var activeCorrection: Correction? { correction.flatMap { $0.enabled ? $0 : nil } }
@@ -376,6 +798,8 @@ struct EqSettings: Codable, Equatable, Sendable {
         limiter_ceiling_db = (try? c.decode(Double.self, forKey: .limiter_ceiling_db)) ?? -0.3
         graphic_compensation = (try? c.decode(Bool.self, forKey: .graphic_compensation)) ?? true
         bypass = (try? c.decode(Bool.self, forKey: .bypass)) ?? false
+        eq_bypass = try c.decodeIfPresent(Bool.self, forKey: .eq_bypass) ?? false
+        effects_bypass = try c.decodeIfPresent(Bool.self, forKey: .effects_bypass) ?? false
         effects = ((try? c.decode([LenientEffect].self, forKey: .effects)) ?? []).compactMap(\.value)
         solo_band = try? c.decodeIfPresent(Int.self, forKey: .solo_band)
     }
@@ -497,6 +921,7 @@ struct Status: Codable, Sendable {
 struct StateEvent: Decodable, Sendable {
     var eq_preset_info: [String: EqPresetInfo]?
     var eq_preset_edited: Bool?
+    var fx_preset_edited: Bool?
     var event: String
     var rev: UInt64
     var settings: EqSettings
@@ -774,6 +1199,8 @@ struct Response: Codable, Sendable {
     var fallback_fx_preset: String?
     var calls_bypass: Bool?
     var calls: [CallApp]?
+    var irs: [String]?
+    var audio_units: [AuItem]?
     var warnings: [String]?
 }
 
@@ -844,6 +1271,7 @@ struct BiquadEval {
 
     static func effectivePreampDb(_ s: EqSettings, sampleRate: Double) -> Double {
         if s.bypass { return 0.0 }
+        if s.eq_bypass { return s.activeCorrection?.effectivePreampDb ?? 0.0 }
         if !s.auto_preamp { return s.preamp_db + (s.activeCorrection?.effectivePreampDb ?? 0.0) }
         let all = s.processingBands
         var maxBoost = 0.0

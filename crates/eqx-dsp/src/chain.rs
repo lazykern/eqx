@@ -1,6 +1,6 @@
 use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs, FilterType, ResponsePoint};
 use crate::denormal::FlushDenormals;
-use crate::effects::{EffectSpec, EffectState, FX_LATENCY, MAX_EFFECTS};
+use crate::effects::{BlockProcessor, EffectSpec, EffectState, FX_LATENCY, MAX_AUS, MAX_EFFECTS};
 use crate::oversample::Factor;
 
 pub const MAX_BANDS: usize = 64;
@@ -144,6 +144,10 @@ pub struct EqSettings {
     pub balance: f64,
     pub limiter_ceiling_db: f64,
     pub bypass: bool,
+    #[serde(default)]
+    pub ab_loudness_match: bool,
+    pub eq_bypass: bool,
+    pub effects_bypass: bool,
     #[serde(default, deserialize_with = "crate::effects::deserialize_effects")]
     pub effects: Vec<EffectSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,7 +160,7 @@ pub struct EqSettings {
 
 impl Default for EqSettings {
     fn default() -> Self {
-        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, effects: Vec::new(), solo_band: None, graphic_compensation: true }
+        Self { bands: Vec::new(), correction: None, preamp_db: 0.0, auto_preamp: false, balance: 0.0, limiter_ceiling_db: -0.3, bypass: false, ab_loudness_match: false, eq_bypass: false, effects_bypass: false, effects: Vec::new(), solo_band: None, graphic_compensation: true }
     }
 }
 
@@ -195,14 +199,15 @@ impl EqSettings {
 
     /// Correction bands followed by the effective sound bands, in processing order.
     pub fn processing_bands(&self, sample_rate: f64) -> impl Iterator<Item = BandParams> + '_ {
-        self.correction_bands().chain(self.effective_sound_bands(sample_rate))
+        let sound = if self.eq_bypass { Vec::new() } else { self.effective_sound_bands(sample_rate) };
+        self.correction_bands().chain(sound)
     }
 
     /// The settings to hand the engine: graphic compensation resolved into literal band gains,
     /// so `Chain::apply` on the audio thread never solves anything.
     pub fn for_engine(&self, sample_rate: f64) -> EqSettings {
         let mut s = self.clone();
-        if let Some(gains) = self.graphic_gains(sample_rate) {
+        if !self.eq_bypass && let Some(gains) = self.graphic_gains(sample_rate) {
             for (b, g) in s.bands.iter_mut().zip(gains) {
                 b.gain_db = g;
             }
@@ -212,7 +217,8 @@ impl EqSettings {
     }
 
     fn manual_preamp_db(&self) -> f64 {
-        self.preamp_db + self.active_correction().map_or(0.0, Correction::effective_preamp_db)
+        let sound = if self.eq_bypass { 0.0 } else { self.preamp_db };
+        sound + self.active_correction().map_or(0.0, Correction::effective_preamp_db)
     }
 
     /// Returns the effective preamp gain in dB, computing automatic clipping
@@ -221,7 +227,7 @@ impl EqSettings {
         if self.bypass {
             return 0.0;
         }
-        if !self.auto_preamp {
+        if self.eq_bypass || !self.auto_preamp {
             return self.manual_preamp_db();
         }
         let grid = response_grid(sample_rate);
@@ -456,6 +462,9 @@ pub struct Chain {
     fx_dry: Delay,
     fx_gate: f32,
     fx_hold: usize,
+    aus: [Option<Box<dyn BlockProcessor>>; MAX_AUS],
+    au_want: [bool; MAX_AUS],
+    au_on: [f32; MAX_AUS],
     bypass_dry: Delay,
     preamp: f32,
     target_preamp: f32,
@@ -467,7 +476,12 @@ pub struct Chain {
     block_alpha: f64,
     fade_step: f32,
     bypass: bool,
+    ab_loudness_match: bool,
     wet: f32,
+    wet_power: f64,
+    dry_power: f64,
+    rms_alpha: f64,
+    ab_gain: f32,
     tick: usize,
     processed_samples: u64,
     limiter: Limiter,
@@ -478,6 +492,7 @@ impl Chain {
         let sr = sample_rate.max(1000.0);
         let smooth_alpha = (1.0 - (-1.0 / (0.005 * sr)).exp()) as f32;
         let block_alpha = 1.0 - (-16.0 / (0.005 * sr)).exp();
+        let rms_alpha = 1.0 - (-1.0 / (0.3 * sr)).exp();
         let mut c = Self {
             sample_rate,
             grid: response_grid(sample_rate),
@@ -489,6 +504,9 @@ impl Chain {
             fx_dry: Delay::new(),
             fx_gate: 1.0,
             fx_hold: 0,
+            aus: std::array::from_fn(|_| None),
+            au_want: [false; MAX_AUS],
+            au_on: [0.0; MAX_AUS],
             bypass_dry: Delay::new(),
             preamp: 1.0,
             target_preamp: 1.0,
@@ -500,7 +518,12 @@ impl Chain {
             block_alpha,
             fade_step: (1.0 / (FADE_S * sr)) as f32,
             bypass: false,
+            ab_loudness_match: false,
             wet: 1.0,
+            wet_power: 0.0,
+            dry_power: 0.0,
+            rms_alpha,
+            ab_gain: 1.0,
             tick: 0,
             processed_samples: 0,
             limiter: Limiter::new(sample_rate, -0.3),
@@ -532,23 +555,25 @@ impl Chain {
         let fresh = self.processed_samples == 0;
         let sr = self.sample_rate;
         self.bypass = s.bypass;
+        self.ab_loudness_match = s.ab_loudness_match;
 
-        let solo = s.solo_band.filter(|&i| i < s.sound_bands().len());
+        let sound = if s.eq_bypass { &[] } else { s.sound_bands() };
+        let solo = s.solo_band.filter(|&i| i < sound.len());
+        let auto_preamp = !s.eq_bypass && s.auto_preamp;
         let mut response = [0.0; GRID];
         let mut corr_len = 0;
         for (i, b) in s.correction_bands().enumerate() {
             corr_len = i + 1;
             let c = Coeffs::design(&b, sr);
-            if s.auto_preamp {
+            if auto_preamp {
                 add_response(&mut response, &c, &self.grid);
             }
             self.corr.set(i, if solo.is_some() { thru(&c) } else { c }, b.channel, fresh);
         }
         self.corr.retire_from(corr_len, fresh);
-        let sound = s.sound_bands();
         for (i, b) in sound.iter().enumerate() {
             let c = Coeffs::design(b, sr);
-            if s.auto_preamp {
+            if auto_preamp {
                 add_response(&mut response, &c, &self.grid);
             }
             self.sound.set(i, if solo.is_some_and(|k| k != i) { thru(&c) } else { c }, b.channel, fresh);
@@ -572,7 +597,7 @@ impl Chain {
                     continue;
                 }
                 FxOp::Insert(i) => {
-                    let want_on = effects[i].enabled();
+                    let want_on = !s.effects_bypass && effects[i].enabled();
                     let on = if fresh && want_on { 1.0 } else { 0.0 };
                     let st = EffectState::within(&effects[i], sr, FX_LATENCY.saturating_sub(others));
                     self.fx.insert(k, FxSlot { st, next: None, on, want_on, live: true, armed: fresh, dry: Delay::new() });
@@ -580,7 +605,7 @@ impl Chain {
                     continue;
                 }
             };
-            let want_on = spec.enabled();
+            let want_on = !s.effects_bypass && spec.enabled();
             let make = || EffectState::within(spec, sr, FX_LATENCY.saturating_sub(others));
             let slot = &mut self.fx[k];
             k += 1;
@@ -612,7 +637,18 @@ impl Chain {
             self.commit_fx();
         }
 
-        let preamp_db = if s.auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
+        self.au_want = [false; MAX_AUS];
+        let mut au_k = 0;
+        for spec in effects {
+            if let EffectSpec::AudioUnit(a) = spec {
+                if au_k < MAX_AUS {
+                    self.au_want[au_k] = !s.effects_bypass && a.enabled;
+                }
+                au_k += 1;
+            }
+        }
+
+        let preamp_db = if auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
         self.target_preamp = db_to_lin(preamp_db) as f32;
         (self.target_gain_l, self.target_gain_r) = balance_gains(s.balance);
         if fresh {
@@ -705,6 +741,16 @@ impl Chain {
         self.gain_l = self.target_gain_l;
         self.gain_r = self.target_gain_r;
         self.wet = if self.bypass { 0.0 } else { 1.0 };
+        for k in 0..MAX_AUS {
+            self.au_on[k] = if self.au_want[k] { 1.0 } else { 0.0 };
+        }
+    }
+
+    pub fn install_processor(&mut self, slot: usize, p: Option<Box<dyn BlockProcessor>>) -> Option<Box<dyn BlockProcessor>> {
+        match self.aus.get_mut(slot) {
+            Some(s) => std::mem::replace(s, p),
+            None => p,
+        }
     }
 
     pub fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32]) {
@@ -799,12 +845,53 @@ impl Chain {
             };
         }
         self.fx.retain(|f| f.live || f.on != 0.0 || f.st.latency_samples() != 0);
+        for k in 0..MAX_AUS {
+            let target = if self.au_want[k] { 1.0 } else { 0.0 };
+            let Some(p) = self.aus[k].as_mut() else {
+                self.au_on[k] = target;
+                continue;
+            };
+            if self.au_on[k] == target {
+                if target == 1.0 {
+                    p.process(buf);
+                }
+                continue;
+            }
+            let mut pre = [0f32; CHUNK * 2];
+            pre[..buf.len()].copy_from_slice(buf);
+            p.process(buf);
+            for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(pre.as_chunks::<2>().0) {
+                self.au_on[k] = ramp(self.au_on[k], target, step);
+                let g = smoothstep(self.au_on[k]);
+                f[0] = d[0] + (f[0] - d[0]) * g;
+                f[1] = d[1] + (f[1] - d[1]) * g;
+            }
+        }
         let wet_target = if self.bypass { 0.0 } else { 1.0 };
+        let target_ab_gain = if self.bypass && self.ab_loudness_match && self.dry_power > 1e-9 && self.wet_power > 1e-9 {
+            (self.wet_power / self.dry_power).sqrt().clamp(0.25, 4.0) as f32
+        } else {
+            1.0
+        };
         for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(dry.as_chunks::<2>().0) {
             self.gain_l += (self.target_gain_l - self.gain_l) * alpha;
             self.gain_r += (self.target_gain_r - self.gain_r) * alpha;
             let (d0, d1) = self.bypass_dry.process(d[0], d[1], FX_LATENCY);
             let (oa, ob, da, db) = self.limiter.process_frame_with_dry(f[0] * self.gain_l, f[1] * self.gain_r, d0, d1);
+            if !self.bypass {
+                let dp = 0.5 * ((da as f64) * (da as f64) + (db as f64) * (db as f64));
+                if dp > 1e-8 {
+                    let wp = 0.5 * ((oa as f64) * (oa as f64) + (ob as f64) * (ob as f64));
+                    self.dry_power += (dp - self.dry_power) * self.rms_alpha;
+                    self.wet_power += (wp - self.wet_power) * self.rms_alpha;
+                }
+            }
+            self.ab_gain += (target_ab_gain - self.ab_gain) * alpha;
+            let (da, db) = if self.ab_loudness_match {
+                ((da * self.ab_gain).clamp(-1.0, 1.0), (db * self.ab_gain).clamp(-1.0, 1.0))
+            } else {
+                (da, db)
+            };
             self.wet = ramp(self.wet, wet_target, step);
             (f[0], f[1]) = if self.wet >= 1.0 {
                 (oa, ob)

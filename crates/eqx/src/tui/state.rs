@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use eqx_dsp::Correction;
 
 use crate::eqmodel::PreampSlot;
-use crate::proto::{AppInfo, AutoEqHit, CallApp, Client, EngineHealth, EqPreamps, EqSlots, EqType, OutputItem, PresetKind, Request, Response, Slot, Status};
+use crate::proto::{AppInfo, AuItem, AutoEqHit, CallApp, Client, EngineHealth, EqPreamps, EqSlots, EqType, OutputItem, PresetKind, Request, Response, Slot, Status};
 use crate::tui::keymap::Key;
 use crate::tui::theme::{Theme, ThemeKind};
 
@@ -27,12 +27,14 @@ impl Api for Client {
 }
 
 pub enum AsyncReq {
+    ListAudioUnits,
     AutoEqSearch(String),
     AutoEqApply { path: String, name: String, source: String },
 }
 
 pub enum AsyncRes {
-    AutoEqSearch(Result<Vec<AutoEqHit>, String>),
+    AudioUnits(Result<Vec<AuItem>, String>),
+    AutoEqSearch(Result<Vec<crate::proto::AutoEqHit>, String>),
     AutoEqApply { name: String, res: Result<Box<Response>, String> },
 }
 
@@ -126,7 +128,7 @@ pub enum Modal {
     Command(String),
     Edit(Edit),
     EqTypePicker { sel: usize },
-    AddEffect { sel: usize, filter: String },
+    AddEffect { au_items: Vec<AuItem>, sel: usize, filter: String, loading: bool },
     QuickPreset { filter: String, sel: usize, kind: PresetKind },
     QuickOutput { items: Vec<OutputItem>, sel: usize, filter: String },
     BindDevice { uid: String, name: String, kind: PresetKind, sel: usize, filter: String },
@@ -322,12 +324,12 @@ pub struct App {
     pub fx_preset: Option<String>,
     pub corrections: BTreeMap<String, Correction>,
     pub library: BTreeMap<String, Correction>,
-    pub autoeq_query: String,
-    pub autoeq_hits: Vec<AutoEqHit>,
     pub status: Option<Status>,
     pub peaks: PeakHold,
     pub modal: Option<Modal>,
     pub message: String,
+    pub autoeq_query: String,
+    pub autoeq_hits: Vec<AutoEqHit>,
     pub sample_rate: f64,
     pub prev_gain: HashMap<String, f64>,
     pub last_edit: Instant,
@@ -427,12 +429,12 @@ impl App {
             fx_preset: None,
             corrections: BTreeMap::new(),
             library: BTreeMap::new(),
-            autoeq_query: String::new(),
-            autoeq_hits: Vec::new(),
             status: None,
             peaks: PeakHold::default(),
             modal: None,
             message: String::new(),
+            autoeq_query: String::new(),
+            autoeq_hits: Vec::new(),
             sample_rate: 48_000.0,
             prev_gain: HashMap::new(),
             last_edit: Instant::now() - Duration::from_secs(10),

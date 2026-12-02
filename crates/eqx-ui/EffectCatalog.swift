@@ -1,7 +1,7 @@
 import Foundation
 
 enum EffectKind: String, CaseIterable, Identifiable {
-    case loudness, bass, compressor, crossfeed, widener, exciter, tube, magicBoost
+    case loudness, bass, compressor, crossfeed, widener, exciter, tube, magicBoost, deEsser, reverb, autoGain, stereoUtil, convolver, audioUnit
     var id: String { rawValue }
 
     var title: String {
@@ -14,6 +14,12 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .exciter: return "Clarity"
         case .tube: return "Warmth"
         case .magicBoost: return "Speaker boost"
+        case .deEsser: return "De-esser"
+        case .reverb: return "Room reverb"
+        case .autoGain: return "Auto gain"
+        case .stereoUtil: return "Stereo utility"
+        case .convolver: return "Convolver (IR)"
+        case .audioUnit: return "Audio Unit"
         }
     }
 
@@ -27,6 +33,12 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .exciter: return "Adds high-frequency detail to dull recordings."
         case .tube: return "Gentle analog-style saturation."
         case .magicBoost: return "Louder, clearer sound for laptop and small speakers."
+        case .deEsser: return "Softens harsh 's' and 't' sibilance in vocals and bright headphones."
+        case .reverb: return "Adds natural room ambience and acoustic space."
+        case .autoGain: return "Levels loudness smoothly across quiet and loud tracks."
+        case .stereoUtil: return "Mono sum, channel swap, polarity invert, and speaker delay alignment."
+        case .convolver: return "Applies .wav impulse responses for rooms, speakers, or binaural HRTF."
+        case .audioUnit: return "macOS Audio Unit effect plugin."
         }
     }
 
@@ -40,21 +52,33 @@ enum EffectKind: String, CaseIterable, Identifiable {
         case .exciter: return "sparkle"
         case .tube: return "flame"
         case .magicBoost: return "laptopcomputer"
+        case .deEsser: return "waveform.badge.minus"
+        case .reverb: return "dot.radiowaves.left.and.right"
+        case .autoGain: return "dial.medium"
+        case .stereoUtil: return "arrow.triangle.2.circlepath"
+        case .convolver: return "waveform.and.magnifyingglass"
+        case .audioUnit: return "puzzlepiece.extension"
         }
     }
 
-    static let builtins: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed, .widener, .exciter, .tube, .magicBoost]
+    static let builtins: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed, .widener, .exciter, .tube, .magicBoost, .deEsser, .reverb, .autoGain, .stereoUtil, .convolver]
 
     func makeDefault() -> EffectSpec {
         switch self {
         case .loudness: return .Loudness(LoudnessParams())
         case .bass: return .BassEnhancer(BassParams())
-        case .compressor: return .Compressor(CompressorParams(enabled: true, threshold_db: -24, ratio: 3, attack_ms: 10, release_ms: 200, makeup_db: 4))
+        case .compressor: return .Compressor(CompressorParams())
         case .crossfeed: return .Crossfeed(CrossfeedParams())
         case .widener: return .Widener(WidenerParams())
         case .exciter: return .Exciter(ExciterParams())
         case .tube: return .Tube(TubeParams())
         case .magicBoost: return .MagicBoost(MagicBoostParams())
+        case .deEsser: return .DeEsser(DeEsserParams())
+        case .reverb: return .Reverb(ReverbParams())
+        case .autoGain: return .AutoGain(AutoGainParams())
+        case .stereoUtil: return .StereoUtil(StereoUtilParams())
+        case .convolver: return .Convolver(ConvolverParams())
+        case .audioUnit: return .AudioUnit(AuSpec())
         }
     }
 }
@@ -64,6 +88,8 @@ struct EffectParam: Identifiable {
     var label: String
     var value: Double
     var range: ClosedRange<Double>
+    var advanced: Bool = false
+    var isToggle: Bool = false
     var display: (Double) -> String
     var apply: (inout EffectSpec, Double) -> Void
 }
@@ -71,10 +97,13 @@ struct EffectParam: Identifiable {
 private func pct(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
 private func db(_ v: Double) -> String { String(format: "%.1f dB", v) }
 private func ms(_ v: Double) -> String { v < 10 ? String(format: "%.1f ms", v) : String(format: "%.0f ms", v) }
+private func subMs(_ v: Double) -> String { String(format: "%.2f ms", v) }
+private func onOff(_ v: Double) -> String { v >= 0.5 ? "On" : "Off" }
 
 extension EffectSpec {
     var kind: EffectKind {
         switch self {
+        case .AudioUnit: return .audioUnit
         case .Compressor: return .compressor
         case .BassEnhancer: return .bass
         case .Crossfeed: return .crossfeed
@@ -83,15 +112,32 @@ extension EffectSpec {
         case .Tube: return .tube
         case .Loudness: return .loudness
         case .MagicBoost: return .magicBoost
+        case .DeEsser: return .deEsser
+        case .Reverb: return .reverb
+        case .AutoGain: return .autoGain
+        case .StereoUtil: return .stereoUtil
+        case .Convolver: return .convolver
         }
     }
 
     var title: String {
-        kind.title
+        if case .AudioUnit(let a) = self, !a.name.isEmpty {
+            return a.name
+        }
+        return kind.title
     }
 
     var params: [EffectParam] {
         switch self {
+        case .AudioUnit(let a):
+            return a.params.enumerated().map { idx, q in
+                EffectParam(label: q.name, value: q.value, range: q.min...max(q.max, q.min + 1e-6), display: { String(format: "%.2f", $0) }) { s, v in
+                    if case .AudioUnit(var au) = s, idx < au.params.count {
+                        au.params[idx].value = v
+                        s = .AudioUnit(au)
+                    }
+                }
+            }
         case .Compressor(let p):
             return [
                 EffectParam(label: "Threshold", value: p.threshold_db, range: -60...0, display: db) { s, v in if case .Compressor(var c) = s { c.threshold_db = v; s = .Compressor(c) } },
@@ -99,35 +145,96 @@ extension EffectSpec {
                 EffectParam(label: "Attack", value: p.attack_ms, range: 0.1...200, display: ms) { s, v in if case .Compressor(var c) = s { c.attack_ms = v; s = .Compressor(c) } },
                 EffectParam(label: "Release", value: p.release_ms, range: 5...2000, display: ms) { s, v in if case .Compressor(var c) = s { c.release_ms = v; s = .Compressor(c) } },
                 EffectParam(label: "Output gain", value: p.makeup_db, range: 0...24, display: db) { s, v in if case .Compressor(var c) = s { c.makeup_db = v; s = .Compressor(c) } },
+                EffectParam(label: "Soft knee", value: p.knee_db, range: 0...24, advanced: true, display: db) { s, v in if case .Compressor(var c) = s { c.knee_db = v; s = .Compressor(c) } },
+                EffectParam(label: "Mix", value: p.mix, range: 0...1, advanced: true, display: pct) { s, v in if case .Compressor(var c) = s { c.mix = v; s = .Compressor(c) } },
+                EffectParam(label: "RMS mode", value: p.rms_mode ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .Compressor(var c) = s { c.rms_mode = v >= 0.5; s = .Compressor(c) } },
+                EffectParam(label: "Sidechain HPF", value: p.sc_hpf_hz, range: 20...500, advanced: true, display: { $0 <= 20.5 ? "Off" : formatHz($0) }) { s, v in if case .Compressor(var c) = s { c.sc_hpf_hz = v; s = .Compressor(c) } },
             ]
         case .BassEnhancer(let p):
             return [
                 EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .BassEnhancer(var c) = s { c.amount = v; s = .BassEnhancer(c) } },
                 EffectParam(label: "Below", value: p.freq, range: 30...200, display: { formatHz($0) }) { s, v in if case .BassEnhancer(var c) = s { c.freq = v; s = .BassEnhancer(c) } },
+                EffectParam(label: "Harmonics", value: p.harmonics, range: 0...1, advanced: true, display: pct) { s, v in if case .BassEnhancer(var c) = s { c.harmonics = v; s = .BassEnhancer(c) } },
+                EffectParam(label: "Character", value: p.character, range: 0...1, advanced: true, display: { $0 < 0.35 ? "Warm" : ($0 > 0.65 ? "Punchy" : "Balanced") }) { s, v in if case .BassEnhancer(var c) = s { c.character = v; s = .BassEnhancer(c) } },
+                EffectParam(label: "Floor cut", value: p.floor_active ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .BassEnhancer(var c) = s { c.floor_active = v >= 0.5; s = .BassEnhancer(c) } },
+                EffectParam(label: "Floor freq", value: p.floor_hz, range: 10...120, advanced: true, display: { formatHz($0) }) { s, v in if case .BassEnhancer(var c) = s { c.floor_hz = v; s = .BassEnhancer(c) } },
+                EffectParam(label: "Ceiling", value: p.ceiling_hz, range: 100...1500, advanced: true, display: { formatHz($0) }) { s, v in if case .BassEnhancer(var c) = s { c.ceiling_hz = v; s = .BassEnhancer(c) } },
+                EffectParam(label: "Listen (solo)", value: p.listen ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .BassEnhancer(var c) = s { c.listen = v >= 0.5; s = .BassEnhancer(c) } },
             ]
         case .Crossfeed(let p):
             return [
                 EffectParam(label: "Amount", value: p.level_db, range: -20...0, display: db) { s, v in if case .Crossfeed(var c) = s { c.level_db = v; s = .Crossfeed(c) } },
                 EffectParam(label: "Below", value: p.cutoff, range: 200...2000, display: { formatHz($0) }) { s, v in if case .Crossfeed(var c) = s { c.cutoff = v; s = .Crossfeed(c) } },
+                EffectParam(label: "ITD delay", value: p.delay_ms, range: 0...1, advanced: true, display: subMs) { s, v in if case .Crossfeed(var c) = s { c.delay_ms = v; s = .Crossfeed(c) } },
             ]
         case .Widener(let p):
-            return [EffectParam(label: "Width", value: p.width, range: 0...2, display: pct) { s, v in if case .Widener(var c) = s { c.width = v; s = .Widener(c) } }]
+            return [
+                EffectParam(label: "Width", value: p.width, range: 0...2, display: pct) { s, v in if case .Widener(var c) = s { c.width = v; s = .Widener(c) } },
+                EffectParam(label: "Bass mono", value: p.bass_mono_hz, range: 0...300, advanced: true, display: { $0 <= 20 ? "Off" : formatHz($0) }) { s, v in if case .Widener(var c) = s { c.bass_mono_hz = v; s = .Widener(c) } },
+            ]
         case .Exciter(let p):
             return [
                 EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .Exciter(var c) = s { c.amount = v; s = .Exciter(c) } },
                 EffectParam(label: "Above", value: p.freq, range: 2000...12000, display: { formatHz($0) }) { s, v in if case .Exciter(var c) = s { c.freq = v; s = .Exciter(c) } },
+                EffectParam(label: "Harmonics", value: p.harmonics, range: 0...1, advanced: true, display: pct) { s, v in if case .Exciter(var c) = s { c.harmonics = v; s = .Exciter(c) } },
+                EffectParam(label: "Even blend", value: p.blend, range: 0...1, advanced: true, display: pct) { s, v in if case .Exciter(var c) = s { c.blend = v; s = .Exciter(c) } },
+                EffectParam(label: "Listen (solo)", value: p.listen ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .Exciter(var c) = s { c.listen = v >= 0.5; s = .Exciter(c) } },
             ]
         case .Tube(let p):
             return [
                 EffectParam(label: "Drive", value: p.drive, range: 0...1, display: pct) { s, v in if case .Tube(var c) = s { c.drive = v; s = .Tube(c) } },
                 EffectParam(label: "Mix", value: p.mix, range: 0...1, display: pct) { s, v in if case .Tube(var c) = s { c.mix = v; s = .Tube(c) } },
+                EffectParam(label: "Bias", value: p.bias, range: 0...1, advanced: true, display: pct) { s, v in if case .Tube(var c) = s { c.bias = v; s = .Tube(c) } },
+                EffectParam(label: "Tone", value: p.tone, range: 0...1, advanced: true, display: { $0 >= 0.99 ? "Bright" : pct($0) }) { s, v in if case .Tube(var c) = s { c.tone = v; s = .Tube(c) } },
             ]
         case .Loudness(let p):
-            return [EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .Loudness(var c) = s { c.amount = v; s = .Loudness(c) } }]
+            return [
+                EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .Loudness(var c) = s { c.amount = v; s = .Loudness(c) } },
+                EffectParam(label: "Bass bias", value: p.bass_bias, range: 0...1, advanced: true, display: pct) { s, v in if case .Loudness(var c) = s { c.bass_bias = v; s = .Loudness(c) } },
+                EffectParam(label: "Treble bias", value: p.treble_bias, range: 0...1, advanced: true, display: pct) { s, v in if case .Loudness(var c) = s { c.treble_bias = v; s = .Loudness(c) } },
+            ]
         case .MagicBoost(let p):
             return [
                 EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .MagicBoost(var c) = s { c.amount = v; s = .MagicBoost(c) } },
                 EffectParam(label: "Clarity", value: p.clarity, range: 0...1, display: pct) { s, v in if case .MagicBoost(var c) = s { c.clarity = v; s = .MagicBoost(c) } },
+                EffectParam(label: "Low xover", value: p.low_xover, range: 100...600, advanced: true, display: { formatHz($0) }) { s, v in if case .MagicBoost(var c) = s { c.low_xover = v; s = .MagicBoost(c) } },
+                EffectParam(label: "High xover", value: p.high_xover, range: 1500...6000, advanced: true, display: { formatHz($0) }) { s, v in if case .MagicBoost(var c) = s { c.high_xover = v; s = .MagicBoost(c) } },
+            ]
+        case .DeEsser(let p):
+            return [
+                EffectParam(label: "Frequency", value: p.freq, range: 3000...12000, display: { formatHz($0) }) { s, v in if case .DeEsser(var c) = s { c.freq = v; s = .DeEsser(c) } },
+                EffectParam(label: "Threshold", value: p.threshold_db, range: -48...0, display: db) { s, v in if case .DeEsser(var c) = s { c.threshold_db = v; s = .DeEsser(c) } },
+                EffectParam(label: "Amount", value: p.amount, range: 0...1, display: pct) { s, v in if case .DeEsser(var c) = s { c.amount = v; s = .DeEsser(c) } },
+                EffectParam(label: "Q", value: p.q, range: 0.5...6.0, advanced: true, display: { String(format: "%.2f", $0) }) { s, v in if case .DeEsser(var c) = s { c.q = v; s = .DeEsser(c) } },
+                EffectParam(label: "Listen (solo)", value: p.listen ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .DeEsser(var c) = s { c.listen = v >= 0.5; s = .DeEsser(c) } },
+            ]
+        case .Reverb(let p):
+            return [
+                EffectParam(label: "Room size", value: p.room_size, range: 0...1, display: pct) { s, v in if case .Reverb(var c) = s { c.room_size = v; s = .Reverb(c) } },
+                EffectParam(label: "Mix", value: p.mix, range: 0...1, display: pct) { s, v in if case .Reverb(var c) = s { c.mix = v; s = .Reverb(c) } },
+                EffectParam(label: "Damping", value: p.damping, range: 0...1, advanced: true, display: pct) { s, v in if case .Reverb(var c) = s { c.damping = v; s = .Reverb(c) } },
+                EffectParam(label: "Width", value: p.width, range: 0...1, advanced: true, display: pct) { s, v in if case .Reverb(var c) = s { c.width = v; s = .Reverb(c) } },
+                EffectParam(label: "Pre-delay", value: p.pre_delay_ms, range: 0...80, advanced: true, display: ms) { s, v in if case .Reverb(var c) = s { c.pre_delay_ms = v; s = .Reverb(c) } },
+            ]
+        case .AutoGain(let p):
+            return [
+                EffectParam(label: "Target LUFS", value: p.target_lufs, range: -30...(-6), display: { String(format: "%.1f LUFS", $0) }) { s, v in if case .AutoGain(var c) = s { c.target_lufs = v; s = .AutoGain(c) } },
+                EffectParam(label: "Max boost", value: p.max_boost_db, range: 0...18, display: db) { s, v in if case .AutoGain(var c) = s { c.max_boost_db = v; s = .AutoGain(c) } },
+                EffectParam(label: "Speed", value: p.speed, range: 0...1, advanced: true, display: pct) { s, v in if case .AutoGain(var c) = s { c.speed = v; s = .AutoGain(c) } },
+            ]
+        case .StereoUtil(let p):
+            return [
+                EffectParam(label: "Mono sum", value: p.mono ? 1 : 0, range: 0...1, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.mono = v >= 0.5; s = .StereoUtil(c) } },
+                EffectParam(label: "Swap L/R", value: p.swap_lr ? 1 : 0, range: 0...1, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.swap_lr = v >= 0.5; s = .StereoUtil(c) } },
+                EffectParam(label: "Invert L", value: p.invert_l ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.invert_l = v >= 0.5; s = .StereoUtil(c) } },
+                EffectParam(label: "Invert R", value: p.invert_r ? 1 : 0, range: 0...1, advanced: true, isToggle: true, display: onOff) { s, v in if case .StereoUtil(var c) = s { c.invert_r = v >= 0.5; s = .StereoUtil(c) } },
+                EffectParam(label: "Delay L", value: p.delay_l_ms, range: 0...20, advanced: true, display: ms) { s, v in if case .StereoUtil(var c) = s { c.delay_l_ms = v; s = .StereoUtil(c) } },
+                EffectParam(label: "Delay R", value: p.delay_r_ms, range: 0...20, advanced: true, display: ms) { s, v in if case .StereoUtil(var c) = s { c.delay_r_ms = v; s = .StereoUtil(c) } },
+            ]
+        case .Convolver(let p):
+            return [
+                EffectParam(label: "Mix", value: p.mix, range: 0...1, display: pct) { s, v in if case .Convolver(var c) = s { c.mix = v; s = .Convolver(c) } },
+                EffectParam(label: "Gain", value: p.gain_db, range: -24...24, display: db) { s, v in if case .Convolver(var c) = s { c.gain_db = v; s = .Convolver(c) } },
             ]
         }
     }

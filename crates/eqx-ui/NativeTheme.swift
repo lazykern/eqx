@@ -34,7 +34,6 @@ enum NativeSheet: Identifiable, Equatable {
     case delete(String, PresetKind)
     case setup
     case about
-    case palette
 
     var id: String {
         switch self {
@@ -44,7 +43,6 @@ enum NativeSheet: Identifiable, Equatable {
         case .delete(let n, let k): return "del-\(k.rawValue)-\(n)"
         case .setup: return "setup"
         case .about: return "about"
-        case .palette: return "palette"
         }
     }
 }
@@ -55,7 +53,6 @@ final class NativeUiState {
     var sidebarCollapsed = false
     var inspectorOpen = false
     var dbRange: Double = 12.0
-    var hpQuery = ""
     var sheet: NativeSheet? = nil
     var importPreview: EqxStore.ApoImportPreview? = nil
     var hudText: String? = nil

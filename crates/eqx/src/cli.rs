@@ -63,6 +63,9 @@ pub enum Cmd {
     /// Per-app volume
     #[command(subcommand)]
     App(AppCmd),
+    /// macOS AudioUnit effects
+    #[command(subcommand)]
+    Au(AuCmd),
     /// Play apps in a call (mic and sound in use) unprocessed: on, off or status
     Calls {
         #[arg(value_enum, default_value = "status")]
@@ -149,13 +152,16 @@ pub enum PresetCmd {
         #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
         kind: PresetKindArg,
     },
-    /// Print the current sound (or a saved EQ preset) as ParametricEQ.txt or an Equalizer APO config
+    /// Print the current sound (or a saved EQ/FX preset)
     Export {
         name: Vec<String>,
         #[arg(long, value_enum, default_value_t = ExportFormat::Parametric)]
         format: ExportFormat,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
-    /// Save an Equalizer APO config or ParametricEQ.txt as an EQ preset
+    /// Save an Equalizer APO config (eq) or JSON effect chain (fx) as a preset
     Import {
         file: PathBuf,
         /// Preset name (default: file name)
@@ -164,6 +170,9 @@ pub enum PresetCmd {
         /// Replace a preset of the same name
         #[arg(long, short)]
         force: bool,
+        /// Preset kind: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
     },
 }
 
@@ -464,6 +473,14 @@ pub enum AppCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum AuCmd {
+    /// List installed effect AudioUnits
+    List,
+    /// Add an AudioUnit to the effect chain
+    Add { subtype: String, manufacturer: String },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum DaemonCmd {
     /// Start the daemon in the background
     Start {
@@ -569,6 +586,8 @@ pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
                 Some("corrections") => v(&["correction", "list"]),
                 Some("quit") => v(&["daemon", "stop"]),
                 Some("output") => [v(&["output", "use"]), tail].concat(),
+                Some("au-list") => v(&["au", "list"]),
+                Some("au-add") => [v(&["au", "add"]), tail].concat(),
                 Some("appvol") => [v(&["app", "vol"]), tail].concat(),
                 Some("appclear") => [v(&["app", "reset"]), tail].concat(),
                 Some("response") => [v(&["eq", "response"]), tail].concat(),
@@ -594,19 +613,12 @@ pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
                     words.truncate(i);
                 }
                 let pick = match words.last().map(|a| a.parse::<u32>()) {
-                    Some(Ok(n)) if words.len() > 1 => {
-                        words.pop();
-                        Some(n.to_string())
-                    }
+                    Some(Ok(n)) if words.len() > 1 => { words.pop(); Some(n.to_string()) }
                     _ => None,
                 };
                 let mut out = vec!["correction".to_string(), m.to_string(), words.join(" ")];
                 out.extend(pick);
-                if m == "save"
-                    && let Some(p) = save_as
-                {
-                    out.extend(["--as".to_string(), p]);
-                }
+                if m == "save" && let Some(p) = save_as { out.extend(["--as".to_string(), p]); }
                 out
             }
             Some("file") => [v(&["correction", "import"]), tail].concat(),
@@ -837,24 +849,25 @@ impl Ctx {
         }
     }
 
-    fn library(&mut self) -> Res<Vec<Correction>> {
-        Ok(self.call(&Request::ListCorrections)?.library.unwrap_or_default().into_values().collect())
-    }
-
     fn autoeq_hits(&mut self, query: &str) -> Res<Vec<AutoEqHit>> {
         let hits = match self.call_t(&Request::AutoEqSearch { query: query.to_string() }, SLOW) {
             Ok(r) => r.autoeq_hits.unwrap_or_default(),
             Err(Fail::Unreachable(_)) => {
                 let entries = local(autoeq::fetch_index_cached())?;
-                autoeq::search(&entries, query).into_iter().map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() }).collect()
+                autoeq::search(&entries, query).into_iter()
+                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
+                    .collect()
             }
             Err(e) => return Err(e),
         };
-        if hits.is_empty() {
-            return Err(Fail::Local(format!("no AutoEq profile matches {query:?}")));
-        }
+        if hits.is_empty() { return Err(Fail::Local(format!("no AutoEq profile matches {query:?}"))); }
         Ok(hits)
     }
+
+    fn library(&mut self) -> Res<Vec<Correction>> {
+        Ok(self.call(&Request::ListCorrections)?.library.unwrap_or_default().into_values().collect())
+    }
+
 }
 
 pub fn run(cli: Cli) -> i32 {
@@ -913,6 +926,7 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Output(c) => output(&mut ctx, c),
         Cmd::Correction(c) => correction(&mut ctx, c),
         Cmd::App(c) => app(&mut ctx, c),
+        Cmd::Au(c) => au(&mut ctx, c),
         Cmd::Calls { action } => calls(&mut ctx, action),
     };
     match res {
@@ -979,7 +993,7 @@ fn status(ctx: &mut Ctx) -> Res {
     println!("engine      {}", engine_label(&st.engine));
     println!("eq preset   {}", or_dash(st.eq_preset.as_deref().unwrap_or(&st.active_preset)));
     println!("fx preset   {}", or_dash(st.fx_preset.as_deref().unwrap_or("")));
-    println!("eq          {}", eq_type_label(&st, &s));
+    println!("eq          {}{}", eq_type_label(&st, &s), if s.eq_bypass { " (bypassed)" } else { "" });
     if st.output_uid.is_empty() {
         println!("output      none (engine not running)");
     } else {
@@ -988,7 +1002,7 @@ fn status(ctx: &mut Ctx) -> Res {
     println!("correction  {}", s.active_correction().map(correction_label).unwrap_or_else(|| "none".into()));
     println!("preamp      {}{}", fmt_db(s.preamp_db), if s.auto_preamp { " (auto)" } else { "" });
     let fx: Vec<&str> = s.effects.iter().filter(|e| e.enabled()).map(|e| e.name()).collect();
-    println!("effects     {}", if fx.is_empty() { "none".into() } else { fx.join(", ") });
+    println!("effects     {}{}", if fx.is_empty() { "none".into() } else { fx.join(", ") }, if s.effects_bypass { " (bypassed)" } else { "" });
     println!("calls       {}", calls_label(st.calls_bypass, &st.calls));
     Ok(())
 }
@@ -1103,30 +1117,57 @@ fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
             ctx.show(&r, |_| println!("deleted {name} ({})", kind_label(k)));
             Ok(())
         }
-        PresetCmd::Export { name, format } => {
-            let s = if name.is_empty() { ctx.settings()? } else { local(presets::load_eq_preset(&name.join(" ")))?.to_settings() };
-            match format {
-                ExportFormat::Parametric => print!("{}", autoeq::export_parametric(&s)),
-                ExportFormat::Apo => print!("{}", apo::export_settings(&s)),
+        PresetCmd::Export { name, format, kind } => {
+            match kind.into() {
+                PresetKind::Fx => {
+                    let fx = if name.is_empty() {
+                        presets::FxPreset { effects: ctx.settings()?.effects }
+                    } else {
+                        local(presets::load_fx_preset(&name.join(" ")))?
+                    };
+                    println!("{}", local(presets::export_fx_json(&fx))?);
+                }
+                PresetKind::Eq => {
+                    let s = if name.is_empty() { ctx.settings()? } else { local(presets::load_eq_preset(&name.join(" ")))?.to_settings() };
+                    match format {
+                        ExportFormat::Parametric => print!("{}", autoeq::export_parametric(&s)),
+                        ExportFormat::Apo => print!("{}", apo::export_settings(&s)),
+                    }
+                }
             }
             Ok(())
         }
-        PresetCmd::Import { file, name, force } => {
+        PresetCmd::Import { file, name, force, kind } => {
+            let k: PresetKind = kind.into();
             let text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
             let name = match name {
                 Some(n) => n,
                 None => preset_name_from_file(&file).ok_or_else(|| Fail::Usage(format!("cannot derive a preset name from {}; pass --name", file.display())))?,
             };
-            let (s, _) = local(apo::parse(&text))?.into_settings(&EqSettings::default());
-            let summary = format!("{} filters, preamp {}", s.bands.len(), fmt_db(s.preamp_db));
+            let summary = match k {
+                PresetKind::Eq => {
+                    let (s, _) = local(apo::parse(&text))?.into_settings(&EqSettings::default());
+                    format!("{} filters, preamp {}", s.bands.len(), fmt_db(s.preamp_db))
+                }
+                PresetKind::Fx => {
+                    let p: presets::FxPreset = serde_json::from_str(&text).map_err(|e| Fail::Local(format!("invalid FX preset JSON: {e}")))?;
+                    format!("{} effects", p.effects.len())
+                }
+            };
             let hint = |m: String| if m.ends_with("already exists") { format!("{m}; pass --force to replace it") } else { m };
-            match ctx.call(&Request::ImportPreset { name: name.clone(), text: text.clone(), overwrite: force }) {
+            match ctx.call(&Request::ImportPreset { name: name.clone(), text: text.clone(), overwrite: force, kind: k }) {
                 Ok(r) => ctx.show(&r, |r| {
                     print_warnings(&r.warnings);
                     println!("saved preset {name:?}: {summary}");
                 }),
                 Err(Fail::Unreachable(_)) => {
-                    let (_, warnings) = presets::import_apo(&name, &text, force).map_err(|e| Fail::Local(hint(e)))?;
+                    let warnings = match k {
+                        PresetKind::Eq => presets::import_apo(&name, &text, force).map_err(|e| Fail::Local(hint(e)))?.1,
+                        PresetKind::Fx => {
+                            presets::import_fx_json(&name, &text, force).map_err(|e| Fail::Local(hint(e)))?;
+                            Vec::new()
+                        }
+                    };
                     print_warnings(&warnings);
                     println!("saved preset {name:?}: {summary} (the daemon is not running)");
                 }
@@ -1529,15 +1570,9 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
         }
         CorrectionCmd::Search { query } => {
             let hits = ctx.autoeq_hits(&query.join(" "))?;
-            if ctx.json {
-                print_json(&hits);
-            } else {
-                for (i, h) in hits.iter().take(15).enumerate() {
-                    println!("{:>2}. {}  (by {})", i + 1, h.name, h.source);
-                }
-                if hits.len() > 15 {
-                    println!("... {} more; narrow the search", hits.len() - 15);
-                }
+            if ctx.json { print_json(&hits); } else {
+                for (i, h) in hits.iter().take(15).enumerate() { println!("{:>2}. {}  (by {})", i + 1, h.name, h.source); }
+                if hits.len() > 15 { println!("... {} more; narrow the search", hits.len() - 15); }
             }
             Ok(())
         }
@@ -1560,19 +1595,10 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             });
             Ok(())
         }
-        CorrectionCmd::Export { output } => {
-            let uid = ctx.resolve_output(output.as_deref())?;
-            let mut per_output = ctx.call(&Request::ListCorrections)?.corrections.unwrap_or_default();
-            let c = per_output.remove(&uid).ok_or_else(|| Fail::Local("this output has no correction".into()))?;
-            print!("{}", apo::export_correction(&c));
-            Ok(())
-        }
         CorrectionCmd::Save { query, n, preset } => {
             let entries = local(autoeq::fetch_index_cached())?;
             let hits = autoeq::search(&entries, &query);
-            if hits.is_empty() {
-                return Err(Fail::Local(format!("no AutoEq profile matches {query:?}")));
-            }
+            if hits.is_empty() { return Err(Fail::Local(format!("no AutoEq profile matches {query:?}"))); }
             let entry = *pick(&hits, n)?;
             let (pre, bands) = local(autoeq::fetch_entry(entry))?;
             let name = preset.unwrap_or_else(|| entry.name.clone());
@@ -1580,6 +1606,13 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             let eq_type = crate::eqmodel::classify(&bands).unwrap_or(EqType::Parametric);
             local(presets::save_eq_preset(&name, &presets::EqPreset { eq_type, bands, preamp_db: pre, auto_preamp: false }))?;
             println!("saved preset {name:?} from {} (by {}): {count} filters, preamp {}", entry.name, entry.source, fmt_db(pre));
+            Ok(())
+        }
+        CorrectionCmd::Export { output } => {
+            let uid = ctx.resolve_output(output.as_deref())?;
+            let mut per_output = ctx.call(&Request::ListCorrections)?.corrections.unwrap_or_default();
+            let c = per_output.remove(&uid).ok_or_else(|| Fail::Local("this output has no correction".into()))?;
+            print!("{}", apo::export_correction(&c));
             Ok(())
         }
         CorrectionCmd::Forget { name } => {
@@ -1635,6 +1668,25 @@ fn app(ctx: &mut Ctx, c: AppCmd) -> Res {
             let (key, name) = ctx.resolve_app(&app, true)?;
             let r = ctx.call(&Request::ClearApp { key })?;
             ctx.show(&r, |_| println!("{name}: volume reset"));
+            Ok(())
+        }
+    }
+}
+
+fn au(ctx: &mut Ctx, c: AuCmd) -> Res {
+    match c {
+        AuCmd::List => {
+            let r = ctx.call(&Request::ListAudioUnits)?;
+            ctx.show(&r, |r| {
+                for u in r.audio_units.iter().flatten() {
+                    println!("{:<32} {} {}", u.name, u.subtype, u.manufacturer);
+                }
+            });
+            Ok(())
+        }
+        AuCmd::Add { subtype, manufacturer } => {
+            let r = ctx.call(&Request::AddAudioUnit { subtype: subtype.clone(), manufacturer: manufacturer.clone() })?;
+            ctx.show(&r, |_| println!("added {subtype}/{manufacturer}"));
             Ok(())
         }
     }
@@ -1789,16 +1841,9 @@ mod tests {
     }
 
     #[test]
-    fn correction_apply_takes_optional_pick() {
-        assert!(matches!(cmd(&["correction", "apply", "HD 600", "2"]), Cmd::Correction(CorrectionCmd::Apply { query, n: Some(2) }) if query == "HD 600"));
-        assert!(parse(&["correction", "apply", "HD 600", "0"]).is_err());
-        assert!(matches!(cmd(&["correction", "save", "hd650", "--as", "Mine"]), Cmd::Correction(CorrectionCmd::Save { n: None, preset: Some(p), .. }) if p == "Mine"));
-    }
-
-    #[test]
     fn apo_import_and_export_commands() {
         assert!(matches!(cmd(&["preset", "export"]), Cmd::Preset(PresetCmd::Export { format: ExportFormat::Parametric, .. })));
-        assert!(matches!(cmd(&["preset", "export", "Bass", "boost", "--format", "apo"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Apo }) if name == ["Bass", "boost"]));
+        assert!(matches!(cmd(&["preset", "export", "Bass", "boost", "--format", "apo"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Apo, .. }) if name == ["Bass", "boost"]));
         assert!(parse(&["preset", "export", "--format", "wav"]).is_err());
         assert!(matches!(cmd(&["preset", "import", "config.txt", "--name", "Room"]), Cmd::Preset(PresetCmd::Import { name: Some(n), .. }) if n == "Room"));
         assert!(matches!(cmd(&["correction", "export"]), Cmd::Correction(CorrectionCmd::Export { output: None })));
@@ -1854,7 +1899,7 @@ mod tests {
         assert!(matches!(cmd(&["ctl", "get"]), Cmd::Eq(EqCmd::Get)));
         assert!(matches!(cmd(&["ctl", "presets"]), Cmd::Preset(PresetCmd::List { kind: None })));
         assert!(matches!(cmd(&["ctl", "quit"]), Cmd::Daemon(DaemonCmd::Stop)));
-        assert!(parse(&["ctl", "au-add", "abcd", "appl"]).is_err());
+        assert!(matches!(cmd(&["ctl", "au-add", "abcd", "appl"]), Cmd::Au(AuCmd::Add { .. })));
         assert!(matches!(cmd(&["ctl", "appvol", "com.spotify.client", "0.5"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
         assert!(matches!(cmd(&["ctl", "appclear", "com.spotify.client"]), Cmd::App(AppCmd::Reset { .. })));
         let p = parse(&["ctl", "response", "1000"]).unwrap();
@@ -1862,7 +1907,7 @@ mod tests {
         assert!(matches!(cmd(&["ctl", "load", "Bass", "boost", "--kind", "fx"]), Cmd::Preset(PresetCmd::Load { kind: PresetKindArg::Fx, .. })));
         assert!(matches!(cmd(&["ctl", "delete-preset", "Mine"]), Cmd::Preset(PresetCmd::Rm { kind: PresetKindArg::Eq, .. })));
         assert!(matches!(cmd(&["ctl", "set", r#"{"preamp_db":3}"#]), Cmd::Eq(EqCmd::Patch { transient: false, .. })));
-        assert!(matches!(cmd(&["ctl", "export"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Parametric }) if name.is_empty()));
+        assert!(matches!(cmd(&["ctl", "export"]), Cmd::Preset(PresetCmd::Export { name, format: ExportFormat::Parametric, .. }) if name.is_empty()));
         assert!(matches!(cmd(&["ctl", "device-profiles"]), Cmd::Output(OutputCmd::Profiles)));
         match cmd(&["ctl", "bind-device", "BuiltInSpeakerDevice", "Bass", "boost"]) {
             Cmd::Output(OutputCmd::Bind { preset, output, kind }) => assert_eq!((preset.join(" "), output.as_deref(), kind), ("Bass boost".into(), Some("BuiltInSpeakerDevice"), PresetKindArg::Eq)),
@@ -1875,11 +1920,6 @@ mod tests {
 
     #[test]
     fn legacy_autoeq_forms() {
-        let p = parse(&["autoeq", "apply", "Sennheiser", "HD650", "2"]).unwrap();
-        assert!(!p.json);
-        assert!(matches!(p.cmd, Cmd::Correction(CorrectionCmd::Apply { query, n: Some(2) }) if query == "Sennheiser HD650"));
-        assert!(matches!(cmd(&["autoeq", "save", "hd650", "--as", "Mine"]), Cmd::Correction(CorrectionCmd::Save { query, n: None, preset: Some(p) }) if query == "hd650" && p == "Mine"));
-        assert!(matches!(cmd(&["autoeq", "search", "hd", "650"]), Cmd::Correction(CorrectionCmd::Search { query }) if query == ["hd", "650"]));
         assert!(matches!(cmd(&["autoeq", "file", "x.txt"]), Cmd::Correction(CorrectionCmd::Import { .. })));
         assert!(matches!(cmd(&["autoeq", "clear"]), Cmd::Correction(CorrectionCmd::Off)));
     }

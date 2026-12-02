@@ -9,6 +9,7 @@ repository.workspace = true
 eqx-dsp = { path = "../eqx-dsp" }
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
+objc2-audio-toolbox = "0.3.2"
 objc2-core-audio = "0.3.2"
 objc2-core-audio-types = "0.3.2"
 objc2-core-foundation = "0.3.2"

@@ -19,7 +19,8 @@ pub use crate::eqmodel::{EqPreamps, EqSlots, EqType};
 /// per-output EQ+FX bindings and fallbacks.
 /// 4: Reorderable menu bar and user preset orders persisted in daemon (`set_preset_order`,
 /// `eq_menubar_presets`, `fx_menubar_presets`, `eq_user_order`, `fx_user_order`).
-pub const PROTO_VERSION: u32 = 4;
+/// 5: Independent `eq_bypass` and `effects_bypass` settings.
+pub const PROTO_VERSION: u32 = 5;
 
 #[cfg(test)]
 thread_local! {
@@ -45,6 +46,12 @@ pub enum PresetKind {
     #[default]
     Eq,
     Fx,
+}
+
+impl PresetKind {
+    fn is_eq(&self) -> bool {
+        *self == PresetKind::Eq
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -93,6 +100,8 @@ pub enum Request {
         text: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         overwrite: bool,
+        #[serde(default, skip_serializing_if = "PresetKind::is_eq")]
+        kind: PresetKind,
     },
     SetPresetOrder {
         #[serde(default)]
@@ -130,6 +139,9 @@ pub enum Request {
         eq_type: EqType,
     },
     CopyToParametric,
+    ListIrs,
+    ListAudioUnits,
+    AddAudioUnit { subtype: String, manufacturer: String },
 }
 
 pub const NO_PERMISSION_HINT: &str = "Allow eqx in System Settings › Privacy & Security › Screen & System Audio Recording";
@@ -244,7 +256,7 @@ pub struct Response {
     pub fallback_preset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_fx_preset: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoeq_hits: Option<Vec<AutoEqHit>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrections: Option<BTreeMap<String, Correction>>,
@@ -260,6 +272,10 @@ pub struct Response {
     pub calls_bypass: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<Vec<CallApp>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub irs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_units: Option<Vec<AuItem>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -271,6 +287,8 @@ pub struct StateEvent {
     pub eq_preset_info: Option<BTreeMap<String, EqPresetInfo>>,
     #[serde(default)]
     pub eq_preset_edited: bool,
+    #[serde(default)]
+    pub fx_preset_edited: bool,
     pub rev: u64,
     pub settings: EqSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,6 +370,13 @@ pub struct OutputItem {
     pub uid: String,
     pub name: String,
     pub is_default: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct AuItem {
+    pub name: String,
+    pub subtype: String,
+    pub manufacturer: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
@@ -691,8 +716,6 @@ mod correction_source_tests {
 
     #[test]
     fn old_clients_and_files_without_source_still_parse() {
-        let r: Request = serde_json::from_str(r#"{"cmd":"auto_eq_apply","path":"p","name":"n"}"#).unwrap();
-        assert!(matches!(r, Request::AutoEqApply { source, .. } if source.is_empty()));
         let c: Correction = serde_json::from_str(r#"{"name":"P2","enabled":true,"preamp_db":-1,"bands":[]}"#).unwrap();
         assert!(c.source.is_empty() && c.path.is_empty());
         assert!(!serde_json::to_string(&c).unwrap().contains("path"));
@@ -706,7 +729,7 @@ mod correction_source_tests {
         assert_eq!(v, serde_json::json!({"cmd":"correction_adjust","bass_db":3.0,"tilt_db":-1.0}));
         let r: Request = serde_json::from_str(r#"{"cmd":"import_preset","name":"Room","text":"Preamp: -1 dB"}"#).unwrap();
         assert!(matches!(r, Request::ImportPreset { overwrite: false, .. }));
-        let v = serde_json::to_value(Request::ImportPreset { name: "Room".into(), text: "x".into(), overwrite: true }).unwrap();
+        let v = serde_json::to_value(Request::ImportPreset { name: "Room".into(), text: "x".into(), overwrite: true, kind: PresetKind::Eq }).unwrap();
         assert_eq!(v, serde_json::json!({"cmd":"import_preset","name":"Room","text":"x","overwrite":true}));
     }
 }

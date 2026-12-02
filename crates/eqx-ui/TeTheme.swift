@@ -107,8 +107,8 @@ enum TeFormat {
 // MARK: - Navigation & Shared TE Router State
 
 enum TeOverlay: Equatable {
-    case palette
-    case save(PresetKind)
+    case save(PresetKind, thenLoad: String? = nil)
+    case unsavedPreset(nextName: String, kind: PresetKind)
     case `import`
     case delete(String, PresetKind)
     case setup
@@ -125,7 +125,6 @@ final class TeUiState {
     var manageKind: PresetKind? = nil
     var overlay: TeOverlay? = nil
     var hpFindView = false
-    var hpQuery = ""
     var selectedFxIndex = 0
     var selectedGraphicIndex = 5
     var selectedAppKey: String? = nil
@@ -161,6 +160,15 @@ final class TeUiState {
         toastTask?.cancel()
         toastText = nil
         toastUndoAction = nil
+    }
+
+    func requestLoadPreset(_ name: String, kind: PresetKind, store: EqxStore, afterLoad: (() -> Void)? = nil) {
+        if store.isPresetEdited(kind) {
+            overlay = .unsavedPreset(nextName: name, kind: kind)
+        } else {
+            store.loadPreset(name, kind: kind)
+            afterLoad?()
+        }
     }
 
     func showLockedHint() {
@@ -479,6 +487,31 @@ struct TePictogram: View {
                     p.addRect(CGRect(x: 6, y: 2, width: 16, height: 16))
                     p.addEllipse(in: CGRect(x: 10, y: 8, width: 8, height: 8))
                     p.addEllipse(in: CGRect(x: 12.8, y: 4.3, width: 2.4, height: 2.4))
+                case .deEsser:
+                    p.move(to: CGPoint(x: 2, y: 10)); p.addLine(to: CGPoint(x: 8, y: 10))
+                    p.addLine(to: CGPoint(x: 11, y: 3)); p.addLine(to: CGPoint(x: 15, y: 17))
+                    p.addLine(to: CGPoint(x: 18, y: 10)); p.addLine(to: CGPoint(x: 26, y: 10))
+                    p.move(to: CGPoint(x: 11, y: 10)); p.addLine(to: CGPoint(x: 17, y: 10))
+                case .reverb:
+                    for x in [4.0, 10.0, 16.0, 22.0] {
+                        let top = x == 4.0 ? 3.0 : (x == 10.0 ? 6.0 : (x == 16.0 ? 9.0 : 12.0))
+                        p.move(to: CGPoint(x: x, y: 17)); p.addLine(to: CGPoint(x: x, y: top))
+                    }
+                case .autoGain:
+                    p.addEllipse(in: CGRect(x: 5, y: 2, width: 18, height: 16))
+                    p.move(to: CGPoint(x: 14, y: 10)); p.addLine(to: CGPoint(x: 20, y: 5))
+                case .stereoUtil:
+                    p.move(to: CGPoint(x: 3, y: 6)); p.addLine(to: CGPoint(x: 25, y: 6))
+                    p.move(to: CGPoint(x: 21, y: 3)); p.addLine(to: CGPoint(x: 25, y: 6)); p.addLine(to: CGPoint(x: 21, y: 9))
+                    p.move(to: CGPoint(x: 25, y: 14)); p.addLine(to: CGPoint(x: 3, y: 14))
+                    p.move(to: CGPoint(x: 7, y: 11)); p.addLine(to: CGPoint(x: 3, y: 14)); p.addLine(to: CGPoint(x: 7, y: 17))
+                case .convolver:
+                    p.move(to: CGPoint(x: 3, y: 16)); p.addLine(to: CGPoint(x: 6, y: 3))
+                    p.addCurve(to: CGPoint(x: 25, y: 16), control1: CGPoint(x: 9, y: 14), control2: CGPoint(x: 16, y: 16))
+                case .audioUnit:
+                    p.addRect(CGRect(x: 4, y: 4, width: 20, height: 12))
+                    p.move(to: CGPoint(x: 9, y: 4)); p.addLine(to: CGPoint(x: 9, y: 16))
+                    p.move(to: CGPoint(x: 19, y: 4)); p.addLine(to: CGPoint(x: 19, y: 16))
                 }
                 ctx.stroke(p, with: .color(color), lineWidth: 1.5)
             }.frame(width: 28, height: 20)
@@ -867,6 +900,7 @@ final class TeDropdownCoordinator {
     private var deactivateObserver: NSObjectProtocol?
     private var previousFirstResponder: NSResponder?
     private var hostWindow: NSWindow?
+    private var activeAnchorRect: NSRect?
 
     func dismiss() {
         if let m = localMonitor { NSEvent.removeMonitor(m); localMonitor = nil }
@@ -882,6 +916,7 @@ final class TeDropdownCoordinator {
         }
         previousFirstResponder = nil
         hostWindow = nil
+        activeAnchorRect = nil
     }
 
     func show(
@@ -898,6 +933,7 @@ final class TeDropdownCoordinator {
         dismiss()
         self.hostWindow = hostWindow
         self.previousFirstResponder = hostWindow?.firstResponder
+        self.activeAnchorRect = anchorRectInScreen
 
         let controller = DropdownListController(
             title: title,
@@ -960,7 +996,11 @@ final class TeDropdownCoordinator {
             if ev.type == .leftMouseDown || ev.type == .rightMouseDown {
                 let loc = ev.window == nil ? ev.locationInWindow : ev.window!.convertPoint(toScreen: ev.locationInWindow)
                 if !panel.frame.contains(loc) {
+                    let clickedAnchor = ev.type == .leftMouseDown && (self.activeAnchorRect?.contains(loc) ?? false)
                     self.dismiss()
+                    if clickedAnchor {
+                        return nil
+                    }
                 }
                 return ev
             }
@@ -990,6 +1030,7 @@ final class DropdownListController {
     let footerText: String?
     let onSelect: (String) -> Void
     var focusedIndex: Int?
+    var scrollTick: Int = 0
     private var typeAhead = ""
     private var typeAheadTime = Date.distantPast
 
@@ -1036,14 +1077,15 @@ final class DropdownListController {
         } else {
             focusedIndex = indices[0]
         }
+        scrollTick &+= 1
     }
 
     func handleKey(_ ev: NSEvent) -> Bool {
         switch ev.keyCode {
         case 125: move(1); return true // Down
         case 126: move(-1); return true // Up
-        case 115: focusedIndex = selectableIndices.first; return true // Home
-        case 119: focusedIndex = selectableIndices.last; return true // End
+        case 115: focusedIndex = selectableIndices.first; scrollTick &+= 1; return true // Home
+        case 119: focusedIndex = selectableIndices.last; scrollTick &+= 1; return true // End
         case 36, 76, 49: // Return / Enter / Space
             if let idx = focusedIndex, !items[idx].disabled, !items[idx].isHeader {
                 onSelect(items[idx].value)
@@ -1071,6 +1113,7 @@ final class DropdownListController {
             let wrapped = Array(indices.dropFirst(startPos + 1)) + Array(indices.prefix(startPos + 1))
             if let match = wrapped.first(where: { items[$0].label.lowercased().hasPrefix(typeAhead) }) {
                 focusedIndex = match
+                scrollTick &+= 1
             }
             return true
         }
@@ -1169,8 +1212,11 @@ private struct TeDropdownListView: View {
                     }
                     .padding(4)
                 }
-                .onChange(of: controller.focusedIndex) { _, idx in
-                    if let idx { proxy.scrollTo(idx, anchor: .center) }
+                .onChange(of: controller.scrollTick) { _, _ in
+                    if let idx = controller.focusedIndex { proxy.scrollTo(idx) }
+                }
+                .onAppear {
+                    if let idx = controller.focusedIndex { proxy.scrollTo(idx, anchor: .center) }
                 }
             }
             if let footer = controller.footerText, !footer.isEmpty {

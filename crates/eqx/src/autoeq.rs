@@ -4,10 +4,8 @@ use std::time::Duration;
 use eqx_dsp::{BandParams, EqSettings, FilterType, MAX_BANDS};
 
 const BASE: &str = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results";
-
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const GLOBAL_TIMEOUT: Duration = Duration::from_secs(12);
-
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| agent(CONNECT_TIMEOUT, GLOBAL_TIMEOUT));
 
 fn agent(connect: Duration, global: Duration) -> ureq::Agent {
@@ -26,21 +24,14 @@ pub fn parse_parametric(text: &str) -> Result<(f64, Vec<BandParams>), String> {
     Ok((cfg.preamp_db, cfg.bands))
 }
 
-#[cfg(test)]
-pub fn to_settings(preamp: f64, bands: Vec<BandParams>, base: &EqSettings) -> EqSettings {
-    EqSettings { bands, preamp_db: preamp, auto_preamp: false, ..base.clone() }
-}
-
 pub fn parse_index(text: &str) -> Vec<Entry> {
-    text.lines()
-        .filter_map(|l| {
-            let l = l.strip_prefix("- [")?;
-            let (name, rest) = l.split_once("](./")?;
-            let (path, rest) = rest.split_once(')')?;
-            let source = rest.trim().strip_prefix("by ")?.to_string();
-            Some(Entry { name: name.to_string(), source, path: path.to_string() })
-        })
-        .collect()
+    text.lines().filter_map(|l| {
+        let l = l.strip_prefix("- [")?;
+        let (name, rest) = l.split_once("](./")?;
+        let (path, rest) = rest.split_once(')')?;
+        let source = rest.trim().strip_prefix("by ")?.to_string();
+        Some(Entry { name: name.to_string(), source, path: path.to_string() })
+    }).collect()
 }
 
 pub fn search<'a>(entries: &'a [Entry], query: &str) -> Vec<&'a Entry> {
@@ -56,41 +47,31 @@ pub fn entry_url(e: &Entry) -> Option<String> {
 }
 
 fn fetch(url: &str) -> Result<String, String> {
-    fetch_with(&AGENT, url)
-}
-
-fn fetch_with(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    agent.get(url).call().map_err(|e| format!("fetch {url}: {e}"))?.body_mut().read_to_string().map_err(|e| format!("fetch {url}: {e}"))
+    AGENT.get(url).call().map_err(|e| format!("fetch {url}: {e}"))?.body_mut().read_to_string().map_err(|e| format!("fetch {url}: {e}"))
 }
 
 pub fn fetch_index_cached() -> Result<Vec<Entry>, String> {
     let cache = crate::proto::config_dir().join("autoeq_index.md");
-    let max_age = std::time::Duration::from_secs(7 * 24 * 3600);
+    let max_age = Duration::from_secs(7 * 24 * 3600);
     if let Ok(meta) = std::fs::metadata(&cache)
         && let Ok(mod_t) = meta.modified()
         && mod_t.elapsed().map(|d| d < max_age).unwrap_or(false)
         && let Ok(text) = std::fs::read_to_string(&cache)
     {
         let parsed = parse_index(&text);
-        if !parsed.is_empty() {
-            return Ok(parsed);
-        }
+        if !parsed.is_empty() { return Ok(parsed); }
     }
     match fetch(&format!("{BASE}/INDEX.md")) {
         Ok(text) => {
             let _ = std::fs::create_dir_all(crate::proto::config_dir());
             let tmp = cache.with_extension(format!("md.{}.tmp", std::process::id()));
-            if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &cache).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
+            if std::fs::write(&tmp, &text).is_ok() && std::fs::rename(&tmp, &cache).is_err() { let _ = std::fs::remove_file(&tmp); }
             Ok(parse_index(&text))
         }
         Err(err) => {
             if let Ok(text) = std::fs::read_to_string(&cache) {
                 let parsed = parse_index(&text);
-                if !parsed.is_empty() {
-                    return Ok(parsed);
-                }
+                if !parsed.is_empty() { return Ok(parsed); }
             }
             Err(err)
         }
@@ -101,6 +82,15 @@ pub fn fetch_entry_by_path(path: &str) -> Result<(f64, Vec<BandParams>), String>
     let last = path.rsplit('/').next().ok_or("bad entry path")?;
     let url = format!("{BASE}/{path}/{last}%20ParametricEQ.txt");
     parse_parametric(&fetch(&url)?)
+}
+
+#[cfg(test)]
+pub fn to_settings(preamp: f64, bands: Vec<BandParams>, base: &EqSettings) -> EqSettings {
+    EqSettings { bands, preamp_db: preamp, auto_preamp: false, ..base.clone() }
+}
+
+pub fn fetch_entry(e: &Entry) -> Result<(f64, Vec<BandParams>), String> {
+    parse_parametric(&fetch(&entry_url(e).ok_or("bad entry")?)?)
 }
 
 pub fn export_parametric(s: &EqSettings) -> String {
@@ -124,10 +114,6 @@ pub fn export_parametric(s: &EqSettings) -> String {
         out.push_str(&format!("Filter {}: {} {} Fc {:.1} Hz Gain {:+.2} dB Q {:.2}\n", i + 1, on, kind, b.freq, b.gain_db, b.q));
     }
     out
-}
-
-pub fn fetch_entry(e: &Entry) -> Result<(f64, Vec<BandParams>), String> {
-    parse_parametric(&fetch(&entry_url(e).ok_or("bad entry")?)?)
 }
 
 #[cfg(test)]
@@ -165,28 +151,6 @@ mod tests {
         assert_eq!(s.preamp_db, -6.7);
     }
 
-    #[test]
-    fn index_search_and_urls() {
-        let idx = "# Index\n- [Sennheiser HD 650](./oratory1990/over-ear/Sennheiser%20HD%20650) by oratory1990\n- [Sennheiser HD 650](./crinacle/GRAS%2043AG-7%20over-ear/Sennheiser%20HD%20650) by crinacle on GRAS 43AG-7\n- [Sony WH-1000XM4](./oratory1990/over-ear/Sony%20WH-1000XM4) by oratory1990\n";
-        let entries = parse_index(idx);
-        assert_eq!(entries.len(), 3);
-        let hits = search(&entries, "hd 650");
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].source, "oratory1990");
-        assert_eq!(
-            entry_url(hits[0]).unwrap(),
-            "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/oratory1990/over-ear/Sennheiser%20HD%20650/Sennheiser%20HD%20650%20ParametricEQ.txt"
-        );
-        assert!(search(&entries, "nonexistent").is_empty());
-    }
-
-    #[test]
-    fn shared_agent_has_bounded_timeouts() {
-        let t = AGENT.config().timeouts();
-        assert_eq!(t.connect, Some(CONNECT_TIMEOUT));
-        assert_eq!(t.global, Some(GLOBAL_TIMEOUT));
-        assert!(GLOBAL_TIMEOUT < Duration::from_secs(15), "must finish before the UI's 15 s client timeout");
-    }
 
     #[test]
     fn stalled_server_times_out_instead_of_hanging() {

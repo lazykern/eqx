@@ -70,8 +70,6 @@ struct OnboardingView: View {
             Text("Right now: **\(store.currentOutputName)**")
             if let c = store.settings.correction {
                 Label("Using correction “\(c.name)”", systemImage: "checkmark.circle.fill").foregroundStyle(Palette.accent)
-            } else if let s = store.suggestion {
-                SuggestionBanner(store: store, suggestion: s)
             }
             if store.currentOutputUid.contains("BuiltIn") && store.settings.correction == nil {
                 Text("Wired headphones can't be identified automatically. Type the model to search.")
@@ -108,7 +106,8 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Pick a sound").font(.title2.weight(.semibold))
             Text("You can change this any time from the menu bar.").foregroundStyle(.secondary)
-            PresetTiles(store: store, names: ["Flat", "Bass boost", "Treble boost", "Vocal", "Warm", "V-shape", "Podcast - speech", "Loudness"].filter { store.presets.contains($0) })
+            let picks = Array((store.eqPresets.isEmpty ? BuiltinPresets.eqBuiltins : store.eqPresets).prefix(12))
+            PresetTiles(store: store, names: picks)
         }
     }
 }

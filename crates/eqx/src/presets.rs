@@ -1,13 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 
-use eqx_dsp::{BandParams, BandRole, BassParams, CompressorParams, CrossfeedParams, EffectSpec, EqSettings, FilterType, WidenerParams};
+use eqx_dsp::convolver::PreparedIr;
+use eqx_dsp::{
+    AutoGainParams, BandParams, BassParams, CompressorParams, CrossfeedParams, DeEsserParams, EffectSpec, EqSettings, ExciterParams,
+    FilterType, LoudnessParams, MagicBoostParams, ReverbParams, TubeParams, WidenerParams,
+};
 
 use crate::eqmodel::{EqType, classify};
 use crate::proto::{PresetKind, config_dir};
@@ -54,6 +59,10 @@ impl FxPreset {
         self.effects = self.effects.into_iter().map(|e| e.sanitized()).collect();
         self
     }
+
+    pub fn matches(&self, effects: &[EffectSpec]) -> bool {
+        self.effects == effects
+    }
 }
 
 #[derive(Deserialize)]
@@ -77,6 +86,62 @@ fn eq_presets_dir() -> PathBuf {
 
 fn fx_presets_dir() -> PathBuf {
     presets_dir().join("fx")
+}
+
+pub fn irs_dir() -> PathBuf {
+    config_dir().join("irs")
+}
+
+pub fn list_irs() -> Vec<String> {
+    let dir = irs_dir();
+    let mut out: Vec<String> = fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| {
+                let p = e.ok()?.path();
+                if p.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+                    p.file_name().and_then(|n| n.to_str()).map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|a| a.to_lowercase());
+    out
+}
+
+pub fn resolve_ir(ir_path: &str, sr: f64) -> Option<Arc<PreparedIr>> {
+    let trimmed = ir_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    let full = if p.is_absolute() { p } else { irs_dir().join(p) };
+    let key = (full.to_string_lossy().into_owned(), sr.round() as u32);
+    static CACHE: OnceLock<Mutex<HashMap<(String, u32), Arc<PreparedIr>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return Some(Arc::clone(hit));
+    }
+    let loaded = eqx_dsp::convolver::load_ir(&full, sr).ok()?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(key, Arc::clone(&loaded));
+    }
+    Some(loaded)
+}
+
+pub fn prepare_convolvers(s: &mut EqSettings, sr: f64) {
+    for eff in s.effects.iter_mut() {
+        if let EffectSpec::Convolver(c) = eff {
+            c.prepared = resolve_ir(&c.ir_path, sr);
+        }
+    }
 }
 
 fn legacy_backup_dir() -> PathBuf {
@@ -185,6 +250,27 @@ pub fn exists_eq(name: &str) -> bool {
     exists(PresetKind::Eq, name)
 }
 
+pub fn exists_fx(name: &str) -> bool {
+    exists(PresetKind::Fx, name)
+}
+
+pub fn import_fx_json(name: &str, text: &str, overwrite: bool) -> Result<FxPreset, String> {
+    if !valid_name(name) {
+        return Err("invalid preset name (letters, digits, space, - _ only)".into());
+    }
+    if !overwrite && exists_fx(name) {
+        return Err(format!("preset {name:?} already exists"));
+    }
+    let parsed: FxPreset = serde_json::from_str(text).map_err(|e| format!("invalid FX preset JSON: {e}"))?;
+    let clean = parsed.sanitized();
+    save_fx_preset(name, &clean)?;
+    Ok(clean)
+}
+
+pub fn export_fx_json(p: &FxPreset) -> Result<String, String> {
+    serde_json::to_string_pretty(p).map_err(|e| e.to_string())
+}
+
 /// Parses an Equalizer APO config or ParametricEQ.txt and saves it as an EQ preset.
 pub fn import_apo(name: &str, text: &str, overwrite: bool) -> Result<(EqPreset, Vec<String>), String> {
     if !valid_name(name) {
@@ -193,7 +279,10 @@ pub fn import_apo(name: &str, text: &str, overwrite: bool) -> Result<(EqPreset, 
     if !overwrite && exists_eq(name) {
         return Err(format!("preset {name:?} already exists"));
     }
-    let (s, warnings) = crate::apo::parse(text)?.into_settings(&EqSettings::default());
+    let (s, mut warnings) = crate::apo::parse(text)?.into_settings(&EqSettings::default());
+    if !s.effects.is_empty() {
+        warnings.push("Convolution IR is an effect and is not stored in EQ-only presets".into());
+    }
     let eq_type = classify(&s.bands).unwrap_or(EqType::Parametric);
     let preset = EqPreset { eq_type, bands: s.bands, preamp_db: s.preamp_db, auto_preamp: s.auto_preamp }.sanitized();
     save_eq_preset(name, &preset)?;
@@ -460,16 +549,13 @@ fn band(kind: FilterType, freq: f64, gain: f64, q: f64) -> BandParams {
     BandParams::new(kind, freq, gain, q)
 }
 
-fn role(role: BandRole, b: BandParams) -> BandParams {
-    BandParams { role, ..b }
-}
-
 pub fn builtin_eq_description(name: &str) -> Option<&'static str> {
     Some(match name {
         "Flat" => "No change",
         "Bass boost" => "More low end",
         "Bass reduction" => "Less boom without boosting the highs",
         "Treble boost" => "More detail and air",
+        "Treble reduction" => "Softer top end without boosting the lows",
         "Vocal" => "Voices forward",
         "Warm" => "Softer, darker top",
         "V-shape" => "Bass and treble up",
@@ -483,6 +569,11 @@ pub fn builtin_eq_description(name: &str) -> Option<&'static str> {
         "Cinema - movie" => "Fuller bass and clearer dialogue",
         "Podcast - speech" => "Clear dialogue",
         "Late night" => "Less bass with dialogue brought forward",
+        "Harman tilt" => "Balanced sub-bass warmth and gentle top-end polish",
+        "Clean bass shelf" => "Tight low-end shelf with subsonic rumble cut",
+        "Air" => "Subtle top-end sparkle above 9 kHz",
+        "Warm tilt" => "Smooth bass warmth and relaxed highs",
+        "De-mud" => "Clears boxy low-mids with a touch of air",
         "Rumble cut" => "Rolls off the deepest bass below 30 Hz",
         "Less boxy" => "Gently cuts the low mids around 250 Hz",
         "Softer highs" => "Softens upper-mid and treble bite",
@@ -496,46 +587,42 @@ pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
         for (b, g) in bands.iter_mut().zip(gains) {
             b.gain_db = g;
         }
-        EqPreset { eq_type: EqType::Graphic10, bands, preamp_db, auto_preamp: true }
+        EqPreset { eq_type: EqType::Graphic10, bands, preamp_db, auto_preamp: false }
     };
     let parametric = |bands| EqPreset { eq_type: EqType::Parametric, bands, preamp_db: 0.0, auto_preamp: true };
     vec![
         ("Flat", EqPreset { eq_type: EqType::Graphic10, bands: crate::eqmodel::default_bands(EqType::Graphic10), preamp_db: 0.0, auto_preamp: false }),
-        (
-            "Basic - bass mids treble",
-            EqPreset {
-                eq_type: EqType::Simple,
-                bands: vec![role(BandRole::Bass, band(FilterType::LowShelf, 100.0, 0.0, 0.71)), role(BandRole::Mid, band(FilterType::Peak, 1000.0, 0.0, 0.71)), role(BandRole::Treble, band(FilterType::HighShelf, 8000.0, 0.0, 0.71))],
-                preamp_db: 0.0,
-                auto_preamp: false,
-            },
-        ),
-        ("Bass boost", graphic([6.0, 5.5, 4.5, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], -6.0)),
+        ("Bass boost", graphic([4.0, 5.5, 3.5, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], -5.5)),
+        ("Bass reduction", graphic([-5.0, -4.5, -3.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], 0.0)),
         ("Treble boost", graphic([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5, 3.5, 5.0, 5.5], -5.0)),
+        ("Treble reduction", graphic([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5, -3.0, -4.5, -5.0], 0.0)),
         ("Vocal", graphic([-3.0, -2.0, -1.0, 0.0, 1.0, 2.5, 4.0, 3.0, 0.0, -1.0], -4.0)),
-        ("Loudness", graphic([6.0, 5.0, 3.0, 0.0, -1.0, -1.0, 0.0, 2.0, 4.0, 5.0], -6.0)),
-        (
-            "Laptop speakers",
-            EqPreset {
-                eq_type: EqType::Parametric,
-                bands: vec![band(FilterType::HighPass, 110.0, 0.0, 0.71), band(FilterType::Peak, 3500.0, 2.0, 1.0)],
-                preamp_db: 0.0,
-                auto_preamp: false,
-            },
-        ),
-        ("V-shape", graphic([5.0, 4.0, 2.0, -1.0, -3.0, -2.0, 0.0, 3.0, 4.5, 5.0], -6.0)),
         ("Warm", graphic([3.0, 3.0, 2.0, 1.0, 0.0, -0.5, -1.5, -2.5, -3.5, -4.0], -3.5)),
-        ("Electronic", graphic([5.0, 4.5, 2.0, 0.0, -2.0, 0.0, 1.0, 3.0, 4.0, 4.5], -5.5)),
-        ("Acoustic", graphic([3.0, 2.5, 1.5, 1.0, 1.5, 1.5, 2.5, 3.0, 3.0, 2.0], -3.5)),
+        ("V-shape", graphic([5.0, 4.0, 2.0, -1.0, -3.0, -2.0, 0.0, 3.0, 4.5, 5.0], -5.0)),
+        ("Pop", graphic([-1.0, 1.5, 3.0, 2.5, 1.0, -0.5, -1.0, 1.0, 2.0, 2.5], -3.0)),
+        ("Rock", graphic([3.5, 2.5, 1.0, -1.0, -2.0, -0.5, 1.5, 3.0, 3.5, 2.5], -3.5)),
+        ("Electronic", graphic([5.0, 4.5, 2.0, 0.0, -2.0, 0.0, 1.0, 3.0, 4.0, 4.5], -5.0)),
+        ("Hip-Hop", graphic([5.5, 5.0, 3.0, 0.5, -1.5, -1.0, 1.0, 1.5, 2.5, 3.0], -5.5)),
+        ("Jazz", graphic([2.5, 2.0, 1.0, 1.5, -1.0, -1.0, 0.0, 1.5, 2.5, 3.0], -3.0)),
+        ("Classical", graphic([3.0, 2.0, 1.0, 0.0, 0.0, 0.0, -1.0, 1.0, 2.5, 3.5], -3.5)),
+        ("Acoustic", graphic([1.5, 1.0, 0.0, -0.5, 0.0, 0.0, 1.0, 1.5, 1.5, 0.5], -1.5)),
+        ("Cinema - movie", graphic([5.0, 4.0, 2.0, -1.0, 0.0, 1.5, 3.0, 2.0, 1.0, 1.5], -5.0)),
         (
             "Podcast - speech",
-            EqPreset {
-                eq_type: EqType::Parametric,
-                bands: vec![band(FilterType::HighPass, 80.0, 0.0, 0.71), band(FilterType::Peak, 200.0, -2.0, 1.0), band(FilterType::Peak, 3000.0, 3.0, 1.0), band(FilterType::HighShelf, 9000.0, -2.0, 0.71)],
-                preamp_db: 0.0,
-                auto_preamp: false,
-            },
+            parametric(vec![band(FilterType::HighPass, 80.0, 0.0, 0.71), band(FilterType::Peak, 200.0, -2.0, 1.0), band(FilterType::Peak, 3000.0, 3.0, 1.0), band(FilterType::HighShelf, 9000.0, -2.0, 0.71)]),
         ),
+        (
+            "Late night",
+            parametric(vec![band(FilterType::HighPass, 110.0, 0.0, 0.71), band(FilterType::LowShelf, 160.0, -4.0, 0.71), band(FilterType::Peak, 2500.0, 2.0, 1.0)]),
+        ),
+        (
+            "Harman tilt",
+            parametric(vec![band(FilterType::HighPass, 25.0, 0.0, 0.71), band(FilterType::LowShelf, 105.0, 3.0, 0.71), band(FilterType::HighShelf, 10000.0, 1.5, 0.71)]),
+        ),
+        ("Clean bass shelf", parametric(vec![band(FilterType::HighPass, 28.0, 0.0, 0.71), band(FilterType::LowShelf, 90.0, 4.0, 0.71)])),
+        ("Air", parametric(vec![band(FilterType::HighShelf, 9000.0, 2.5, 0.71)])),
+        ("Warm tilt", parametric(vec![band(FilterType::LowShelf, 150.0, 2.0, 0.71), band(FilterType::HighShelf, 6000.0, -2.5, 0.71)])),
+        ("De-mud", parametric(vec![band(FilterType::Peak, 300.0, -2.5, 1.4), band(FilterType::HighShelf, 8000.0, 1.0, 0.71)])),
         ("Rumble cut", parametric(vec![band(FilterType::HighPass, 30.0, 0.0, 0.71)])),
         ("Less boxy", parametric(vec![band(FilterType::Peak, 250.0, -2.5, 1.0)])),
         ("Softer highs", parametric(vec![band(FilterType::Peak, 3500.0, -1.5, 1.2), band(FilterType::Peak, 6800.0, -2.0, 1.6)])),
@@ -545,39 +632,68 @@ pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
 pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
     vec![
         (
-            "Laptop speakers",
+            "Small speakers",
             FxPreset {
-                effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 110.0, amount: 0.6, ..Default::default() }), EffectSpec::Compressor(Default::default())],
+                effects: vec![
+                    EffectSpec::MagicBoost(MagicBoostParams { amount: 0.55, clarity: 0.35, ..Default::default() }),
+                    EffectSpec::BassEnhancer(BassParams { freq: 110.0, amount: 0.5, floor_hz: 70.0, floor_active: true, ..Default::default() }),
+                ],
             },
         ),
         (
-            "Headphones - crossfeed",
+            "Podcast and voice",
             FxPreset {
-                effects: vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })],
+                effects: vec![
+                    EffectSpec::DeEsser(DeEsserParams { freq: 6500.0, threshold_db: -24.0, amount: 0.55, ..Default::default() }),
+                    EffectSpec::Compressor(CompressorParams { threshold_db: -24.0, ratio: 3.0, makeup_db: 3.0, ..Default::default() }),
+                    EffectSpec::AutoGain(AutoGainParams { target_lufs: -18.0, max_boost_db: 9.0, ..Default::default() }),
+                ],
             },
         ),
         (
-            "Podcast - speech",
+            "Late night",
             FxPreset {
-                effects: vec![EffectSpec::Compressor(CompressorParams { threshold_db: -24.0, ratio: 3.0, makeup_db: 3.0, ..Default::default() })],
+                effects: vec![
+                    EffectSpec::Compressor(CompressorParams { threshold_db: -30.0, ratio: 4.0, makeup_db: 6.0, ..Default::default() }),
+                    EffectSpec::Loudness(LoudnessParams { amount: 0.5, ..Default::default() }),
+                ],
             },
         ),
         (
-            "Night - quiet loud parts",
+            "Warm analog",
             FxPreset {
-                effects: vec![EffectSpec::Compressor(CompressorParams { threshold_db: -30.0, ratio: 4.0, makeup_db: 6.0, ..Default::default() })],
+                effects: vec![
+                    EffectSpec::Tube(TubeParams { drive: 0.35, mix: 0.45, bias: 0.5, tone: 0.8, ..Default::default() }),
+                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -8.0, cutoff: 700.0, ..Default::default() }),
+                ],
             },
         ),
         (
-            "Bass enhancer",
+            "Room space",
             FxPreset {
-                effects: vec![EffectSpec::BassEnhancer(BassParams { freq: 80.0, amount: 0.6, ..Default::default() })],
+                effects: vec![
+                    EffectSpec::Reverb(ReverbParams { room_size: 0.4, damping: 0.55, width: 0.8, mix: 0.18, pre_delay_ms: 12.0, ..Default::default() }),
+                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -7.0, cutoff: 700.0, ..Default::default() }),
+                ],
             },
         ),
         (
-            "Spatial - widen",
+            "Cinema",
             FxPreset {
-                effects: vec![EffectSpec::Widener(WidenerParams { width: 1.4, ..Default::default() })],
+                effects: vec![
+                    EffectSpec::Widener(WidenerParams { width: 1.3, ..Default::default() }),
+                    EffectSpec::BassEnhancer(BassParams { freq: 85.0, amount: 0.5, floor_hz: 30.0, floor_active: true, ..Default::default() }),
+                    EffectSpec::Reverb(ReverbParams { room_size: 0.35, damping: 0.6, width: 0.85, mix: 0.12, pre_delay_ms: 14.0, ..Default::default() }),
+                ],
+            },
+        ),
+        (
+            "Punch and sparkle",
+            FxPreset {
+                effects: vec![
+                    EffectSpec::BassEnhancer(BassParams { freq: 85.0, amount: 0.45, floor_hz: 32.0, floor_active: true, ..Default::default() }),
+                    EffectSpec::Exciter(ExciterParams { freq: 5000.0, amount: 0.35, harmonics: 0.45, blend: 0.3, ..Default::default() }),
+                ],
             },
         ),
     ]
@@ -661,21 +777,6 @@ mod tests {
     }
 
     #[test]
-    fn basic_preset_bands_are_the_tone_bands() {
-        let (_, p) = builtin_eq().into_iter().find(|(n, _)| *n == "Basic - bass mids treble").unwrap();
-        assert_eq!(p.eq_type, EqType::Simple);
-        let roles: Vec<_> = p.bands.iter().map(|b| (b.role, b.kind, b.freq, b.gain_db, b.q)).collect();
-        assert_eq!(
-            roles,
-            vec![
-                (BandRole::Bass, FilterType::LowShelf, 100.0, 0.0, 0.71),
-                (BandRole::Mid, FilterType::Peak, 1000.0, 0.0, 0.71),
-                (BandRole::Treble, FilterType::HighShelf, 8000.0, 0.0, 0.71),
-            ]
-        );
-    }
-
-    #[test]
     fn builtin_presets_are_valid_unique_and_loadable() {
         let _g = ConfigGuard::new("builtins");
         let eq = builtin_eq();
@@ -685,6 +786,7 @@ mod tests {
         assert_eq!(eq_names.len(), eq.len());
         for (name, p) in &eq {
             assert!(valid_name(name), "{name}");
+            assert!(builtin_eq_description(name).is_some(), "{name} missing description");
             assert_eq!(p.clone().sanitized().bands, p.bands, "{name} has out-of-range values");
             let mut chain = eqx_dsp::Chain::new(48_000.0);
             chain.apply(&p.to_settings());
@@ -694,6 +796,21 @@ mod tests {
             assert!(list_eq().contains(&name.to_string()));
         }
         assert!(load_eq_preset("Bass boost").unwrap().preamp_db < 0.0);
+        let bass_reduction = load_eq_preset("Bass reduction").unwrap();
+        assert!(bass_reduction.bands[0].gain_db < 0.0);
+        assert!(bass_reduction.bands.iter().all(|b| b.gain_db <= 0.0));
+        let treble_reduction = load_eq_preset("Treble reduction").unwrap();
+        assert_eq!(treble_reduction.eq_type, EqType::Graphic10);
+        assert!(treble_reduction.bands[9].gain_db < 0.0 && treble_reduction.bands.iter().all(|b| b.gain_db <= 0.0));
+        for p in ["Harman tilt", "Clean bass shelf", "Air", "Warm tilt", "De-mud", "Late night"] {
+            let loaded = load_eq_preset(p).unwrap();
+            assert_eq!(loaded.eq_type, EqType::Parametric, "{p}");
+            assert!(loaded.auto_preamp, "{p} should use auto_preamp");
+        }
+        assert!(eq_names.contains(&"Pop"));
+        for retired in ["Basic - bass mids treble", "Loudness", "Laptop speakers", "MacBook speakers", "Gaming - footsteps", "Lo-Fi"] {
+            assert!(!eq_names.contains(&retired), "{retired} should not be listed");
+        }
 
         let fx = builtin_fx();
         let mut fx_names: Vec<&str> = fx.iter().map(|(n, _)| *n).collect();
@@ -702,7 +819,8 @@ mod tests {
         assert_eq!(fx_names.len(), fx.len());
         for (name, p) in &fx {
             assert!(valid_name(name), "{name}");
-            assert!(!p.effects.is_empty(), "{name}");
+            assert!((2..=3).contains(&p.effects.len()), "{name} should combine two or three effects");
+            assert_eq!(p.clone().sanitized(), *p, "{name} has out-of-range values");
             let mut chain = eqx_dsp::Chain::new(48_000.0);
             chain.apply(&EqSettings { effects: p.effects.clone(), ..Default::default() });
             let mut buf: Vec<f32> = (0..4800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect();
@@ -710,10 +828,10 @@ mod tests {
             assert!(buf.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{name}");
             assert!(list_fx().contains(&name.to_string()));
         }
-        assert!(list_fx().contains(&"Headphones - crossfeed".to_string()));
-        assert!(!list_eq().contains(&"Headphones - crossfeed".to_string()));
-        assert!(list_eq().contains(&"Laptop speakers".to_string()) && list_fx().contains(&"Laptop speakers".to_string()));
-        assert!(list_eq().contains(&"Podcast - speech".to_string()) && list_fx().contains(&"Podcast - speech".to_string()));
+        assert!(list_fx().contains(&"Small speakers".to_string()));
+        assert!(!list_eq().contains(&"Small speakers".to_string()));
+        assert!(eq_names.contains(&"Podcast - speech") && fx_names.contains(&"Podcast and voice"));
+        assert!(!fx_names.contains(&"Headphones - crossfeed"));
     }
 
     #[test]
@@ -826,7 +944,13 @@ mod tests {
         assert_eq!(s.balance, 0.1);
         let c = s.correction.as_ref().unwrap();
         assert_eq!((c.name.as_str(), c.preamp_db, c.bands.len()), ("HD 600", -6.2, 1));
-        assert_eq!(s.effects, vec![known_compressor()]);
+        assert_eq!(s.effects, vec![known_compressor(), EffectSpec::AudioUnit(eqx_dsp::AuSpec {
+            enabled: true,
+            name: "AUDelay".into(),
+            subtype: "dely".into(),
+            manufacturer: "appl".into(),
+            params: vec![eqx_dsp::AuParamValue { id: 0, name: "dry/wet mix".into(), min: 0.0, max: 100.0, value: 50.0 }],
+        })]);
     }
 
     #[test]
@@ -878,7 +1002,10 @@ mod tests {
         let combo_eq = load_eq_preset("Combo").unwrap();
         assert_eq!(combo_eq.eq_type, EqType::Parametric);
         assert_eq!(combo_eq.preamp_db, -3.0);
-        assert_eq!(load_fx_preset("Combo").unwrap().effects, vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })]);
+        assert_eq!(load_fx_preset("Combo").unwrap().effects, vec![
+            EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() }),
+            EffectSpec::AudioUnit(eqx_dsp::AuSpec { enabled: true, name: String::new(), subtype: "rvb2".into(), manufacturer: "appl".into(), params: Vec::new() }),
+        ]);
 
         assert!(load_eq_preset("Wide Only").is_err());
         assert_eq!(load_fx_preset("Wide Only").unwrap().effects.len(), 1);
@@ -899,7 +1026,10 @@ mod tests {
         let s: EqSettings = serde_json::from_str(OLD_PRESET).unwrap();
         assert_eq!(s.bands.len(), 1);
         assert_eq!(s.preamp_db, -3.0);
-        assert_eq!(s.effects, vec![EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() })]);
+        assert_eq!(s.effects, vec![
+            EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, ..Default::default() }),
+            EffectSpec::AudioUnit(eqx_dsp::AuSpec { enabled: true, name: String::new(), subtype: "rvb2".into(), manufacturer: "appl".into(), params: Vec::new() }),
+        ]);
     }
 
     #[test]
@@ -938,5 +1068,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fx_import_export_roundtrip() {
+        let _g = ConfigGuard::new("fx_impexp");
+        let fx = load_fx_preset("Warm analog").unwrap();
+        let json = export_fx_json(&fx).unwrap();
+        let imported = import_fx_json("My Warm", &json, false).unwrap();
+        assert_eq!(imported, fx);
+        assert!(import_fx_json("My Warm", &json, false).is_err());
+        assert!(import_fx_json("My Warm", &json, true).is_ok());
     }
 }

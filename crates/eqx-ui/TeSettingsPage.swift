@@ -12,7 +12,6 @@ struct TeSettingsPage: View {
 
     private let customPresets = ["#FF6B3D", "#FAB413", "#4A95FF", "#3FD486", "#F2F1EC", "#FF4D6A"]
     private let shortcuts: [(String, String)] = [
-        ("Search every action", "⌘ K"),
         ("Turn eqx on or off, from any app", "⌃ ⌥ ⌘ E"),
         ("Go to a page", "⌘ 1–5"),
         ("Settings", "⌘ ,"),

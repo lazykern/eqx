@@ -1,7 +1,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2};
 use std::fmt::Write;
 
-use eqx_dsp::{BandParams, ChannelMode, Coeffs, Correction, EqSettings, FilterType, MAX_BANDS, MAX_CORRECTION_BANDS};
+use eqx_dsp::{BandParams, ChannelMode, Coeffs, ConvolverParams, Correction, EffectSpec, EqSettings, FilterType, MAX_BANDS, MAX_CORRECTION_BANDS, MAX_EFFECTS};
 
 use crate::presets;
 
@@ -16,6 +16,7 @@ const GRAPHIC_FIT_RATES: [f64; 3] = [44_100.0, 48_000.0, 96_000.0];
 pub struct Config {
     pub preamp_db: f64,
     pub bands: Vec<BandParams>,
+    pub convolutions: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -79,13 +80,20 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     cfg.warnings.push(format!("line {n}: Channel {params} is not supported, the filters after it apply to both channels"));
                 }
             }
+            "convolution" => {
+                if params.is_empty() {
+                    cfg.warnings.push(format!("line {n}: Convolution is missing an IR path"));
+                } else {
+                    cfg.convolutions.push(params.to_string());
+                }
+            }
             "device" | "stage" | "if" | "elseif" | "else" | "endif" => {
                 cfg.warnings.push(format!("line {n}: {cmd} is not supported, the filters after it are imported unconditionally"));
             }
             _ => cfg.warnings.push(format!("line {n}: {cmd} is not supported")),
         }
     }
-    if cfg.bands.is_empty() {
+    if cfg.bands.is_empty() && cfg.convolutions.is_empty() {
         let mut msg = "no filters found; expected an Equalizer APO config or AutoEq ParametricEQ.txt".to_string();
         if !cfg.warnings.is_empty() {
             let shown: Vec<&str> = cfg.warnings.iter().take(3).map(String::as_str).collect();
@@ -102,7 +110,15 @@ impl Config {
         if self.bands.len() > MAX_BANDS {
             warnings.push(format!("{} filters found, only the first {MAX_BANDS} are kept", self.bands.len()));
         }
-        let raw = EqSettings { bands: self.bands, preamp_db: self.preamp_db, auto_preamp: false, solo_band: None, graphic_compensation: false, ..base.clone() };
+        let mut effects = base.effects.clone();
+        for ir_path in self.convolutions {
+            if effects.len() < MAX_EFFECTS {
+                effects.push(EffectSpec::Convolver(ConvolverParams { ir_path, ..Default::default() }));
+            } else {
+                warnings.push("effect chain full, extra Convolution ignored".into());
+            }
+        }
+        let raw = EqSettings { bands: self.bands, preamp_db: self.preamp_db, auto_preamp: false, solo_band: None, graphic_compensation: false, effects, ..base.clone() };
         let s = presets::sanitize(raw.clone());
         warn_clamped(&raw.bands, &s.bands, raw.preamp_db, s.preamp_db, &mut warnings);
         (s, warnings)
@@ -395,7 +411,7 @@ pub fn export_settings(s: &EqSettings) -> String {
     let mut out = String::new();
     let preamp = if s.auto_preamp {
         out.push_str("# auto preamp, value computed at 48 kHz\n");
-        EqSettings { correction: None, bypass: false, ..s.clone() }.effective_preamp_db(FIT_RATE)
+        EqSettings { correction: None, bypass: false, eq_bypass: false, ..s.clone() }.effective_preamp_db(FIT_RATE)
     } else {
         s.preamp_db
     };
@@ -592,11 +608,11 @@ mod tests {
         let text = "# headphones\n\nDevice: Speakers\nInclude: other.txt\nFilter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1\nConvolution: room.wav\nCopy: L=R\nDelay: 10 ms\nStage: pre-mix\nIf: sampleRate == 44100\nEval: x = 1\nFilter 2: ON PK Fc 1000 Hz Gain `x` dB Q 1\nFilter 3: ON IIR Order 2 Coefficients 1 0 0 1 0 0\nFilter 4: ON XX Fc 1 Hz Gain 1 dB Q 1\nFilter 5: ON PK Fc abc Hz Gain 1 dB Q 1\nEndIf:\nhello\nFilter 6: ON PK Gain 1 dB Q 1\n";
         let c = parse(text).unwrap();
         assert_eq!(c.bands.len(), 1);
+        assert_eq!(c.convolutions, vec!["room.wav"]);
         let w = c.warnings.join("\n");
         for expect in [
             "line 3: Device is not supported, the filters after it are imported unconditionally",
             "line 4: Include is not supported",
-            "line 6: Convolution is not supported",
             "line 7: Copy is not supported",
             "line 8: Delay is not supported",
             "line 9: Stage is not supported",
@@ -612,13 +628,15 @@ mod tests {
         ] {
             assert!(w.contains(expect), "missing {expect:?} in\n{w}");
         }
-        assert_eq!(c.warnings.len(), 15, "{w}");
+        assert_eq!(c.warnings.len(), 14, "{w}");
     }
 
     #[test]
     fn nothing_usable_is_an_error_that_says_why() {
-        let e = parse("Convolution: room.wav\n").unwrap_err();
-        assert!(e.contains("no filters found") && e.contains("line 1: Convolution is not supported"), "{e}");
+        let ok = parse("Convolution: room.wav\n").unwrap();
+        assert_eq!(ok.convolutions, vec!["room.wav"]);
+        let e = parse("Copy: L=R\n").unwrap_err();
+        assert!(e.contains("no filters found") && e.contains("line 1: Copy is not supported"), "{e}");
         assert!(parse("Preamp: abc dB\nFilter: ON PK Fc 1 Hz Gain 1 dB Q 1").is_err());
     }
 

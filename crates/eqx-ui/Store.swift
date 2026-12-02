@@ -2,16 +2,16 @@ import AppKit
 import Foundation
 import Observation
 
-struct AutoEqSuggestion: Equatable {
-    var outputUid: String
-    var hit: AutoEqHit
-}
-
 struct TypeSwitchFeedback: Equatable, Identifiable {
     let id = UUID()
     let teMessage: String
     let nativeMessage: String
     let canUndo: Bool
+}
+
+struct AutoEqSuggestion: Equatable {
+    var outputUid: String
+    var hit: AutoEqHit
 }
 
 @MainActor
@@ -24,6 +24,7 @@ final class EqxStore {
     var eqPresets: [String] = []
     private var eqPresetInfo: [String: EqPresetInfo]?
     private var eqPresetEdited = false
+    private var fxPresetEdited = false
     var fxPresets: [String] = []
     var eqMenubarPresets: [String] = []
     var fxMenubarPresets: [String] = []
@@ -49,7 +50,7 @@ final class EqxStore {
     var message: String = ""
 
     /// The daemon protocol this app speaks; a different (or missing) number asks for a restart.
-    static let expectedProto: UInt32 = 4
+    static let expectedProto: UInt32 = 5
     /// The active EQ type and every type's bands and preamps, as the daemon reports them.
     var eqType: EqType = .graphic10
     var eqSlots = EqSlots()
@@ -67,6 +68,7 @@ final class EqxStore {
     var supportsEqTypes: Bool { daemonProto >= 2 }
     var supportsPresetKinds: Bool { daemonProto >= 3 }
     var supportsPresetOrder: Bool { daemonProto >= 4 }
+    var canToggleProcessingStages: Bool { connected && daemonProto >= 5 }
     var resetActiveEqLabel: String { "Reset \(eqType.label)" }
 
     /// Hold, compare and level matching live in the daemon; these mirror its pushed state.
@@ -125,6 +127,7 @@ final class EqxStore {
         var fxPreset: String?
         var hasPresets = false
         var eqPresetEdited: Bool?
+        var fxPresetEdited: Bool?
         var graphicCompensated: Bool?
         var graphicGains: [Double]?
         var proto: UInt32?
@@ -144,17 +147,26 @@ final class EqxStore {
     var eqPresetLabel: String {
         guard connected else { return "None" }
         guard let eqPreset else { return "Custom" }
-        return eqPresetEdited ? "\(eqPreset) · Edited" : eqPreset
+        return eqPresetEdited ? "\(eqPreset) *" : eqPreset
     }
-    var fxPresetLabel: String { connected ? (fxPreset ?? "Custom") : "None" }
+    var fxPresetLabel: String {
+        guard connected else { return "None" }
+        guard let fxPreset else { return "Custom" }
+        return fxPresetEdited ? "\(fxPreset) *" : fxPreset
+    }
     var currentEqTypeLabel: String { eqType.label }
 
-    var isEqPlaying: Bool { connected && !settings.bypass && !deviceBypass }
+    func isPresetEdited(_ kind: PresetKind) -> Bool {
+        kind == .fx ? (fxPreset != nil && fxPresetEdited) : (eqPreset != nil && eqPresetEdited)
+    }
+
+    var isEqPlaying: Bool { connected && !settings.bypass && !deviceBypass && !settings.eq_bypass }
 
     var eqOffReason: String {
         if !connected { return "eqx isn't running" }
-        if deviceBypass { return "off for this output" }
+        if deviceBypass { return "eqx is off for this output" }
         if settings.bypass { return "eqx is off" }
+        if settings.eq_bypass { return "EQ is off" }
         return ""
     }
 
@@ -180,7 +192,7 @@ final class EqxStore {
     }
 
     func currentPresetName(for kind: PresetKind) -> String? {
-        kind == .fx ? fxPreset : (eqPresetEdited ? nil : eqPreset)
+        kind == .fx ? (fxPresetEdited ? nil : fxPreset) : (eqPresetEdited ? nil : eqPreset)
     }
 
     func presetLabel(for kind: PresetKind) -> String {
@@ -343,6 +355,13 @@ final class EqxStore {
 
     var currentOutputUid: String { status?.output_uid.isEmpty == false ? status!.output_uid : (currentOutput?.uid ?? "") }
     var sampleRate: Double { status?.sample_rate ?? 48_000 }
+
+    /// Manual `preamp_db`, or the auto-computed headroom when Auto is on.
+    var displayedPreampDb: Double {
+        settings.auto_preamp
+            ? BiquadEval.effectivePreampDb(settings, sampleRate: sampleRate)
+            : settings.preamp_db
+    }
 
     var sampleRateKhzLabel: String {
         let khz = sampleRate / 1000.0
@@ -564,6 +583,7 @@ final class EqxStore {
             fxPreset: ev.fx_preset,
             hasPresets: true,
             eqPresetEdited: ev.eq_preset_edited ?? false,
+            fxPresetEdited: ev.fx_preset_edited ?? false,
             graphicCompensated: ev.graphic_compensated,
             graphicGains: ev.graphic_gains,
             proto: ev.proto
@@ -602,7 +622,8 @@ final class EqxStore {
         if supportsPresetKinds && eq.hasPresets {
             if eq.eqPreset != eqPreset { eqPreset = eq.eqPreset; eqPresetEdited = false }
             if let edited = eq.eqPresetEdited { eqPresetEdited = edited }
-            if eq.fxPreset != fxPreset { fxPreset = eq.fxPreset }
+            if eq.fxPreset != fxPreset { fxPreset = eq.fxPreset; fxPresetEdited = false }
+            if let edited = eq.fxPresetEdited { fxPresetEdited = edited }
         }
     }
 
@@ -933,6 +954,14 @@ final class EqxStore {
         setEnabled(settings.bypass)
     }
 
+    func setEqEnabled(_ on: Bool) {
+        mutate { $0.eq_bypass = !on }
+    }
+
+    func setEffectsEnabled(_ on: Bool) {
+        mutate { $0.effects_bypass = !on }
+    }
+
     // MARK: Hold and compare (daemon modes)
 
     func setHoldBypass(_ on: Bool) {
@@ -1054,9 +1083,7 @@ final class EqxStore {
         if isEqPlaying {
             return "Now playing \(t.label)\(flat)."
         }
-        let reason = eqOffReason
-        let tail = reason == "eqx is off" ? "eqx is off" : (reason.hasPrefix("eqx ") ? reason : "eqx is \(reason)")
-        return "Switched to \(t.label)\(flat). \(tail)."
+        return "Switched to \(t.label)\(flat). \(eqOffReason)."
     }
 
     private func typeSwitchNativeSentence(for t: EqType) -> String {
@@ -1082,7 +1109,7 @@ final class EqxStore {
             if isCopyToParametric {
                 let tail = self.isEqPlaying
                     ? self.typeSwitchTeSentence(for: t)
-                    : "\(self.eqOffReason == "eqx is off" ? "eqx is off" : "eqx is \(self.eqOffReason)")."
+                    : "\(self.eqOffReason)."
                 self.typeFeedback = TypeSwitchFeedback(
                     teMessage: "Copied to Parametric. \(tail) \(prevType.label) is unchanged.",
                     nativeMessage: "Copied to Parametric. \(prevType.label) is unchanged",
@@ -1133,6 +1160,7 @@ final class EqxStore {
                 self.typeFeedback = TypeSwitchFeedback(teMessage: message, nativeMessage: message, canUndo: true)
             } else {
                 self.fxPreset = name
+                self.fxPresetEdited = false
             }
         }
     }
@@ -1142,7 +1170,7 @@ final class EqxStore {
             guard let self else { return }
             self.clientMessage(r, "Could not save preset")
             if let r, r.ok {
-                if kind == .eq { self.eqPreset = name; self.eqPresetEdited = false } else { self.fxPreset = name }
+                if kind == .eq { self.eqPreset = name; self.eqPresetEdited = false } else { self.fxPreset = name; self.fxPresetEdited = false }
                 self.adoptPresetResponse(r)
             }
         }
@@ -1178,14 +1206,18 @@ final class EqxStore {
     var userFxPresets: [String] { fxPresets.filter { !BuiltinPresets.fxBuiltins.contains($0) } }
     var userPresets: [String] { userEqPresets }
 
-    func stepPreset(delta: Int, kind: PresetKind) {
+    func nextPresetName(delta: Int, kind: PresetKind) -> String? {
         let all = userPresetsList(for: kind) + builtinPresetsList(for: kind)
         let list = kind == .eq ? all.filter { eqPresetType($0) == eqType } : all
-        guard !list.isEmpty else { return }
+        guard !list.isEmpty else { return nil }
         let cur = kind == .eq ? eqPreset : fxPreset
         let i = cur.flatMap { list.firstIndex(of: $0) } ?? (delta >= 0 ? -1 : 0)
         let n = list.count
-        let next = list[((i + delta) % n + n) % n]
+        return list[((i + delta) % n + n) % n]
+    }
+
+    func stepPreset(delta: Int, kind: PresetKind) {
+        guard let next = nextPresetName(delta: delta, kind: kind) else { return }
         loadPreset(next, kind: kind)
     }
 
@@ -1375,6 +1407,54 @@ final class EqxStore {
         if let lib = r.library { library = lib }
     }
 
+    func searchAutoEq(_ query: String) {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { autoEqHits = []; return }
+        autoEqSearching = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(["cmd": "auto_eq_search", "query": q], timeoutMs: 15000)
+            Task { @MainActor [weak self] in
+                self?.autoEqSearching = false
+                if let r, !r.ok { self?.message = r.error ?? "Search failed" }
+                self?.autoEqHits = r?.autoeq_hits ?? []
+            }
+        }
+    }
+
+    func applyAutoEq(_ hit: AutoEqHit) {
+        autoEqApplying = hit.path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(["cmd": "auto_eq_apply", "path": hit.path, "name": hit.name, "source": hit.source], timeoutMs: 15000)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.autoEqApplying = nil
+                self.handleCorrectionResponse(r, failure: "Could not download that profile")
+                if r?.ok == true { self.suggestion = nil }
+            }
+        }
+    }
+
+    private func checkSuggestion(uid: String, name: String) {
+        suggestionCheckedFor = uid
+        suggestion = nil
+        guard !uid.isEmpty, !name.isEmpty, corrections[uid] == nil, !uid.contains("BuiltIn"), !name.localizedCaseInsensitiveContains("MacBook") else { return }
+        let queries = HeadphoneNames.queries(for: name)
+        guard !queries.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            for q in queries {
+                if let r = SocketClient.call(["cmd": "auto_eq_search", "query": q], timeoutMs: 15000), let hit = r.autoeq_hits?.first {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.suggestionCheckedFor == uid, self.corrections[uid] == nil else { return }
+                        self.suggestion = AutoEqSuggestion(outputUid: uid, hit: hit)
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    func dismissSuggestion() { suggestion = nil }
+
     func setCorrection(_ c: Correction?) {
         var payload: [String: Any] = ["cmd": "set_correction"]
         if let c, let data = try? JSONEncoder().encode(c), let obj = try? JSONSerialization.jsonObject(with: data) {
@@ -1429,56 +1509,6 @@ final class EqxStore {
         }
     }
 
-    func searchAutoEq(_ query: String) {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else {
-            autoEqHits = []
-            return
-        }
-        autoEqSearching = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "auto_eq_search", "query": q], timeoutMs: 15000)
-            Task { @MainActor [weak self] in
-                self?.autoEqSearching = false
-                if let r, !r.ok { self?.message = r.error ?? "Search failed" }
-                self?.autoEqHits = r?.autoeq_hits ?? []
-            }
-        }
-    }
-
-    func applyAutoEq(_ hit: AutoEqHit) {
-        autoEqApplying = hit.path
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "auto_eq_apply", "path": hit.path, "name": hit.name, "source": hit.source], timeoutMs: 15000)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.autoEqApplying = nil
-                self.handleCorrectionResponse(r, failure: "Could not download that profile")
-                if r?.ok == true { self.suggestion = nil }
-            }
-        }
-    }
-
-    private func checkSuggestion(uid: String, name: String) {
-        suggestionCheckedFor = uid
-        suggestion = nil
-        guard !uid.isEmpty, !name.isEmpty, corrections[uid] == nil, !uid.contains("BuiltIn"), !name.localizedCaseInsensitiveContains("MacBook") else { return }
-        let queries = HeadphoneNames.queries(for: name)
-        guard !queries.isEmpty else { return }
-        DispatchQueue.global(qos: .utility).async {
-            for q in queries {
-                if let r = SocketClient.call(["cmd": "auto_eq_search", "query": q], timeoutMs: 15000), let hit = r.autoeq_hits?.first {
-                    Task { @MainActor [weak self] in
-                        guard let self, self.suggestionCheckedFor == uid, self.corrections[uid] == nil else { return }
-                        self.suggestion = AutoEqSuggestion(outputUid: uid, hit: hit)
-                    }
-                    return
-                }
-            }
-        }
-    }
-
-    func dismissSuggestion() { suggestion = nil }
 
     // MARK: Apps
 
@@ -1586,6 +1616,14 @@ final class EqxStore {
         }
     }
 
+    func addEffect(_ kind: EffectKind) {
+        mutate { s in
+            if s.effects.count < 16 {
+                s.effects.append(kind.makeDefault())
+            }
+        }
+    }
+
     func removeEffect(at idx: Int) {
         mutate { s in if idx < s.effects.count { s.effects.remove(at: idx) } }
     }
@@ -1595,6 +1633,47 @@ final class EqxStore {
             let to = idx + delta
             guard idx < s.effects.count, to >= 0, to < s.effects.count else { return }
             s.effects.swapAt(idx, to)
+        }
+    }
+
+    var irFiles: [String] = []
+
+    func refreshIrs() {
+        DispatchQueue.global(qos: .utility).async {
+            let r = SocketClient.call(["cmd": "list_irs"])
+            Task { @MainActor [weak self] in
+                if let list = r?.irs { self?.irFiles = list }
+            }
+        }
+    }
+
+    func setConvolverIr(at idx: Int, path: String) {
+        mutate { s in
+            guard idx < s.effects.count, case .Convolver(var c) = s.effects[idx] else { return }
+            c.ir_path = path
+            s.effects[idx] = .Convolver(c)
+        }
+    }
+
+    var audioUnits: [AuItem] = []
+
+    func refreshAudioUnits() {
+        DispatchQueue.global(qos: .utility).async {
+            let r = SocketClient.call(["cmd": "list_audio_units"], timeoutMs: 8000)
+            Task { @MainActor [weak self] in
+                if let list = r?.audio_units { self?.audioUnits = list }
+            }
+        }
+    }
+
+    func addAudioUnit(_ item: AuItem) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(["cmd": "add_audio_unit", "subtype": item.subtype, "manufacturer": item.manufacturer], timeoutMs: 5000)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let r, !r.ok { self.message = r.error ?? "Failed to add Audio Unit" }
+                if let st = r?.settings { self.settings = st }
+            }
         }
     }
 
@@ -1677,31 +1756,44 @@ enum HeadphoneNames {
 }
 
 enum BuiltinPresets {
-    static let eqBuiltins = ["Flat", "Basic - bass mids treble", "Bass boost", "Treble boost", "Vocal", "Loudness", "Laptop speakers", "V-shape", "Warm", "Electronic", "Acoustic", "Podcast - speech"]
-    static let fxBuiltins = ["Laptop speakers", "Headphones - crossfeed", "Podcast - speech", "Night - quiet loud parts", "Bass enhancer", "Spatial - widen"]
-    static let sounds = eqBuiltins
-    static let withEffects = ["Bass enhancer", "Bass boost with enhancer", "Night - quiet loud parts", "Headphones - crossfeed", "Spatial - widen"]
-    static var all: [String] { sounds + withEffects }
-
+    static let eqBuiltins = [
+        "Flat", "Bass boost", "Bass reduction", "Treble boost", "Treble reduction", "Vocal", "Warm", "V-shape",
+        "Pop", "Rock", "Electronic", "Hip-Hop", "Jazz", "Classical", "Acoustic", "Cinema - movie",
+        "Podcast - speech", "Late night", "Harman tilt", "Clean bass shelf", "Air", "Warm tilt", "De-mud",
+        "Rumble cut", "Less boxy", "Softer highs",
+    ]
+    static let fxBuiltins = [
+        "Small speakers", "Podcast and voice", "Late night",
+        "Warm analog", "Room space", "Cinema", "Punch and sparkle",
+    ]
     static func describe(_ name: String) -> String? {
         switch name {
         case "Flat": return "No change"
         case "Bass boost": return "More low end"
+        case "Bass reduction": return "Less boom without boosting the highs"
         case "Treble boost": return "More detail and air"
+        case "Treble reduction": return "Softer top end without boosting the lows"
         case "Vocal": return "Voices forward"
         case "Warm": return "Softer, darker top"
         case "V-shape": return "Bass and treble up"
+        case "Pop": return "Forward bass and crisp chorus shine"
+        case "Rock": return "Punchy drums and guitar bite"
         case "Electronic": return "Punchy lows, crisp highs"
+        case "Hip-Hop": return "Deep sub-bass and vocal snap"
+        case "Jazz": return "Warm upright bass and clear brass"
+        case "Classical": return "Natural air and orchestral depth"
         case "Acoustic": return "Natural mids"
         case "Podcast - speech": return "Clear dialogue"
-        case "Loudness": return "Fuller at low volume"
-        case "Basic - bass mids treble": return "Three-band starting point"
-        case "Laptop speakers": return "Less boxy, more bass"
-        case "Bass enhancer": return "Fuller bass on small speakers"
-        case "Bass boost with enhancer": return "Maximum low end"
-        case "Night - quiet loud parts": return "Even volume for late night"
-        case "Headphones - crossfeed": return "Less fatiguing on headphones"
-        case "Spatial - widen": return "Wider stereo"
+        case "Late night": return "Less bass with dialogue brought forward"
+        case "Cinema - movie": return "Fuller bass and clearer dialogue"
+        case "Harman tilt": return "Balanced sub-bass warmth and gentle top-end polish"
+        case "Clean bass shelf": return "Tight low-end shelf with subsonic rumble cut"
+        case "Air": return "Subtle top-end sparkle above 9 kHz"
+        case "Warm tilt": return "Smooth bass warmth and relaxed highs"
+        case "De-mud": return "Clears boxy low-mids with a touch of air"
+        case "Rumble cut": return "Rolls off the deepest bass below 30 Hz"
+        case "Less boxy": return "Gently cuts the low mids around 250 Hz"
+        case "Softer highs": return "Softens upper-mid and treble bite"
         default: return nil
         }
     }
@@ -1709,15 +1801,14 @@ enum BuiltinPresets {
     static func typeNote(_ name: String, kind: PresetKind) -> String? {
         if kind == .fx {
             switch name {
-            case "Laptop speakers": return "2 effects"
-            case "Headphones - crossfeed", "Podcast - speech", "Night - quiet loud parts", "Bass enhancer", "Spatial - widen": return "1 effect"
+            case "Small speakers", "Late night", "Warm analog", "Room space", "Punch and sparkle": return "2 effects"
+            case "Podcast and voice", "Cinema": return "3 effects"
             default: return nil
             }
         }
         switch name {
-        case "Basic - bass mids treble": return "Simple"
-        case "Flat", "Bass boost", "Treble boost", "Vocal", "Loudness", "V-shape", "Warm", "Electronic", "Acoustic": return "Graphic 10"
-        case "Laptop speakers", "Podcast - speech": return "Parametric"
+        case "Flat", "Bass boost", "Bass reduction", "Treble boost", "Treble reduction", "Vocal", "Warm", "V-shape", "Pop", "Rock", "Electronic", "Hip-Hop", "Jazz", "Classical", "Acoustic", "Cinema - movie": return "Graphic 10"
+        case "Podcast - speech", "Late night", "Harman tilt", "Clean bass shelf", "Air", "Warm tilt", "De-mud", "Rumble cut", "Less boxy", "Softer highs": return "Parametric"
         default: return nil
         }
     }

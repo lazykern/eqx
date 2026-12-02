@@ -145,9 +145,6 @@ struct TeRootView: View {
             installKeyMonitor()
         }
         .onDisappear { removeKeyMonitor() }
-        .onReceive(NotificationCenter.default.publisher(for: .eqxCommandPalette)) { _ in
-            ui.overlay = ui.overlay == .palette ? nil : .palette
-        }
         .onReceive(NotificationCenter.default.publisher(for: .eqxSavePreset)) { _ in
             guard engineReady else { return }
             ui.overlay = .save(page == .effects ? .fx : .eq)
@@ -248,30 +245,6 @@ struct TeRootView: View {
                 .padding(.trailing, 8)
                 .help(note)
             }
-
-            Button {
-                ui.overlay = ui.overlay == .palette ? nil : .palette
-            } label: {
-                HStack(spacing: 7) {
-                    TePictogram(kind: .search, color: TeColor.text)
-                    if !narrow {
-                        Text("Search")
-                            .font(TeFont.body)
-                            .foregroundStyle(TeColor.text)
-                    }
-                    Text("⌘K")
-                        .font(TeFont.body)
-                        .foregroundStyle(TeColor.dim)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .fixedSize(horizontal: true, vertical: false)
-                .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .help("Search every action")
 
             topPowerControl
                 .fixedSize(horizontal: true, vertical: false)
@@ -396,74 +369,117 @@ struct TeRootView: View {
     private var masterBar: some View {
         let off = !engineReady
         let inset: CGFloat = narrow ? 18 : 24
+        let isPresetPage = page == .sound || page == .effects
         let fxMode = page == .effects
         let kind: PresetKind = fxMode ? .fx : .eq
         let activeLabel = fxMode ? store.fxPresetLabel : store.eqPresetLabel
         let corr = store.settings.correction
 
         return HStack(spacing: 0) {
-            // Preset field (flex ~1.8)
+            // Preset field (editable on EQ / Effects; read-only active summary on other tabs)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Group {
-                        if fxMode {
-                            Text("Effects")
-                        } else if store.comparing {
-                            Text("EQ preset in slot \(store.compareIsB ? "B" : "A")")
-                        } else {
-                            Text("EQ preset")
+                if isPresetPage {
+                    HStack(spacing: 6) {
+                        Group {
+                            if fxMode {
+                                Text("Effects")
+                            } else if store.comparing {
+                                Text("EQ preset in slot \(store.compareIsB ? "B" : "A")")
+                            } else {
+                                Text("EQ preset")
+                            }
                         }
+                        .font(TeFont.body)
+                        .foregroundStyle(TeColor.dim)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        Spacer(minLength: 4)
+
+                        miniStepBtn("Save…", disabled: off) {
+                            ui.overlay = .save(kind)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help("Save the current \(fxMode ? "effects" : "EQ") as a new \(fxMode ? "effect" : "EQ") preset (⌘S)")
+
+                        miniStepBtn("‹", disabled: off || store.presetsList(for: kind).isEmpty) {
+                            if let next = store.nextPresetName(delta: -1, kind: kind) {
+                                ui.requestLoadPreset(next, kind: kind, store: store)
+                            }
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help("Previous \(fxMode ? "effect" : "EQ") preset")
+
+                        miniStepBtn("›", disabled: off || store.presetsList(for: kind).isEmpty) {
+                            if let next = store.nextPresetName(delta: 1, kind: kind) {
+                                ui.requestLoadPreset(next, kind: kind, store: store)
+                            }
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help("Next \(fxMode ? "effect" : "EQ") preset")
                     }
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.dim)
-                    .fixedSize(horizontal: true, vertical: false)
 
-                    Spacer(minLength: 4)
-
-                    miniStepBtn("Save…", disabled: off) {
-                        ui.overlay = .save(kind)
+                    Button {
+                        guard !off else { return }
+                        openPresetDropdown(kind: kind)
+                    } label: {
+                        HStack(spacing: 8) {
+                            TeMarquee(text: off ? "None" : activeLabel, font: TeFont.big, color: off ? TeColor.dim : TeColor.text)
+                            if !fxMode && !off {
+                                Text(store.eqType.label)
+                                    .font(TeFont.body)
+                                    .foregroundStyle(TeColor.mid)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
+                                    .fixedSize()
+                            }
+                            TePictogram(kind: .caret, color: TeColor.dim)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("Save the current \(fxMode ? "effects" : "EQ") as a new \(fxMode ? "effect" : "EQ") preset (⌘S)")
+                    .buttonStyle(.plain)
+                    .disabled(off)
+                    .background(TeWindowRectReader(anchor: presetAnchor))
+                } else {
+                    Text("Active sound")
+                        .font(TeFont.body)
+                        .foregroundStyle(TeColor.dim)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                    miniStepBtn("‹", disabled: off || store.presetsList(for: kind).isEmpty) {
-                        store.stepPreset(delta: -1, kind: kind)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("Previous \(fxMode ? "effect" : "EQ") preset")
-
-                    miniStepBtn("›", disabled: off || store.presetsList(for: kind).isEmpty) {
-                        store.stepPreset(delta: 1, kind: kind)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .help("Next \(fxMode ? "effect" : "EQ") preset")
-                }
-
-                Button {
-                    guard !off else { return }
-                    openPresetDropdown(kind: kind)
-                } label: {
                     HStack(spacing: 8) {
-                        TeMarquee(text: off ? "None" : activeLabel, font: TeFont.big, color: off ? TeColor.dim : TeColor.text)
-                        if !fxMode && !off {
-                            Text(store.eqType.label)
-                                .font(TeFont.body)
-                                .foregroundStyle(TeColor.mid)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .overlay(Rectangle().strokeBorder(TeColor.faint, lineWidth: 1))
-                                .fixedSize()
+                        Button { setPage(.sound) } label: {
+                            HStack(spacing: 5) {
+                                Text("EQ")
+                                    .font(TeFont.body)
+                                    .foregroundStyle(TeColor.dim)
+                                TeMarquee(text: off ? "None" : store.eqPresetLabel, font: TeFont.body, color: off ? TeColor.dim : TeColor.text)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        TePictogram(kind: .caret, color: TeColor.dim)
+                        .buttonStyle(.plain)
+                        .help("Open EQ")
+
+                        Text("·")
+                            .font(TeFont.body)
+                            .foregroundStyle(TeColor.faint)
+
+                        Button { setPage(.effects) } label: {
+                            HStack(spacing: 5) {
+                                Text("FX")
+                                    .font(TeFont.body)
+                                    .foregroundStyle(TeColor.dim)
+                                TeMarquee(text: off ? "None" : store.fxPresetLabel, font: TeFont.body, color: off ? TeColor.dim : TeColor.text)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open Effects")
                     }
-                    .contentShape(Rectangle())
+                    .frame(height: 22)
                 }
-                .buttonStyle(.plain)
-                .disabled(off)
-                .background(TeWindowRectReader(anchor: presetAnchor))
             }
             .padding(.horizontal, 14)
-            .frame(minWidth: narrow ? 210 : 250, maxWidth: .infinity)
+            .frame(minWidth: narrow ? 210 : 250, maxWidth: .infinity, alignment: .leading)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(TeColor.line).frame(width: 1) }
 
@@ -500,6 +516,7 @@ struct TeRootView: View {
             .help("Change output or correction")
 
             // Preamp field
+            let eqOff = off || store.settings.eq_bypass
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Preamp")
@@ -510,22 +527,22 @@ struct TeRootView: View {
                         store.mutate { s in s.auto_preamp.toggle() }
                     } label: {
                         HStack(spacing: 5) {
-                            TeLed(on: !off && store.settings.auto_preamp)
+                            TeLed(on: !eqOff && store.settings.auto_preamp)
                             Text("Auto")
                                 .font(TeFont.body)
-                                .foregroundStyle(TeColor.text)
+                                .foregroundStyle(eqOff ? TeColor.dim : TeColor.text)
                         }
                         .padding(.horizontal, 6)
                         .frame(height: 18)
-                        .overlay(Rectangle().strokeBorder(store.settings.auto_preamp && !off ? TeColor.text : TeColor.faint, lineWidth: 1))
+                        .overlay(Rectangle().strokeBorder(store.settings.auto_preamp && !eqOff ? TeColor.text : TeColor.faint, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .disabled(off)
+                    .disabled(eqOff)
                 }
                 HStack(spacing: 8) {
                     TeTrackSlider(
-                        fraction: (store.settings.preamp_db + 24.0) / 30.0,
-                        disabled: off,
+                        fraction: (store.displayedPreampDb + 24.0) / 30.0,
+                        disabled: eqOff,
                         width: narrow ? 44 : 68,
                         onBeginUndo: { store.beginUndoGroup() },
                         onChangeFraction: { t in
@@ -536,9 +553,9 @@ struct TeRootView: View {
                             store.mutate({ $0.auto_preamp = true; $0.preamp_db = 0.0 }, recordUndo: false)
                         }
                     )
-                    Text(off ? "–" : TeFormat.db(store.settings.preamp_db))
+                    Text(eqOff ? "–" : TeFormat.db(store.displayedPreampDb))
                         .font(TeFont.body)
-                        .foregroundStyle(off ? TeColor.dim : TeColor.param(.orange))
+                        .foregroundStyle(eqOff ? TeColor.dim : TeColor.param(.orange))
                         .lineLimit(1)
                 }
             }
@@ -701,7 +718,7 @@ struct TeRootView: View {
             } else if value == ":reset" {
                 store.resetActiveEq()
             } else {
-                store.loadPreset(value, kind: kind)
+                ui.requestLoadPreset(value, kind: kind, store: store)
             }
         }
     }
@@ -781,7 +798,6 @@ struct TeRootView: View {
             }
             let cmd = ev.modifierFlags.contains(.command)
             let shift = ev.modifierFlags.contains(.shift)
-            let opt = ev.modifierFlags.contains(.option)
             let chars = ev.charactersIgnoringModifiers?.lowercased() ?? ""
 
             if ev.keyCode == 53 { // Esc
@@ -789,10 +805,6 @@ struct TeRootView: View {
                 if ui.manageKind != nil { ui.manageKind = nil; return nil }
                 if ui.hpFindView { ui.hpFindView = false; return nil }
                 return ev
-            }
-            if cmd && !opt && chars == "k" {
-                ui.overlay = ui.overlay == .palette ? nil : .palette
-                return nil
             }
             if typing {
                 return ev
@@ -815,9 +827,14 @@ struct TeRootView: View {
                 openImportPresetPicker()
                 return nil
             }
-            if cmd && ev.keyCode == 51 && ui.overlay == nil && ui.manageKind == nil { // ⌘⌫ Reset active EQ
-                store.resetActiveEq()
-                ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
+            if cmd && shift && ev.keyCode == 51 && ui.overlay == nil && ui.manageKind == nil { // ⇧⌘⌫ Reset active EQ or effects
+                if page == .effects {
+                    store.resetEffects()
+                    ui.showToast("Effects reset. ⌘Z undoes it.")
+                } else {
+                    store.resetActiveEq()
+                    ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
+                }
                 return nil
             }
             if cmd && ["1", "2", "3", "4", "5"].contains(chars), let idx = Int(chars), idx >= 1, idx <= Page.allCases.count {

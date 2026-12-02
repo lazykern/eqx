@@ -17,7 +17,7 @@ use eqx_dsp::EqSettings;
 
 use crate::proto::{Client, Request, StateEvent, Status, socket_path};
 use crate::tui::input::{adopt_correction, apply_state, apply_status, autoeq_results, disconnected, handle_key, handle_mouse, refresh, refresh_tab_data};
-use crate::tui::state::{App, AsyncReq, AsyncRes};
+use crate::tui::state::{App, AsyncReq, AsyncRes, Modal};
 use crate::tui::theme::load_theme;
 use crate::tui::views::draw;
 
@@ -86,6 +86,7 @@ fn spawn_async_worker() -> (mpsc::Sender<AsyncReq>, mpsc::Receiver<AsyncRes>) {
             let Some(c) = client.as_mut() else {
                 let err = "daemon not reachable".to_string();
                 let res = match req {
+                    AsyncReq::ListAudioUnits => AsyncRes::AudioUnits(Err(err)),
                     AsyncReq::AutoEqSearch(_) => AsyncRes::AutoEqSearch(Err(err)),
                     AsyncReq::AutoEqApply { name, .. } => AsyncRes::AutoEqApply { name, res: Err(err) },
                 };
@@ -95,6 +96,11 @@ fn spawn_async_worker() -> (mpsc::Sender<AsyncReq>, mpsc::Receiver<AsyncRes>) {
                 continue;
             };
             let res = match req {
+                AsyncReq::ListAudioUnits => match c.call_with_timeout(&Request::ListAudioUnits, Duration::from_secs(8)) {
+                    Ok(r) if r.ok => AsyncRes::AudioUnits(Ok(r.audio_units.unwrap_or_default())),
+                    Ok(r) => AsyncRes::AudioUnits(Err(r.error.unwrap_or_else(|| "failed".into()))),
+                    Err(e) => AsyncRes::AudioUnits(Err(e)),
+                },
                 AsyncReq::AutoEqSearch(query) => match c.call_with_timeout(&Request::AutoEqSearch { query }, Duration::from_secs(10)) {
                     Ok(r) if r.ok => AsyncRes::AutoEqSearch(Ok(r.autoeq_hits.unwrap_or_default())),
                     Ok(r) => AsyncRes::AutoEqSearch(Err(r.error.unwrap_or_else(|| "search failed".into()))),
@@ -171,6 +177,18 @@ pub fn run() -> i32 {
 
         while let Ok(res) = async_rx.try_recv() {
             match res {
+                AsyncRes::AudioUnits(Ok(items)) => {
+                    if let Some(Modal::AddEffect { au_items, loading, .. }) = &mut app.modal {
+                        *au_items = items;
+                        *loading = false;
+                    }
+                }
+                AsyncRes::AudioUnits(Err(e)) => {
+                    if let Some(Modal::AddEffect { loading, .. }) = &mut app.modal {
+                        *loading = false;
+                    }
+                    app.message = e;
+                }
                 AsyncRes::AutoEqSearch(Ok(hits)) => autoeq_results(&mut app, hits),
                 AsyncRes::AutoEqSearch(Err(e)) => app.message = e,
                 AsyncRes::AutoEqApply { name, res: Ok(r) } => {

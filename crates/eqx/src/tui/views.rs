@@ -373,7 +373,7 @@ fn draw_effects_tab(f: &mut Frame, area: Rect, app: &App) {
         f.render_widget(Paragraph::new(lines), inner);
     } else {
         f.render_widget(
-            Paragraph::new("No effects active.\nPress 'a' to add Compressor, Bass, Crossfeed, Widener, Exciter, Tube, Loudness or MagicBoost.")
+            Paragraph::new("No effects active.\nPress 'a' to add Compressor, Bass, Crossfeed, Widener, Exciter, Tube, Loudness, MagicBoost, DeEsser, Reverb, AutoGain, StereoUtil, Convolver or AudioUnits.")
                 .wrap(Wrap { trim: true })
                 .style(Style::default().fg(th.muted)),
             inner,
