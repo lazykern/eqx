@@ -136,6 +136,42 @@ pub struct AuProcessor {
     out_l: Vec<f32>,
     out_r: Vec<f32>,
     sample_time: f64,
+    dry: DryDelay,
+}
+
+struct DryDelay {
+    ring: Vec<f32>,
+    pos: usize,
+    latency: usize,
+}
+
+impl DryDelay {
+    fn new(latency: usize) -> Self {
+        Self { ring: vec![0.0; (latency + MAX_FRAMES).next_power_of_two() * 2], pos: 0, latency }
+    }
+
+    fn push(&mut self, buf: &[f32]) {
+        let mask = self.ring.len() / 2 - 1;
+        for f in buf.as_chunks::<2>().0 {
+            self.ring[2 * self.pos] = f[0];
+            self.ring[2 * self.pos + 1] = f[1];
+            self.pos = (self.pos + 1) & mask;
+        }
+    }
+
+    fn aligned(&self, buf: &mut [f32]) {
+        let cap = self.ring.len() / 2;
+        let n = buf.len() / 2;
+        if self.latency == 0 || n + self.latency > cap {
+            return;
+        }
+        let start = self.pos + 2 * cap - n - self.latency;
+        for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let k = (start + i) & (cap - 1);
+            f[0] = self.ring[2 * k];
+            f[1] = self.ring[2 * k + 1];
+        }
+    }
 }
 
 unsafe impl Send for AuProcessor {}
@@ -199,7 +235,10 @@ pub fn create_au(subtype: &str, manufacturer: &str, sample_rate: f64) -> Result<
             }
         }
         let max = MAX_FRAMES as u32;
-        AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &max as *const u32 as *const c_void, 4);
+        let st = AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &max as *const u32 as *const c_void, 4);
+        if st != 0 {
+            return Err(format!("AudioUnit rejected {MAX_FRAMES} frames per slice: {st}"));
+        }
 
         let mut feed = Box::new(InputFeed { l: null(), r: null(), frames: 0 });
         let cb = AURenderCallbackStruct { inputProc: Some(render_input), inputProcRefCon: feed.as_mut() as *mut InputFeed as *mut c_void };
@@ -211,13 +250,27 @@ pub fn create_au(subtype: &str, manufacturer: &str, sample_rate: f64) -> Result<
         if st != 0 {
             return Err(format!("AudioUnitInitialize failed: {st}"));
         }
-        let proc = AuProcessor { inner: inner.clone(), feed, in_l: vec![0.0; MAX_FRAMES], in_r: vec![0.0; MAX_FRAMES], out_l: vec![0.0; MAX_FRAMES], out_r: vec![0.0; MAX_FRAMES], sample_time: 0.0 };
+        let mut secs = 0.0f64;
+        let mut size = std::mem::size_of::<f64>() as u32;
+        let st = AudioUnitGetProperty(unit, kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0, NonNull::from(&mut secs).cast(), NonNull::from(&mut size));
+        let latency = if st == 0 && secs.is_finite() && secs > 0.0 { ((secs * sample_rate).round() as usize).min(sample_rate as usize) } else { 0 };
+        let proc = AuProcessor {
+            inner: inner.clone(),
+            feed,
+            in_l: vec![0.0; MAX_FRAMES],
+            in_r: vec![0.0; MAX_FRAMES],
+            out_l: vec![0.0; MAX_FRAMES],
+            out_r: vec![0.0; MAX_FRAMES],
+            sample_time: 0.0,
+            dry: DryDelay::new(latency),
+        };
         Ok((AuHandle(inner), Box::new(proc)))
     }
 }
 
 impl BlockProcessor for AuProcessor {
     fn process(&mut self, buf: &mut [f32]) {
+        self.dry.push(buf);
         let total = buf.len() / 2;
         let mut done = 0;
         while done < total {
@@ -252,6 +305,10 @@ impl BlockProcessor for AuProcessor {
             }
             done += n;
         }
+    }
+
+    fn aligned_dry(&self, buf: &mut [f32]) {
+        self.dry.aligned(buf);
     }
 }
 
@@ -337,5 +394,21 @@ mod tests {
         assert!(h.parameters().iter().any(|q| q.name.to_lowercase().contains("threshold")));
         let g = run(p.as_mut(), 1000.0, 512);
         assert!(g.is_finite());
+    }
+
+    #[test]
+    fn dry_delay_lags_the_input_by_the_latency() {
+        let mut d = DryDelay::new(3);
+        let input: Vec<f32> = (1..=8).flat_map(|i| [i as f32, -(i as f32)]).collect();
+        d.push(&input);
+        let mut b = input.clone();
+        d.aligned(&mut b);
+        let l: Vec<f32> = b.iter().step_by(2).copied().collect();
+        let r: Vec<f32> = b.iter().skip(1).step_by(2).copied().collect();
+        assert_eq!(l, [0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(r, [0.0, 0.0, 0.0, -1.0, -2.0, -3.0, -4.0, -5.0]);
+        d.push(&input);
+        d.aligned(&mut b);
+        assert_eq!(b.iter().step_by(2).copied().collect::<Vec<f32>>(), [6.0, 7.0, 8.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
     }
 }

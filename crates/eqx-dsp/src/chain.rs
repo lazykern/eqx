@@ -982,6 +982,7 @@ impl Chain {
             let mut pre = [0f32; CHUNK * 2];
             pre[..buf.len()].copy_from_slice(buf);
             p.process(buf);
+            p.aligned_dry(&mut pre[..buf.len()]);
             for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(pre.as_chunks::<2>().0) {
                 self.au_on[k] = ramp(self.au_on[k], target, step);
                 let g = smoothstep(self.au_on[k]);

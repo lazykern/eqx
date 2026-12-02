@@ -290,6 +290,8 @@ pub const MAX_AUS: usize = 4;
 
 pub trait BlockProcessor: Send {
     fn process(&mut self, interleaved: &mut [f32]);
+    /// Replaces `interleaved`, the input of the last `process` call, with that input delayed by the processor's latency.
+    fn aligned_dry(&self, _interleaved: &mut [f32]) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
