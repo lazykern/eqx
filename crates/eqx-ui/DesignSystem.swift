@@ -582,6 +582,66 @@ struct WindowDragArea: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
+struct WindowFullScreenReader: NSViewRepresentable {
+    @Binding var isFullScreen: Bool
+
+    final class ObserverView: NSView {
+        var onChange: (Bool) -> Void
+        private var tokens: [NSObjectProtocol] = []
+        private weak var observedWindow: NSWindow?
+
+        init(onChange: @escaping (Bool) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard observedWindow !== window else { return }
+            tokens.forEach(NotificationCenter.default.removeObserver)
+            tokens.removeAll()
+            observedWindow = window
+            guard let w = window else { return }
+            onChange(w.styleMask.contains(.fullScreen))
+            let nc = NotificationCenter.default
+            tokens.append(nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: w, queue: .main) { [weak self] _ in
+                self?.onChange(true)
+            })
+            tokens.append(nc.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: w, queue: .main) { [weak self, weak w] _ in
+                self?.onChange(w?.styleMask.contains(.fullScreen) ?? true)
+            })
+            tokens.append(nc.addObserver(forName: NSWindow.willExitFullScreenNotification, object: w, queue: .main) { [weak self] _ in
+                self?.onChange(false)
+            })
+            tokens.append(nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: w, queue: .main) { [weak self, weak w] _ in
+                self?.onChange(w?.styleMask.contains(.fullScreen) ?? false)
+            })
+        }
+
+        deinit {
+            tokens.forEach(NotificationCenter.default.removeObserver)
+        }
+    }
+
+    func makeNSView(context: Context) -> ObserverView {
+        ObserverView { val in
+            DispatchQueue.main.async {
+                if isFullScreen != val { isFullScreen = val }
+            }
+        }
+    }
+
+    func updateNSView(_ nsView: ObserverView, context: Context) {
+        nsView.onChange = { val in
+            DispatchQueue.main.async {
+                if isFullScreen != val { isFullScreen = val }
+            }
+        }
+    }
+}
+
 struct PageTopBar<Leading: View, Trailing: View>: View {
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var trailing: () -> Trailing

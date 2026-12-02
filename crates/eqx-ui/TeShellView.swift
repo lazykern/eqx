@@ -29,6 +29,7 @@ struct TeRootView: View {
     @AppStorage("page") private var pageRaw = Page.sound.rawValue
     @AppStorage("onboarded") private var onboarded = false
     @State private var windowWidth: CGFloat = 1120
+    @State private var isFullScreen = false
     @State private var spaceKeyDown = false
     @State private var keyMonitor: Any? = nil
     @State private var presetAnchor = TeAnchorRef()
@@ -134,6 +135,7 @@ struct TeRootView: View {
                 .onAppear { windowWidth = g.size.width }
                 .onChange(of: g.size.width) { _, w in windowWidth = w }
         })
+        .background(WindowFullScreenReader(isFullScreen: $isFullScreen))
         .ignoresSafeArea(.container, edges: .top)
         .toolbar(.hidden, for: .windowToolbar)
         .preferredColorScheme(.dark)
@@ -195,7 +197,6 @@ struct TeRootView: View {
     private var topBar: some View {
         let inset: CGFloat = windowWidth < 1000 ? 18 : 24
         return HStack(spacing: 4) {
-            Color.clear.frame(width: 76, height: 1)
             Text("eqx")
                 .font(TeFont.big)
                 .foregroundStyle(TeColor.text)
@@ -250,6 +251,7 @@ struct TeRootView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.leading, 8)
         }
+        .padding(.leading, isFullScreen ? inset : 80)
         .padding(.trailing, inset)
         .frame(height: 44)
         .background(WindowDragArea())

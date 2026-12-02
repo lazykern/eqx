@@ -8,6 +8,7 @@ struct NativeRootView: View {
     @AppStorage("onboarded") private var onboarded = false
     @Environment(\.colorScheme) private var colorScheme
     @State private var windowWidth: CGFloat = 1120
+    @State private var isFullScreen = false
     @State private var keyMonitor: Any? = nil
     @State private var spaceKeyDown = false
 
@@ -71,6 +72,7 @@ struct NativeRootView: View {
                 .onAppear { windowWidth = g.size.width }
                 .onChange(of: g.size.width) { _, w in windowWidth = w }
         })
+        .background(WindowFullScreenReader(isFullScreen: $isFullScreen))
         .sheet(item: $ui.sheet) { sheet in
             NativeSheetHost(store: store, ui: ui, sheet: sheet)
         }
@@ -223,7 +225,9 @@ struct NativeRootView: View {
 
         return HStack(spacing: 8) {
             if ui.sidebarCollapsed {
-                Color.clear.frame(width: 74, height: 1)
+                if !isFullScreen {
+                    Color.clear.frame(width: 74, height: 1)
+                }
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) { ui.sidebarCollapsed = false }
                 } label: {
