@@ -1,22 +1,41 @@
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
 
 use crate::biquad::{BiquadState, ChannelMode, Coeffs};
 use crate::chain::{balance_gains, db_to_lin, EqSettings};
 
 pub const PART: usize = 256;
-pub const FFT_N: usize = PART * 2;
+const TAIL_PART: usize = 4096;
 const MAX_WAV_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IR_SECS: f64 = 10.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StagePlan {
+    size: usize,
+    offset: usize,
+    parts: usize,
+}
+
+fn stage_plan(frames: usize) -> Vec<StagePlan> {
+    let mut plan = Vec::new();
+    if frames > PART {
+        let end = frames.min(TAIL_PART);
+        plan.push(StagePlan { size: PART, offset: PART, parts: (end - PART).div_ceil(PART) });
+    }
+    if frames > TAIL_PART {
+        plan.push(StagePlan { size: TAIL_PART, offset: TAIL_PART, parts: (frames - TAIL_PART).div_ceil(TAIL_PART) });
+    }
+    plan
+}
 
 #[derive(Clone, Debug)]
 pub struct PreparedKernel {
     pub head: [f32; PART],
-    pub parts: Vec<Complex<f32>>,
-    pub num_parts: usize,
+    pub stages: Vec<Vec<Complex<f32>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -25,6 +44,7 @@ pub struct PreparedIr {
     pub sample_rate: f64,
     pub frames: usize,
     pub true_stereo: bool,
+    pub fingerprint: u64,
     pub ll: PreparedKernel,
     pub lr: Option<PreparedKernel>,
     pub rl: Option<PreparedKernel>,
@@ -33,30 +53,62 @@ pub struct PreparedIr {
 
 impl PartialEq for PreparedIr {
     fn eq(&self, other: &Self) -> bool {
-        self.path == other.path && (self.sample_rate - other.sample_rate).abs() < 0.5 && self.frames == other.frames
+        self.path == other.path
+            && (self.sample_rate - other.sample_rate).abs() < 0.5
+            && self.frames == other.frames
+            && self.fingerprint == other.fingerprint
     }
 }
 
-fn prepare_kernel(samples: &[f32], fft: &dyn Fft<f32>, scratch: &mut [Complex<f32>]) -> PreparedKernel {
+impl PreparedIr {
+    pub fn heap_bytes(&self) -> usize {
+        let kernel = |k: &PreparedKernel| {
+            std::mem::size_of::<PreparedKernel>() + k.stages.iter().map(|s| s.len() * std::mem::size_of::<Complex<f32>>()).sum::<usize>()
+        };
+        std::mem::size_of::<Self>()
+            + self.path.len()
+            + kernel(&self.ll)
+            + kernel(&self.rr)
+            + self.lr.as_ref().map_or(0, kernel)
+            + self.rl.as_ref().map_or(0, kernel)
+    }
+}
+
+fn prepare_kernel(samples: &[f32], plan: &[StagePlan], planner: &mut RealFftPlanner<f32>) -> PreparedKernel {
     let mut head = [0.0f32; PART];
     let head_len = samples.len().min(PART);
     head[..head_len].copy_from_slice(&samples[..head_len]);
-    if samples.len() <= PART {
-        return PreparedKernel { head, parts: Vec::new(), num_parts: 0 };
-    }
-    let tail = &samples[PART..];
-    let num_parts = tail.len().div_ceil(PART);
-    let mut parts = vec![Complex::new(0.0, 0.0); num_parts * FFT_N];
-    for p in 0..num_parts {
-        let start = p * PART;
-        let end = (start + PART).min(tail.len());
-        let dst = &mut parts[p * FFT_N..(p + 1) * FFT_N];
-        for (i, &v) in tail[start..end].iter().enumerate() {
-            dst[i] = Complex::new(v, 0.0);
+    let stages = plan
+        .iter()
+        .map(|st| {
+            let fft = planner.plan_fft_forward(st.size * 2);
+            let bins = st.size + 1;
+            let mut time = vec![0.0f32; st.size * 2];
+            let mut scratch = fft.make_scratch_vec();
+            let mut spectra = vec![Complex::new(0.0, 0.0); st.parts * bins];
+            for (p, dst) in spectra.chunks_exact_mut(bins).enumerate() {
+                time.fill(0.0);
+                let start = (st.offset + p * st.size).min(samples.len());
+                let end = (start + st.size).min(samples.len());
+                time[..end - start].copy_from_slice(&samples[start..end]);
+                let _ = fft.process_with_scratch(&mut time, dst, &mut scratch);
+            }
+            spectra
+        })
+        .collect();
+    PreparedKernel { head, stages }
+}
+
+fn fingerprint(channels: &[Vec<f32>]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    channels.len().hash(&mut h);
+    for c in channels {
+        c.len().hash(&mut h);
+        for v in c {
+            v.to_bits().hash(&mut h);
         }
-        fft.process_with_scratch(dst, scratch);
     }
-    PreparedKernel { head, parts, num_parts }
+    h.finish()
 }
 
 pub fn prepare_ir_channels(path: impl Into<String>, channels: &[Vec<f32>], sample_rate: f64) -> Result<Arc<PreparedIr>, String> {
@@ -67,56 +119,24 @@ pub fn prepare_ir_channels(path: impl Into<String>, channels: &[Vec<f32>], sampl
     if frames == 0 {
         return Err("IR is empty".into());
     }
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(FFT_N);
-    let mut scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
-
-    match channels.len() {
-        1 => {
-            let k = prepare_kernel(&channels[0], fft.as_ref(), &mut scratch);
-            Ok(Arc::new(PreparedIr {
-                path: path.into(),
-                sample_rate,
-                frames,
-                true_stereo: false,
-                ll: k.clone(),
-                lr: None,
-                rl: None,
-                rr: k,
-            }))
-        }
-        2 => {
-            let ll = prepare_kernel(&channels[0], fft.as_ref(), &mut scratch);
-            let rr = prepare_kernel(&channels[1], fft.as_ref(), &mut scratch);
-            Ok(Arc::new(PreparedIr {
-                path: path.into(),
-                sample_rate,
-                frames,
-                true_stereo: false,
-                ll,
-                lr: None,
-                rl: None,
-                rr,
-            }))
-        }
-        4 => {
-            let ll = prepare_kernel(&channels[0], fft.as_ref(), &mut scratch);
-            let lr = prepare_kernel(&channels[1], fft.as_ref(), &mut scratch);
-            let rl = prepare_kernel(&channels[2], fft.as_ref(), &mut scratch);
-            let rr = prepare_kernel(&channels[3], fft.as_ref(), &mut scratch);
-            Ok(Arc::new(PreparedIr {
-                path: path.into(),
-                sample_rate,
-                frames,
-                true_stereo: true,
-                ll,
-                lr: Some(lr),
-                rl: Some(rl),
-                rr,
-            }))
-        }
-        n => Err(format!("unsupported IR channel count {n}; expected 1, 2, or 4")),
+    if channels.iter().any(|c| c.len() != frames) {
+        return Err("IR channels have different lengths".into());
     }
+    let plan = stage_plan(frames);
+    let mut planner = RealFftPlanner::<f32>::new();
+    let mut prep = |c: &[f32]| prepare_kernel(c, &plan, &mut planner);
+    let fingerprint = fingerprint(channels);
+
+    let (true_stereo, ll, lr, rl, rr) = match channels.len() {
+        1 => {
+            let k = prep(&channels[0]);
+            (false, k.clone(), None, None, k)
+        }
+        2 => (false, prep(&channels[0]), None, None, prep(&channels[1])),
+        4 => (true, prep(&channels[0]), Some(prep(&channels[1])), Some(prep(&channels[2])), prep(&channels[3])),
+        n => return Err(format!("unsupported IR channel count {n}; expected 1, 2, or 4")),
+    };
+    Ok(Arc::new(PreparedIr { path: path.into(), sample_rate, frames, true_stereo, fingerprint, ll, lr, rl, rr }))
 }
 
 fn bessel_i0(x: f64) -> f64 {
@@ -132,12 +152,22 @@ fn resample_sinc(input: &[f32], from_sr: f64, to_sr: f64) -> Vec<f32> {
     if input.is_empty() || (from_sr - to_sr).abs() < 0.5 {
         return input.to_vec();
     }
-    const HALF_TAPS: isize = 16;
+    const HALF_LOBES: f64 = 16.0;
     const BETA: f64 = 8.5;
+    const WIN_RES: usize = 4096;
     let inv_i0_beta = 1.0 / bessel_i0(BETA);
+    let window: Vec<f64> = (0..=WIN_RES + 1)
+        .map(|i| {
+            let r = (i as f64 / WIN_RES as f64).min(1.0);
+            bessel_i0(BETA * (1.0 - r * r).sqrt()) * inv_i0_beta
+        })
+        .collect();
     let ratio = from_sr / to_sr;
+    let half = HALF_LOBES * ratio.max(1.0);
+    let half_taps = half.ceil() as isize;
     // Bandwidth-limit to the lower Nyquist when downsampling to prevent aliasing.
     let cutoff = (to_sr / from_sr).min(1.0) * 0.92;
+    let gain = from_sr / to_sr;
     let out_len = ((input.len() as f64) * to_sr / from_sr).round().max(1.0) as usize;
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
@@ -145,13 +175,15 @@ fn resample_sinc(input: &[f32], from_sr: f64, to_sr: f64) -> Vec<f32> {
         let center = pos.floor() as isize;
         let mut acc = 0.0f64;
         let mut norm = 0.0f64;
-        for k in (center - HALF_TAPS + 1)..=(center + HALF_TAPS) {
+        for k in (center - half_taps + 1)..=(center + half_taps) {
             let d = pos - k as f64;
-            let r = d / HALF_TAPS as f64;
-            if r.abs() >= 1.0 {
+            let r = d.abs() / half;
+            if r >= 1.0 {
                 continue;
             }
-            let w = bessel_i0(BETA * (1.0 - r * r).sqrt()) * inv_i0_beta;
+            let wf = r * WIN_RES as f64;
+            let wi = wf as usize;
+            let w = window[wi] + (window[wi + 1] - window[wi]) * (wf - wi as f64);
             let x = std::f64::consts::PI * cutoff * d;
             let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
             let coef = sinc * cutoff * w;
@@ -160,7 +192,7 @@ fn resample_sinc(input: &[f32], from_sr: f64, to_sr: f64) -> Vec<f32> {
                 acc += input[k as usize] as f64 * coef;
             }
         }
-        out.push(if norm.abs() > 1e-12 { (acc / norm) as f32 } else { 0.0 });
+        out.push(if norm.abs() > 1e-12 { (acc / norm * gain) as f32 } else { 0.0 });
     }
     out
 }
@@ -437,43 +469,150 @@ pub fn encode_wav_f32(samples: &[[f32; 2]], sample_rate: u32) -> Vec<u8> {
     out
 }
 
+fn prefault<T: Copy>(v: &mut [T]) {
+    let step = (4096 / std::mem::size_of::<T>().max(1)).max(1);
+    for i in (0..v.len()).step_by(step) {
+        unsafe { std::ptr::write_volatile(&mut v[i], v[i]) };
+    }
+}
+
+fn zeroed<T: Copy>(len: usize, zero: T) -> Vec<T> {
+    let mut v = vec![zero; len];
+    prefault(&mut v);
+    v
+}
+
+#[inline]
+fn mac(acc: &mut [Complex<f32>], x: &[Complex<f32>], h: &[Complex<f32>]) {
+    for ((a, x), h) in acc.iter_mut().zip(x).zip(h) {
+        a.re += x.re * h.re - x.im * h.im;
+        a.im += x.re * h.im + x.im * h.re;
+    }
+}
+
+struct Stage {
+    size: usize,
+    parts: usize,
+    ticks: usize,
+    tick: usize,
+    fdl_pos: usize,
+    fwd: Arc<dyn RealToComplex<f32>>,
+    inv: Arc<dyn ComplexToReal<f32>>,
+    input: [Vec<f32>; 2],
+    fdl: [Vec<Complex<f32>>; 2],
+    acc: [Vec<Complex<f32>>; 2],
+    ola: [Vec<f32>; 2],
+    time: Vec<f32>,
+}
+
+impl Stage {
+    fn new(plan: StagePlan, planner: &mut RealFftPlanner<f32>) -> Self {
+        let n = plan.size * 2;
+        let bins = plan.size + 1;
+        let zc = Complex::new(0.0f32, 0.0);
+        Self {
+            size: plan.size,
+            parts: plan.parts,
+            ticks: plan.size / PART,
+            tick: 0,
+            fdl_pos: 0,
+            fwd: planner.plan_fft_forward(n),
+            inv: planner.plan_fft_inverse(n),
+            input: [zeroed(n, 0.0), zeroed(n, 0.0)],
+            fdl: [zeroed(plan.parts * bins, zc), zeroed(plan.parts * bins, zc)],
+            acc: [zeroed(bins, zc), zeroed(bins, zc)],
+            ola: [zeroed(n, 0.0), zeroed(n, 0.0)],
+            time: zeroed(n, 0.0),
+        }
+    }
+
+    fn scratch_len(&self) -> usize {
+        self.fwd.get_scratch_len().max(self.inv.get_scratch_len())
+    }
+
+    fn mac_part(&mut self, p: usize, paths: &[(usize, usize, &[Complex<f32>])]) {
+        let bins = self.size + 1;
+        let x_off = ((self.fdl_pos + self.parts - p) % self.parts) * bins;
+        let h_off = p * bins;
+        for &(in_ch, out_ch, h) in paths {
+            mac(&mut self.acc[out_ch], &self.fdl[in_ch][x_off..x_off + bins], &h[h_off..h_off + bins]);
+        }
+    }
+
+    fn tick(&mut self, paths: &[(usize, usize, &[Complex<f32>])], scratch: &mut [Complex<f32>]) {
+        let rest = self.parts - 1;
+        let lo = 1 + rest * self.tick / self.ticks;
+        let hi = 1 + rest * (self.tick + 1) / self.ticks;
+        for p in lo..hi {
+            self.mac_part(p, paths);
+        }
+        self.tick += 1;
+        if self.tick < self.ticks {
+            return;
+        }
+        self.tick = 0;
+
+        let bins = self.size + 1;
+        let slot = self.fdl_pos * bins;
+        for ch in 0..2 {
+            self.input[ch][self.size..].fill(0.0);
+            let _ = self.fwd.process_with_scratch(&mut self.input[ch], &mut self.fdl[ch][slot..slot + bins], scratch);
+        }
+        self.mac_part(0, paths);
+
+        let scale = 1.0 / (self.size * 2) as f32;
+        for out_ch in 0..2 {
+            let acc = &mut self.acc[out_ch];
+            acc[0].im = 0.0;
+            acc[self.size].im = 0.0;
+            let _ = self.inv.process_with_scratch(acc, &mut self.time, scratch);
+            acc.fill(Complex::new(0.0, 0.0));
+            let (head, tail) = self.ola[out_ch].split_at_mut(self.size);
+            for ((o, t), y) in head.iter_mut().zip(tail.iter()).zip(&self.time[..self.size]) {
+                *o = *t + *y * scale;
+            }
+            for (o, y) in tail.iter_mut().zip(&self.time[self.size..]) {
+                *o = *y * scale;
+            }
+        }
+        self.fdl_pos = (self.fdl_pos + 1) % self.parts;
+    }
+}
+
 pub struct ConvolverState {
     ir: Arc<PreparedIr>,
-    fft: Arc<dyn Fft<f32>>,
-    ifft: Arc<dyn Fft<f32>>,
-    in_ring: [[f32; PART]; 2],
+    heads: [[f32; PART]; 4],
+    cross: bool,
+    in_ring: [[f32; 2 * PART]; 2],
     head_pos: usize,
-    block_in: [[f32; PART]; 2],
     block_pos: usize,
-    fdl: [Vec<Complex<f32>>; 2],
-    fdl_pos: usize,
-    num_parts: usize,
-    ola: [[f32; FFT_N]; 2],
-    acc: Vec<Complex<f32>>,
+    stages: Vec<Stage>,
     scratch: Vec<Complex<f32>>,
 }
 
 impl ConvolverState {
     pub fn new(ir: Arc<PreparedIr>) -> Self {
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(FFT_N);
-        let ifft = planner.plan_fft_inverse(FFT_N);
-        let num_parts = ir.ll.num_parts.max(ir.rr.num_parts);
-        let scratch_len = fft.get_inplace_scratch_len().max(ifft.get_inplace_scratch_len());
+        let mut planner = RealFftPlanner::<f32>::new();
+        let stages: Vec<Stage> = stage_plan(ir.frames).into_iter().map(|p| Stage::new(p, &mut planner)).collect();
+        let scratch_len = stages.iter().map(Stage::scratch_len).max().unwrap_or(0);
+        let rev = |k: Option<&PreparedKernel>| {
+            let mut h = [0.0f32; PART];
+            if let Some(k) = k {
+                for (d, s) in h.iter_mut().zip(k.head.iter().rev()) {
+                    *d = *s;
+                }
+            }
+            h
+        };
         Self {
+            heads: [rev(Some(&ir.ll)), rev(ir.rl.as_ref()), rev(Some(&ir.rr)), rev(ir.lr.as_ref())],
+            cross: ir.rl.is_some() || ir.lr.is_some(),
             ir,
-            fft,
-            ifft,
-            in_ring: [[0.0; PART]; 2],
+            in_ring: [[0.0; 2 * PART]; 2],
             head_pos: 0,
-            block_in: [[0.0; PART]; 2],
             block_pos: 0,
-            fdl: [vec![Complex::new(0.0, 0.0); num_parts * FFT_N], vec![Complex::new(0.0, 0.0); num_parts * FFT_N]],
-            fdl_pos: 0,
-            num_parts,
-            ola: [[0.0; FFT_N]; 2],
-            acc: vec![Complex::new(0.0, 0.0); FFT_N],
-            scratch: vec![Complex::new(0.0, 0.0); scratch_len],
+            stages,
+            scratch: zeroed(scratch_len, Complex::new(0.0, 0.0)),
         }
     }
 
@@ -482,104 +621,56 @@ impl ConvolverState {
     }
 
     #[inline]
-    fn dot_head(head: &[f32; PART], ring: &[f32; PART], pos: usize) -> f32 {
-        let first = pos + 1;
-        let tail_len = PART - first;
-        let mut acc = 0.0f32;
-        for (h, x) in head[..first].iter().zip(ring[..first].iter().rev()) {
-            acc += *h * *x;
+    fn dot_head(rev_head: &[f32; PART], window: &[f32]) -> f32 {
+        let mut acc = [0.0f32; 8];
+        for (h, x) in rev_head.as_chunks::<8>().0.iter().zip(window.as_chunks::<8>().0) {
+            for i in 0..8 {
+                acc[i] += h[i] * x[i];
+            }
         }
-        for (h, x) in head[first..].iter().zip(ring[first..].iter().rev()) {
-            acc += *h * *x;
-        }
-        let _ = tail_len;
-        acc
+        acc.iter().sum()
     }
 
     fn process_tail_block(&mut self) {
-        if self.num_parts == 0 {
-            return;
-        }
-        for ch in 0..2 {
-            let slot = &mut self.fdl[ch][self.fdl_pos * FFT_N..(self.fdl_pos + 1) * FFT_N];
-            for i in 0..PART {
-                slot[i] = Complex::new(self.block_in[ch][i], 0.0);
-            }
-            for s in &mut slot[PART..FFT_N] {
-                *s = Complex::new(0.0, 0.0);
-            }
-            self.fft.process_with_scratch(slot, &mut self.scratch);
-        }
-
-        let inv_scale = 1.0 / (FFT_N as f32);
-        for out_ch in 0..2 {
-            self.acc.fill(Complex::new(0.0, 0.0));
-            for p in 0..self.num_parts {
-                let idx = (self.fdl_pos + self.num_parts - p) % self.num_parts;
-                let off = idx * FFT_N;
-                let poff = p * FFT_N;
-                if out_ch == 0 {
-                    if p < self.ir.ll.num_parts {
-                        let x = &self.fdl[0][off..off + FFT_N];
-                        let h = &self.ir.ll.parts[poff..poff + FFT_N];
-                        for i in 0..FFT_N {
-                            self.acc[i] += x[i] * h[i];
-                        }
-                    }
-                    if let Some(rl) = &self.ir.rl && p < rl.num_parts {
-                        let x = &self.fdl[1][off..off + FFT_N];
-                        let h = &rl.parts[poff..poff + FFT_N];
-                        for i in 0..FFT_N {
-                            self.acc[i] += x[i] * h[i];
-                        }
-                    }
-                } else {
-                    if p < self.ir.rr.num_parts {
-                        let x = &self.fdl[1][off..off + FFT_N];
-                        let h = &self.ir.rr.parts[poff..poff + FFT_N];
-                        for i in 0..FFT_N {
-                            self.acc[i] += x[i] * h[i];
-                        }
-                    }
-                    if let Some(lr) = &self.ir.lr && p < lr.num_parts {
-                        let x = &self.fdl[0][off..off + FFT_N];
-                        let h = &lr.parts[poff..poff + FFT_N];
-                        for i in 0..FFT_N {
-                            self.acc[i] += x[i] * h[i];
-                        }
-                    }
+        let ir = &*self.ir;
+        for (si, stage) in self.stages.iter_mut().enumerate() {
+            let mut paths: [(usize, usize, &[Complex<f32>]); 4] = [(0, 0, &[]); 4];
+            let mut n = 0;
+            for (in_ch, out_ch, k) in [(0, 0, Some(&ir.ll)), (1, 0, ir.rl.as_ref()), (1, 1, Some(&ir.rr)), (0, 1, ir.lr.as_ref())] {
+                if let Some(k) = k {
+                    paths[n] = (in_ch, out_ch, &k.stages[si]);
+                    n += 1;
                 }
             }
-            self.ifft.process_with_scratch(&mut self.acc, &mut self.scratch);
-            for i in 0..PART {
-                self.ola[out_ch][i] = self.ola[out_ch][i + PART] + self.acc[i].re * inv_scale;
-            }
-            for i in PART..FFT_N {
-                self.ola[out_ch][i] = self.acc[i].re * inv_scale;
-            }
+            stage.tick(&paths[..n], &mut self.scratch);
         }
-        self.fdl_pos = (self.fdl_pos + 1) % self.num_parts;
     }
 
     #[inline]
     pub fn process_sample(&mut self, l: f32, r: f32) -> (f32, f32) {
-        self.in_ring[0][self.head_pos] = l;
-        self.in_ring[1][self.head_pos] = r;
+        let pos = self.head_pos;
+        self.in_ring[0][pos] = l;
+        self.in_ring[0][pos + PART] = l;
+        self.in_ring[1][pos] = r;
+        self.in_ring[1][pos + PART] = r;
+        let wl = &self.in_ring[0][pos + 1..pos + 1 + PART];
+        let wr = &self.in_ring[1][pos + 1..pos + 1 + PART];
 
-        let mut yl = Self::dot_head(&self.ir.ll.head, &self.in_ring[0], self.head_pos);
-        let mut yr = Self::dot_head(&self.ir.rr.head, &self.in_ring[1], self.head_pos);
-        if let Some(rl) = &self.ir.rl {
-            yl += Self::dot_head(&rl.head, &self.in_ring[1], self.head_pos);
-        }
-        if let Some(lr) = &self.ir.lr {
-            yr += Self::dot_head(&lr.head, &self.in_ring[0], self.head_pos);
+        let mut yl = Self::dot_head(&self.heads[0], wl);
+        let mut yr = Self::dot_head(&self.heads[2], wr);
+        if self.cross {
+            yl += Self::dot_head(&self.heads[1], wr);
+            yr += Self::dot_head(&self.heads[3], wl);
         }
 
-        if self.num_parts > 0 {
-            yl += self.ola[0][self.block_pos];
-            yr += self.ola[1][self.block_pos];
-            self.block_in[0][self.block_pos] = l;
-            self.block_in[1][self.block_pos] = r;
+        if !self.stages.is_empty() {
+            for st in &mut self.stages {
+                let i = st.tick * PART + self.block_pos;
+                yl += st.ola[0][i];
+                yr += st.ola[1][i];
+                st.input[0][i] = l;
+                st.input[1][i] = r;
+            }
             self.block_pos += 1;
             if self.block_pos == PART {
                 self.process_tail_block();
@@ -602,5 +693,202 @@ impl ConvolverState {
         self.head_pos = 0;
         self.block_pos = 0;
         self.fdl_pos = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lcg(seed: &mut u64) -> f32 {
+        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((*seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+    }
+
+    fn noise_ir(len: usize, decay_samples: f64, seed: u64) -> Vec<f32> {
+        let mut s = seed;
+        (0..len).map(|n| lcg(&mut s) * (-(n as f64) / decay_samples).exp() as f32).collect()
+    }
+
+    fn response_db(h: &[f32], sr: f64, freq: f64) -> f64 {
+        let w = std::f64::consts::TAU * freq / sr;
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (n, &v) in h.iter().enumerate() {
+            re += v as f64 * (w * n as f64).cos();
+            im -= v as f64 * (w * n as f64).sin();
+        }
+        10.0 * (re * re + im * im).log10()
+    }
+
+    fn band_power_db(h: &[f32], sr: f64) -> f64 {
+        let pts = 48;
+        let mean = (0..pts)
+            .map(|i| {
+                let f = 200.0 * (8000.0f64 / 200.0).powf(i as f64 / (pts - 1) as f64);
+                10f64.powf(response_db(h, sr, f) / 10.0)
+            })
+            .sum::<f64>()
+            / pts as f64;
+        10.0 * mean.log10()
+    }
+
+    #[test]
+    fn resampled_ir_keeps_convolution_gain() {
+        for (from, to) in [(44_100.0, 96_000.0), (44_100.0, 48_000.0), (96_000.0, 48_000.0), (192_000.0, 44_100.0)] {
+            let len = (from * 0.3) as usize;
+            let tau = from * 0.05;
+            let mut s = 1234u64;
+            let h: Vec<f32> = (0..len).map(|n| (0.4 + lcg(&mut s)) * (-(n as f64) / tau).exp() as f32).collect();
+            let out = resample_sinc(&h, from, to);
+            let dc_in = 20.0 * (h.iter().map(|&v| v as f64).sum::<f64>()).abs().log10();
+            let dc_out = 20.0 * (out.iter().map(|&v| v as f64).sum::<f64>()).abs().log10();
+            let k_in = response_db(&h, from, 1000.0);
+            let k_out = response_db(&out, to, 1000.0);
+            let bb_in = band_power_db(&h, from);
+            let bb_out = band_power_db(&out, to);
+            assert!((dc_out - dc_in).abs() < 0.2, "{from}->{to}: DC {dc_in:.2} -> {dc_out:.2} dB");
+            assert!((k_out - k_in).abs() < 0.2, "{from}->{to}: 1 kHz {k_in:.2} -> {k_out:.2} dB");
+            assert!((bb_out - bb_in).abs() < 0.2, "{from}->{to}: broadband {bb_in:.2} -> {bb_out:.2} dB");
+        }
+    }
+
+    #[test]
+    fn true_stereo_matches_direct_convolution() {
+        let frames = 17_003;
+        let chans: Vec<Vec<f32>> = (0..4)
+            .map(|c| {
+                let h = noise_ir(frames, 6000.0, 31 + c as u64);
+                let e = h.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt() as f32;
+                h.iter().map(|&v| v / e).collect()
+            })
+            .collect();
+        let ir = prepare_ir_channels("ts", &chans, 48_000.0).unwrap();
+        let mut conv = ConvolverState::new(ir);
+        let mut s = 5u64;
+        let n = 21_000;
+        let input: Vec<(f32, f32)> = (0..n).map(|_| (lcg(&mut s) * 0.5, lcg(&mut s) * 0.5)).collect();
+        let out: Vec<(f32, f32)> = input.iter().map(|&(l, r)| conv.process_sample(l, r)).collect();
+        let mut max_err = 0.0f64;
+        for t in (0..n).step_by(3) {
+            let (mut yl, mut yr) = (0.0f64, 0.0f64);
+            for k in 0..frames.min(t + 1) {
+                let (l, r) = input[t - k];
+                yl += chans[0][k] as f64 * l as f64 + chans[2][k] as f64 * r as f64;
+                yr += chans[3][k] as f64 * r as f64 + chans[1][k] as f64 * l as f64;
+            }
+            max_err = max_err.max((out[t].0 as f64 - yl).abs()).max((out[t].1 as f64 - yr).abs());
+        }
+        assert!(max_err < 2.2e-5, "max error {max_err:e}");
+    }
+
+    #[test]
+    fn delta_alignment_across_partition_boundaries() {
+        let len = 12_345;
+        for k in [0usize, 255, 256, 4095, 4096, 8191, 8192, len - 1] {
+            let mut h = vec![0.0f32; len];
+            h[k] = 1.0;
+            let ir = prepare_ir_channels("delta", &[h], 48_000.0).unwrap();
+            let mut conv = ConvolverState::new(ir);
+            for n in 0..len + 600 {
+                let x = if n == 5 { 0.75 } else { 0.0 };
+                let (yl, yr) = conv.process_sample(x, -x);
+                let want = if n == 5 + k { 0.75 } else { 0.0 };
+                assert!((yl - want).abs() < 1e-5 && (yr + want).abs() < 1e-5, "k={k} n={n} got {yl}/{yr} want {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_sparse_true_stereo_matches_direct_convolution() {
+        let frames = 131_071;
+        let positions = [0usize, 7, 200, 255, 256, 1000, 4095, 4096, 4097, 8191, 8192, 30_000, 4096 * 17 + 3, 4096 * 25, 100_000, 122_880, frames - 1];
+        let mut s = 77u64;
+        let taps: Vec<Vec<(usize, f32)>> = (0..4).map(|_| positions.iter().map(|&p| (p, lcg(&mut s) * 0.25)).collect()).collect();
+        let chans: Vec<Vec<f32>> = taps
+            .iter()
+            .map(|t| {
+                let mut h = vec![0.0f32; frames];
+                for &(p, v) in t {
+                    h[p] = v;
+                }
+                h
+            })
+            .collect();
+        let mut conv = ConvolverState::new(prepare_ir_channels("sparse", &chans, 48_000.0).unwrap());
+        let n = frames + 3000;
+        let input: Vec<(f32, f32)> = (0..n).map(|_| (lcg(&mut s) * 0.5, lcg(&mut s) * 0.5)).collect();
+        let mut max_err = 0.0f64;
+        for t in 0..n {
+            let (ol, or) = conv.process_sample(input[t].0, input[t].1);
+            let tap = |c: usize, right: bool| {
+                taps[c]
+                    .iter()
+                    .filter(|(p, _)| *p <= t)
+                    .map(|&(p, v)| {
+                        let x = input[t - p];
+                        v as f64 * if right { x.1 } else { x.0 } as f64
+                    })
+                    .sum::<f64>()
+            };
+            let yl = tap(0, false) + tap(2, true);
+            let yr = tap(3, true) + tap(1, false);
+            max_err = max_err.max((ol as f64 - yl).abs()).max((or as f64 - yr).abs());
+        }
+        assert!(max_err < 2.2e-5, "max error {max_err:e}");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_long_ir_callbacks() {
+        const BLOCK: usize = 512;
+        for sr in [48_000.0f64, 96_000.0] {
+            for channels in [2usize, 4] {
+                let frames = (sr * 10.0) as usize;
+                let chans: Vec<Vec<f32>> = (0..channels).map(|c| noise_ir(frames, sr * 2.0, 7 + c as u64)).collect();
+                let ir = prepare_ir_channels("bench", &chans, sr).unwrap();
+                let mut conv = ConvolverState::new(ir);
+                let mut seed = 99u64;
+                let input: Vec<(f32, f32)> = (0..BLOCK * 64).map(|_| (lcg(&mut seed) * 0.1, lcg(&mut seed) * 0.1)).collect();
+                let callbacks = (sr * 12.0) as usize / BLOCK;
+                let budget = BLOCK as f64 / sr;
+                let warmup = (sr * 2.0) as usize / BLOCK;
+                let (mut total, mut worst, mut worst_steady) = (0.0f64, 0.0f64, 0.0f64);
+                let mut times = Vec::with_capacity(callbacks);
+                let mut sink = 0.0f32;
+                for cb in 0..callbacks {
+                    let chunk = &input[(cb % 64) * BLOCK..(cb % 64 + 1) * BLOCK];
+                    let t = std::time::Instant::now();
+                    for &(l, r) in chunk {
+                        let (a, b) = conv.process_sample(l, r);
+                        sink += a + b;
+                    }
+                    let dt = t.elapsed().as_secs_f64();
+                    total += dt;
+                    times.push(dt);
+                    worst = worst.max(dt);
+                    if cb >= warmup {
+                        worst_steady = worst_steady.max(dt);
+                    }
+                }
+                let avg = total / callbacks as f64;
+                times.sort_by(f64::total_cmp);
+                let pct = |q: f64| times[((times.len() - 1) as f64 * q) as usize] * 1e6;
+                eprintln!(
+                    "sr={} {}: avg {:.1} us ({:.1}% RT), p99 {:.1} us, p99.9 {:.1} us, worst {:.1} us ({:.1}%), steady worst {:.1} us ({:.1}%) of {:.2} ms [{}]",
+                    sr as u32,
+                    if channels == 4 { "true-stereo" } else { "stereo     " },
+                    avg * 1e6,
+                    avg / budget * 100.0,
+                    pct(0.99),
+                    pct(0.999),
+                    worst * 1e6,
+                    worst / budget * 100.0,
+                    worst_steady * 1e6,
+                    worst_steady / budget * 100.0,
+                    budget * 1e3,
+                    sink.is_finite()
+                );
+            }
+        }
     }
 }

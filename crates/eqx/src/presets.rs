@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -207,6 +207,67 @@ pub fn delete_ir(name: &str) -> Result<(), String> {
     }
 }
 
+const IR_CACHE_MAX_ENTRIES: usize = 64;
+const IR_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Eq)]
+struct IrKey {
+    path: String,
+    sr: u32,
+    mtime_ns: u128,
+    size: u64,
+}
+
+struct IrCacheEntry {
+    key: IrKey,
+    ir: Arc<PreparedIr>,
+    bytes: usize,
+    last_used: u64,
+}
+
+struct IrCache {
+    entries: Vec<IrCacheEntry>,
+    clock: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl IrCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self { entries: Vec::new(), clock: 0, max_entries, max_bytes }
+    }
+
+    fn get(&mut self, key: &IrKey) -> Option<Arc<PreparedIr>> {
+        self.clock += 1;
+        let e = self.entries.iter_mut().find(|e| e.key == *key)?;
+        e.last_used = self.clock;
+        Some(Arc::clone(&e.ir))
+    }
+
+    fn insert(&mut self, key: IrKey, ir: Arc<PreparedIr>) {
+        self.clock += 1;
+        self.entries.retain(|e| e.key.path != key.path || e.key.sr != key.sr);
+        let bytes = ir.heap_bytes();
+        self.entries.push(IrCacheEntry { key, ir, bytes, last_used: self.clock });
+        while self.entries.len() > 1
+            && (self.entries.len() > self.max_entries || self.total_bytes() > self.max_bytes)
+            && let Some(oldest) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.last_used).map(|(i, _)| i)
+        {
+            self.entries.swap_remove(oldest);
+        }
+    }
+
+    fn total_bytes(&self) -> usize {
+        self.entries.iter().map(|e| e.bytes).sum()
+    }
+}
+
+fn ir_key(path: &Path, sr: f64) -> Option<IrKey> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_ns = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    Some(IrKey { path: path.to_string_lossy().into_owned(), sr: sr.round() as u32, mtime_ns, size: meta.len() })
+}
+
 pub fn resolve_ir(ir_path: &str, sr: f64) -> Option<Arc<PreparedIr>> {
     let trimmed = ir_path.trim();
     if trimmed.is_empty() {
@@ -214,20 +275,16 @@ pub fn resolve_ir(ir_path: &str, sr: f64) -> Option<Arc<PreparedIr>> {
     }
     let p = PathBuf::from(trimmed);
     let full = if p.is_absolute() { p } else { irs_dir().join(p) };
-    let key = (full.to_string_lossy().into_owned(), sr.round() as u32);
-    type IrCache = Mutex<HashMap<(String, u32), Arc<PreparedIr>>>;
-    static CACHE: OnceLock<IrCache> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
+    let key = ir_key(&full, sr)?;
+    static CACHE: OnceLock<Mutex<IrCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(IrCache::new(IR_CACHE_MAX_ENTRIES, IR_CACHE_MAX_BYTES)));
+    if let Ok(mut guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
     {
-        return Some(Arc::clone(hit));
+        return Some(hit);
     }
     let loaded = eqx_dsp::convolver::load_ir(&full, sr).ok()?;
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 64 {
-            guard.clear();
-        }
         guard.insert(key, Arc::clone(&loaded));
     }
     Some(loaded)
@@ -1230,5 +1287,40 @@ mod tests {
         assert!(delete_ir("../Room.wav").is_err());
         delete_ir("Room.wav").unwrap();
         assert!(list_irs().is_empty());
+    }
+
+    #[test]
+    fn ir_cache_reloads_file_edited_in_place() {
+        let path = std::env::temp_dir().join(format!("eqx-ir-cache-{}.wav", std::process::id()));
+        fs::write(&path, eqx_dsp::convolver::encode_wav_f32(&[[0.5, 0.5]; 600], 48_000)).unwrap();
+        let p = path.to_string_lossy().into_owned();
+        let a = resolve_ir(&p, 48_000.0).unwrap();
+        assert!(Arc::ptr_eq(&a, &resolve_ir(&p, 48_000.0).unwrap()));
+        fs::write(&path, eqx_dsp::convolver::encode_wav_f32(&[[0.25, -0.25]; 600], 48_000)).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        let b = resolve_ir(&p, 48_000.0).unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert!(*a != *b);
+        assert!((b.ll.head[0] - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ir_cache_evicts_least_recently_used_by_bytes() {
+        let ir = |n: &str| eqx_dsp::convolver::prepare_ir_channels(n, &[vec![0.1f32; 20_000]], 48_000.0).unwrap();
+        let key = |n: &str| IrKey { path: n.into(), sr: 48_000, mtime_ns: 1, size: 1 };
+        let one = ir("a").heap_bytes();
+        let mut cache = IrCache::new(64, one * 2 + one / 2);
+        cache.insert(key("a"), ir("a"));
+        cache.insert(key("b"), ir("b"));
+        assert!(cache.get(&key("a")).is_some());
+        cache.insert(key("c"), ir("c"));
+        assert!(cache.get(&key("b")).is_none());
+        assert!(cache.get(&key("a")).is_some() && cache.get(&key("c")).is_some());
+        assert!(cache.total_bytes() <= one * 2 + one / 2);
+        cache.insert(IrKey { mtime_ns: 2, ..key("a") }, ir("a"));
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.get(&key("a")).is_none());
     }
 }
