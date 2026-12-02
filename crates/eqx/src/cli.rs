@@ -64,9 +64,6 @@ pub enum Cmd {
     /// Headphone correction (AutoEq, ParametricEQ.txt or Equalizer APO config)
     #[command(subcommand)]
     Correction(CorrectionCmd),
-    /// Speaker correction from Spinorama (same as `correction … --speaker`)
-    #[command(subcommand)]
-    Speaker(SpeakerCmd),
     /// Manage convolution impulse response (.wav, .aiff, .irs) files
     #[command(subcommand)]
     Ir(IrCmd),
@@ -95,7 +92,7 @@ pub enum Cmd {
         reset: bool,
     },
     /// Per-app sound: switch presets automatically when an app plays or comes to the front
-    #[command(subcommand, name = "per-app", alias = "rules")]
+    #[command(subcommand, name = "per-app")]
     PerApp(AppSoundCmd),
     /// Play apps in a call (mic and sound in use) unprocessed: on, off or status
     Calls {
@@ -317,7 +314,6 @@ pub enum CompareAction {
     A,
     B,
     Off,
-    #[value(alias = "store")]
     Copy,
     With,
 }
@@ -1007,7 +1003,6 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Fx(c) => fx(&mut ctx, c),
         Cmd::Output(c) => output(&mut ctx, c),
         Cmd::Correction(c) => correction(&mut ctx, c),
-        Cmd::Speaker(c) => speaker(&mut ctx, c),
         Cmd::Ir(c) => ir_cmd(&mut ctx, c),
         Cmd::Backup(c) => backup_cmd(&mut ctx, c),
         Cmd::App(c) => app(&mut ctx, c),
@@ -2397,7 +2392,6 @@ mod tests {
         assert!(matches!(cmd(&["compare", "a", "--match"]), Cmd::Compare { action: CompareAction::A, match_loudness: true, no_match: false, .. }));
         assert!(matches!(cmd(&["compare", "off"]), Cmd::Compare { action: CompareAction::Off, .. }));
         assert!(matches!(cmd(&["compare", "copy", "b"]), Cmd::Compare { action: CompareAction::Copy, ref target, .. } if target == &["b"]));
-        assert!(matches!(cmd(&["compare", "store", "b"]), Cmd::Compare { action: CompareAction::Copy, .. }), "store stays an alias");
         assert!(matches!(cmd(&["compare", "with", "Bass", "boost", "--kind", "fx"]), Cmd::Compare { action: CompareAction::With, kind: PresetKindArg::Fx, ref target, .. } if target.len() == 2));
         assert!(matches!(cmd(&["eq", "reset"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::Eq })));
         assert!(matches!(cmd(&["eq", "reset", "--scope", "all"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::All })));
@@ -2432,7 +2426,6 @@ mod tests {
     #[test]
     fn eq_type_parses_and_labels() {
         assert!(matches!(cmd(&["per-app", "list"]), Cmd::PerApp(AppSoundCmd::List)));
-        assert!(matches!(cmd(&["rules", "rm", "com.x"]), Cmd::PerApp(AppSoundCmd::Rm { .. })), "rules stays an alias");
         assert!(matches!(cmd(&["eq", "type"]), Cmd::Eq(EqCmd::Type { eq_type: None, copy_to_parametric: false })));
         assert!(matches!(cmd(&["eq", "type", "graphic31"]), Cmd::Eq(EqCmd::Type { eq_type: Some(TypeArg::Graphic31), .. })));
         assert!(matches!(cmd(&["eq", "type", "--copy-to-parametric"]), Cmd::Eq(EqCmd::Type { copy_to_parametric: true, .. })));
@@ -2450,10 +2443,8 @@ mod tests {
         assert!(matches!(cmd(&["correction", "download-ir", "hd650", "--linear", "--rate", "44100", "--apply"]), Cmd::Correction(CorrectionCmd::DownloadIr { linear: true, rate: 44100, apply: true, .. })));
         assert!(matches!(cmd(&["correction", "export-ir", "corr.wav"]), Cmd::Correction(CorrectionCmd::ExportIr { .. })));
         assert!(matches!(cmd(&["eq", "export-ir", "eq.wav", "--with-correction"]), Cmd::Eq(EqCmd::ExportIr { with_correction: true, .. })));
-        assert!(matches!(cmd(&["speaker", "search", "genelec", "--refresh"]), Cmd::Speaker(SpeakerCmd::Search { refresh: true, .. })));
         assert!(matches!(cmd(&["correction", "search", "genelec", "--speaker"]), Cmd::Correction(CorrectionCmd::Search { speaker: true, .. })));
         assert!(matches!(cmd(&["correction", "apply", "kef", "2", "--speaker"]), Cmd::Correction(CorrectionCmd::Apply { speaker: true, .. })));
-        assert!(matches!(cmd(&["speaker", "apply", "kef", "2"]), Cmd::Speaker(SpeakerCmd::Apply { .. })));
         assert!(matches!(cmd(&["ir", "list"]), Cmd::Ir(IrCmd::List)));
         assert!(matches!(cmd(&["ir", "import", "room.aiff", "--force"]), Cmd::Ir(IrCmd::Import { force: true, .. })));
         assert!(matches!(cmd(&["ir", "rm", "room.aiff"]), Cmd::Ir(IrCmd::Rm { .. })));

@@ -476,14 +476,6 @@ fn app_sounds_path() -> std::path::PathBuf {
     config_dir().join("app_sounds.json")
 }
 
-/// Renames the pre-rename `app_rules.json` to `app_sounds.json` unless the new file already exists.
-fn migrate_app_sounds_file(dir: &std::path::Path) {
-    let (old, new) = (dir.join("app_rules.json"), dir.join("app_sounds.json"));
-    if old.exists() && !new.exists() {
-        let _ = std::fs::rename(old, new);
-    }
-}
-
 fn load_app_sounds(path: &std::path::Path) -> Vec<AppSound> {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
@@ -1714,10 +1706,7 @@ fn run_loop() -> i32 {
         hw_volume: default_output_device().map(device_has_volume).unwrap_or(true),
         front_app: None,
         active_app_sound: None,
-        app_sounds: {
-            migrate_app_sounds_file(&config_dir());
-            load_app_sounds(&app_sounds_path())
-        },
+        app_sounds: load_app_sounds(&app_sounds_path()),
         app_sound_pending: None,
         reset_loudness_requested: false,
     };
@@ -3366,21 +3355,6 @@ mod tests {
         assert_eq!(state.sync.compare, Some(Slot::B), "while comparing, the playing slot takes the preset");
         assert_eq!(state.eq_preset.as_deref(), Some("Vocal"));
         assert_eq!(state.sync.slots[0].as_ref().unwrap().settings.bands, flat.bands, "A stays the original");
-    }
-
-    #[test]
-    fn app_rules_file_is_renamed_to_app_sounds_once() {
-        let dir = std::env::temp_dir().join(format!("eqx-appsounds-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("app_rules.json"), r#"[{"bundle_id":"com.x","preset":"Vocal"}]"#).unwrap();
-        migrate_app_sounds_file(&dir);
-        assert!(!dir.join("app_rules.json").exists());
-        assert_eq!(load_app_sounds(&dir.join("app_sounds.json"))[0].bundle_id, "com.x");
-        std::fs::write(dir.join("app_rules.json"), "[]").unwrap();
-        migrate_app_sounds_file(&dir);
-        assert_eq!(load_app_sounds(&dir.join("app_sounds.json")).len(), 1, "an existing app_sounds.json wins");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

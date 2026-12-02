@@ -92,9 +92,8 @@ eqx correction  list | show [--output <name>] | use <saved> | off | forget <save
                 | adjust [--strength %] [--bass DB] [--tilt DB] [--keep-bass on|off] [--reset]
                 | search <model> | apply <model> [n] | save <model> [n] [--as <preset>]   (add --speaker for Spinorama speakers)
                 | import <ParametricEQ.txt|config.txt> [--name <name>] | export [--output <name>]
-eqx speaker     search | apply | save   (alias for eqx correction … --speaker)
 eqx app         list | vol <app> <50%|0.5> | reset <app>
-eqx per-app     (alias rules) list | add <bundle_id> [--eq <preset>] [--fx <preset>] [--trigger playing|frontmost] | rm <bundle_id>
+eqx per-app     list | add <bundle_id> [--eq <preset>] [--fx <preset>] [--trigger playing|frontmost] | rm <bundle_id>
 eqx backup      export <file.json> [--no-irs] | import <file.json> [-f]
 eqx calls       [on | off | status]
 eqx daemon      start | stop | restart | status | run | doctor | selftest | apptest
@@ -142,7 +141,7 @@ The daemon captures system audio with Core Audio process taps and a private aggr
 | `crates/eqx-ui` | SwiftUI menu bar app and editor window |
 | `justfile` / `scripts/` | Builds, signs, installs, and packages `eqx.app` (`.dmg` / `.zip`) |
 
-State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset`, `current_fx_preset`, `presets/eq/`, `presets/fx/` (legacy presets are backed up in `presets/legacy-backup/`), `corrections.json`, `correction_library.json`, `device_profiles.json`, `device_fx_profiles.json`, `apps.json`, `app_sounds.json` (renamed from `app_rules.json` on first start), `irs/`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback presets, menu bar preset order), `ui.toml` (accent, colour coding), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
+State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset`, `current_fx_preset`, `presets/eq/`, `presets/fx/` (legacy presets are backed up in `presets/legacy-backup/`), `corrections.json`, `correction_library.json`, `device_profiles.json`, `device_fx_profiles.json`, `apps.json`, `app_sounds.json`, `irs/`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback presets, menu bar preset order), `ui.toml` (accent, colour coding), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
 
 ## Development
 

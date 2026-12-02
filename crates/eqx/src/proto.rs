@@ -224,14 +224,10 @@ pub enum Request {
     },
     ResetLoudness,
     FrontApp { bundle_id: String },
-    #[serde(alias = "list_app_rules")]
     ListAppSounds,
-    #[serde(alias = "add_app_rule")]
     AddAppSound {
-        #[serde(alias = "rule")]
         sound: AppSound,
     },
-    #[serde(alias = "remove_app_rule")]
     RemoveAppSound { bundle_id: String },
 }
 
@@ -386,7 +382,7 @@ pub struct Response {
     pub irs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_units: Option<Vec<AuItem>>,
-    #[serde(default, alias = "app_rules", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_sounds: Option<Vec<AppSound>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported_text: Option<String>,
@@ -480,9 +476,9 @@ pub struct StateEvent {
     pub master_volume_db: f64,
     #[serde(default)]
     pub hw_volume: bool,
-    #[serde(default, alias = "active_rule", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_app_sound: Option<String>,
-    #[serde(default, alias = "app_rules", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_sounds: Option<Vec<AppSound>>,
 }
 
@@ -562,7 +558,7 @@ pub struct Status {
     pub master_volume_db: f64,
     #[serde(default)]
     pub hw_volume: bool,
-    #[serde(default, alias = "active_rule", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_app_sound: Option<String>,
     #[serde(default)]
     pub rev: u64,
@@ -739,19 +735,6 @@ mod tests {
             let h: EngineHealth = serde_json::from_value(serde_json::json!({"state": s})).unwrap();
             assert_eq!(serde_json::to_value(h.state).unwrap(), s);
         }
-    }
-
-    #[test]
-    fn per_app_sound_reads_the_old_rule_wire_names() {
-        assert!(matches!(serde_json::from_str(r#"{"cmd":"list_app_rules"}"#).unwrap(), Request::ListAppSounds));
-        let old: Request = serde_json::from_str(r#"{"cmd":"add_app_rule","rule":{"bundle_id":"com.x","preset":"Vocal"}}"#).unwrap();
-        assert!(matches!(old, Request::AddAppSound { sound } if sound.bundle_id == "com.x"));
-        assert!(matches!(serde_json::from_str(r#"{"cmd":"remove_app_rule","bundle_id":"com.x"}"#).unwrap(), Request::RemoveAppSound { .. }));
-        let r: Response = serde_json::from_str(r#"{"ok":true,"app_rules":[{"bundle_id":"com.x"}]}"#).unwrap();
-        assert_eq!(r.app_sounds.unwrap()[0].bundle_id, "com.x");
-        let v = serde_json::to_value(Request::AddAppSound { sound: AppSound { bundle_id: "com.x".into(), ..Default::default() } }).unwrap();
-        assert_eq!(v["cmd"], "add_app_sound");
-        assert!(v.get("sound").is_some());
     }
 
     #[test]
