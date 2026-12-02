@@ -858,17 +858,15 @@ struct NormalMenuButton<Label: View, MenuContent: View>: View {
         .contentShape(Rectangle())
         .overlay {
             GeometryReader { geo in
+                let sz = CGSize(width: max(1, geo.size.width), height: max(1, geo.size.height))
                 Menu {
                     content()
                 } label: {
-                    Rectangle()
-                        .fill(Color.clear)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .contentShape(Rectangle())
+                    Image(size: sz) { _ in }
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .frame(width: geo.size.width, height: geo.size.height)
+                .frame(width: sz.width, height: sz.height)
             }
         }
         .fixedSize(horizontal: width == nil, vertical: true)
