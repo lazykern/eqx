@@ -44,6 +44,7 @@ enum TeColor {
 
 enum TeFont {
     static var body: Font { .pixel(11) }
+    static var value: Font { .pixel(14) }
     static var big: Font { .pixel(22) }
 
     static func nsFont(size: CGFloat) -> NSFont {
@@ -719,7 +720,7 @@ private struct TeSelectAllTextField: NSViewRepresentable {
 struct TeValueControl: View {
     var displayText: String
     var editInitialText: String
-    var font: Font = TeFont.big
+    var font: Font = TeFont.value
     var color: Color
     var disabled: Bool = false
     var onBeginUndo: () -> Void

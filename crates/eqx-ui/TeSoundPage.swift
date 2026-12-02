@@ -1074,7 +1074,7 @@ struct TeParametricInspector: View {
                             }
                         )
                     } else {
-                        Text("None").font(TeFont.big).foregroundStyle(TeColor.dim)
+                        Text("None").font(TeFont.value).foregroundStyle(TeColor.dim)
                     }
                 }
 
