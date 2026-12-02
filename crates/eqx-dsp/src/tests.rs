@@ -1597,3 +1597,47 @@ fn measure_effects_pink_noise_spectrum_and_loudness() {
 
 
 
+
+#[test]
+fn auto_preamp_catches_narrow_boosts_and_does_not_sum_one_channel_bands() {
+    for q in [10.0, 20.0] {
+        let s = EqSettings { bands: vec![BandParams::new(FilterType::Peak, 1000.0, 12.0, q)], auto_preamp: true, ..Default::default() };
+        let eff = s.effective_preamp_db(SR);
+        assert!((eff + 12.0).abs() < 0.1, "Q {q}: preamp {eff}");
+    }
+    let one_side = |channel| BandParams { channel, ..BandParams::new(FilterType::Peak, 1000.0, 6.0, 1.0) };
+    let s = EqSettings { bands: vec![one_side(ChannelMode::Left), one_side(ChannelMode::Right)], auto_preamp: true, ..Default::default() };
+    let eff = s.effective_preamp_db(SR);
+    assert!((eff + 6.0).abs() < 0.1, "preamp {eff}");
+}
+
+#[test]
+fn ab_loudness_match_is_unity_for_identical_quiet_signals() {
+    let flat = EqSettings { limiter_ceiling_db: 20.0, ..Default::default() };
+    let matched = EqSettings { bypass: true, ab_loudness_match: true, ..flat.clone() };
+    let amp = 10f32.powf(-70.0 / 20.0);
+    let tone = |n: usize| -> Vec<f32> { (0..n).flat_map(|i| [amp * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / SR as f32).sin(); 2]).collect() };
+    let mut chain = Chain::new(SR);
+    chain.apply(&flat);
+    let mut warm = tone(SR as usize * 3);
+    chain.process_interleaved(&mut warm);
+    chain.apply(&matched);
+    let mut out = tone(SR as usize * 2);
+    chain.process_interleaved(&mut out);
+    let rms = |v: &[f32]| (v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    let tail = SR as usize;
+    let gain_db = 20.0 * (rms(&out[tail..]) / rms(&tone(SR as usize * 2)[tail..])).log10();
+    assert!(gain_db.abs() < 0.05, "match gain {gain_db} dB");
+}
+
+#[test]
+fn limiter_holds_true_peak_of_fs_over_4_sine_at_45_degrees() {
+    let mut chain = Chain::new(SR);
+    chain.apply(&EqSettings { limiter_ceiling_db: -1.0, ..Default::default() });
+    let mut buf: Vec<f32> = (0..SR as usize).flat_map(|i| [(std::f64::consts::FRAC_PI_2 * i as f64 + std::f64::consts::FRAC_PI_4).sin() as f32; 2]).collect();
+    chain.process_interleaved(&mut buf);
+    let mut up = crate::oversample::Upsampler4x::new();
+    let tp = buf.chunks(2).skip(SR as usize / 2).flat_map(|f| up.upsample(f[0])).fold(0f32, |m, x| m.max(x.abs()));
+    let dbtp = 20.0 * tp.log10();
+    assert!(dbtp <= -0.9, "true peak {dbtp} dBTP");
+}

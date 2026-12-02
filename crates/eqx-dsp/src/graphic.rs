@@ -29,7 +29,7 @@ const SOLVABLE_BELOW: f64 = 0.475;
 const CACHE: usize = 8;
 
 fn candidate(b: &BandParams) -> bool {
-    b.kind == FilterType::Peak && b.role.is_none() && b.enabled && b.channel == ChannelMode::Stereo
+    b.kind == FilterType::Peak && b.role.is_none()
 }
 
 fn near(v: f64, nominal: f64, tol: f64) -> bool {
@@ -37,7 +37,7 @@ fn near(v: f64, nominal: f64, tol: f64) -> bool {
 }
 
 /// Indices into `bands` of a standard 31, 15 or 10-band graphic set, one per centre in
-/// ascending order. The first matching band claims a centre; any others stay ordinary bands.
+/// ascending order, whatever their enabled state or channel routing. The first matching band claims a centre; any others stay ordinary bands.
 pub fn detect(bands: &[BandParams]) -> Option<Vec<usize>> {
     SETS.iter().find_map(|&(freqs, q)| {
         let mut picked: Vec<usize> = Vec::with_capacity(freqs.len());
@@ -69,10 +69,12 @@ pub fn standard_set_size(bands: &[BandParams]) -> Option<usize> {
 }
 
 /// The gains to run for `bands`, index for index, or None when they hold no graphic set.
+/// Only enabled Stereo bands are compensated, as if the others were absent: a disabled band
+/// contributes nothing and a one-channel band does not shape the Stereo response.
 pub fn compensated_gains(bands: &[BandParams], sample_rate: f64) -> Option<Vec<f64>> {
-    let idx = detect(bands)?;
+    let idx: Vec<usize> = detect(bands)?.into_iter().filter(|&i| bands[i].enabled && bands[i].channel == ChannelMode::Stereo).collect();
     let set: Vec<BandParams> = idx.iter().map(|&i| bands[i]).collect();
-    let solved = cached_solve(&set, sample_rate);
+    let solved = if set.is_empty() { Vec::new() } else { cached_solve(&set, sample_rate) };
     let mut gains: Vec<f64> = bands.iter().map(|b| b.gain_db).collect();
     for (&i, g) in idx.iter().zip(solved) {
         gains[i] = g;
@@ -381,8 +383,8 @@ mod tests {
             f(&mut b[4]);
             detect(&b)
         };
-        assert!(with(&|b| b.enabled = false).is_none());
-        assert!(with(&|b| b.channel = ChannelMode::Left).is_none());
+        assert!(with(&|b| b.enabled = false).is_some());
+        assert!(with(&|b| b.channel = ChannelMode::Left).is_some());
         assert!(with(&|b| b.role = BandRole::Mid).is_none());
         assert!(with(&|b| b.kind = FilterType::LowShelf).is_none());
         assert!(with(&|b| b.q = 1.0).is_none());
@@ -392,6 +394,27 @@ mod tests {
         assert!(detect(&set(&GRAPHIC_31_FREQS, 3.0, &[0.0; 31])).is_none());
         assert_eq!(detect(&set(&GRAPHIC_31_FREQS, GRAPHIC_10_Q, &[0.0; 31])).map(|v| v.len()), Some(10), "octave-Q bands on the octave centres");
         assert!(detect(&[]).is_none());
+    }
+
+    #[test]
+    fn disabled_or_routed_band_keeps_the_rest_compensated() {
+        let sum_at = |bands: &[BandParams], g: &[f64], f: f64| -> f64 { bands.iter().zip(g).filter(|(b, _)| b.enabled && b.channel == ChannelMode::Stereo).map(|(b, &x)| peak(b, x, 48_000.0).magnitude_db(f, 48_000.0)).sum() };
+        for off in [0usize, 5] {
+            for routed in [false, true] {
+                let mut bands = set(&GRAPHIC_10_FREQS, GRAPHIC_10_Q, &[6.0; 10]);
+                if routed {
+                    bands[off].channel = ChannelMode::Left;
+                } else {
+                    bands[off].enabled = false;
+                }
+                let g = compensated_gains(&bands, 48_000.0).expect("set still detected");
+                assert_eq!(g[off], 6.0);
+                for (i, b) in bands.iter().enumerate().filter(|(i, _)| *i != off) {
+                    let at = sum_at(&bands, &g, b.freq);
+                    assert!((at - 6.0).abs() < 0.05, "off {off} routed {routed} band {i}: {at}");
+                }
+            }
+        }
     }
 
     #[test]
