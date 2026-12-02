@@ -646,7 +646,7 @@ fn run_impl(no_menubar: bool, open_window: bool) -> i32 {
             return crate::launch_ui(&[]);
         }
         eprintln!("another eqx daemon is already running");
-        return 1;
+        return 0;
     }
     let worker = std::thread::spawn(|| std::process::exit(run_loop()));
     if !no_menubar {
@@ -1539,7 +1539,7 @@ fn run_loop() -> i32 {
     let _ = std::fs::create_dir_all(config_dir());
     if UnixStream::connect(&sock).is_ok() {
         eprintln!("another eqx daemon is already running");
-        return 1;
+        return 0;
     }
     let _ = std::fs::remove_file(&sock);
     let listener = match UnixListener::bind(&sock) {
