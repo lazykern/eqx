@@ -61,7 +61,37 @@ enum EffectKind: String, CaseIterable, Identifiable {
         }
     }
 
+    var category: EffectCategory {
+        switch self {
+        case .loudness, .bass, .exciter, .tube, .magicBoost: return .tone
+        case .compressor, .deEsser, .autoGain: return .dynamics
+        case .crossfeed, .widener, .reverb, .convolver: return .space
+        case .stereoUtil, .audioUnit: return .utility
+        }
+    }
+
     static let builtins: [EffectKind] = [.loudness, .bass, .compressor, .crossfeed, .widener, .exciter, .tube, .magicBoost, .deEsser, .reverb, .autoGain, .stereoUtil, .convolver]
+}
+
+enum EffectCategory: String, CaseIterable, Identifiable {
+    case tone, dynamics, space, utility
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tone: return "Tone & Harmonic"
+        case .dynamics: return "Dynamics"
+        case .space: return "Space & Stereo"
+        case .utility: return "Utility"
+        }
+    }
+
+    var kinds: [EffectKind] {
+        EffectKind.builtins.filter { $0.category == self }
+    }
+}
+
+extension EffectKind {
 
     func makeDefault() -> EffectSpec {
         switch self {
@@ -125,6 +155,43 @@ extension EffectSpec {
             return a.name
         }
         return kind.title
+    }
+
+    var summaryLine: String {
+        switch self {
+        case .AudioUnit(let a):
+            return "\(a.params.count) parameters"
+        case .Compressor(let p):
+            return String(format: "%.0f dB · %.1f:1", p.threshold_db, p.ratio)
+        case .BassEnhancer(let p):
+            return "\(pct(p.amount)) · < \(formatHz(p.freq))"
+        case .Crossfeed(let p):
+            return String(format: "%.1f dB · %@", p.level_db, formatHz(p.cutoff))
+        case .Widener(let p):
+            return "Width \(pct(p.width))"
+        case .Exciter(let p):
+            return "\(pct(p.amount)) · > \(formatHz(p.freq))"
+        case .Tube(let p):
+            return "Drive \(pct(p.drive)) · Mix \(pct(p.mix))"
+        case .Loudness(let p):
+            return "Amount \(pct(p.amount))"
+        case .MagicBoost(let p):
+            return "Boost \(pct(p.amount)) · Clarity \(pct(p.clarity))"
+        case .DeEsser(let p):
+            return String(format: "%@ · %.0f dB", formatHz(p.freq), p.threshold_db)
+        case .Reverb(let p):
+            return "Size \(pct(p.room_size)) · Mix \(pct(p.mix))"
+        case .AutoGain(let p):
+            return String(format: "%.1f LUFS", p.target_lufs)
+        case .StereoUtil(let p):
+            var tags: [String] = []
+            if p.mono { tags.append("Mono") }
+            if p.swap_lr { tags.append("Swap L/R") }
+            return tags.isEmpty ? TeFormat.balance(p.balance, compact: true) : tags.joined(separator: " · ")
+        case .Convolver(let p):
+            let name = p.ir_path.isEmpty ? "No IR" : URL(fileURLWithPath: p.ir_path).lastPathComponent
+            return "\(name) · \(pct(p.mix))"
+        }
     }
 
     var params: [EffectParam] {
