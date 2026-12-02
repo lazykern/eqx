@@ -630,10 +630,15 @@ pub fn stop_and_wait() -> Result<bool, String> {
         return Err(resp.error.unwrap_or_else(|| "daemon refused quit".into()));
     }
     drop(client);
+    wait_until_stopped().map(|()| true)
+}
+
+/// Waits until the daemon socket stops accepting connections.
+pub fn wait_until_stopped() -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if UnixStream::connect(socket_path()).is_err() {
-            return Ok(true);
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -37,11 +37,12 @@ fi
 APP_DIR="${APP_DIR:-$HOME/Applications}"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 INSTALLED_EQX="$APP_DIR/eqx.app/Contents/MacOS/eqx"
+PROBE_EQX="$A/Contents/MacOS/eqx"
 
 WAS_RUNNING=0
-if [ -x "$INSTALLED_EQX" ] && "$INSTALLED_EQX" daemon status >/dev/null 2>&1; then
+if [ -x "$PROBE_EQX" ] && "$PROBE_EQX" daemon status >/dev/null 2>&1; then
   WAS_RUNNING=1
-  "$INSTALLED_EQX" daemon stop >/dev/null 2>&1 || true
+  "$PROBE_EQX" daemon stop >/dev/null 2>&1 || true
 fi
 
 mkdir -p "$APP_DIR" "$BIN_DIR"

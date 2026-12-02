@@ -962,7 +962,10 @@ pub fn run(cli: Cli) -> i32 {
                 if ctx.json { print_json(&json!({"ok": true, "started": started})) } else { println!("{label}") }
             })
         }
-        Cmd::Daemon(DaemonCmd::Stop) => ctx.call(&Request::Quit).map(|r| ctx.show(&r, |_| println!("daemon stopped"))),
+        Cmd::Daemon(DaemonCmd::Stop) => ctx
+            .call(&Request::Quit)
+            .and_then(|r| local(crate::daemon::wait_until_stopped()).map(|()| r))
+            .map(|r| ctx.show(&r, |_| println!("daemon stopped"))),
         Cmd::Daemon(DaemonCmd::Restart { no_menubar }) => {
             local(crate::daemon::stop_and_wait()).and_then(|_| local(crate::daemon::start_background(no_menubar))).map(|_| {
                 if ctx.json { print_json(&json!({"ok": true, "restarted": true})) } else { println!("daemon restarted") }
