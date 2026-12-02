@@ -74,6 +74,8 @@ struct NativeRootView: View {
         .sheet(item: $ui.sheet) { sheet in
             NativeSheetHost(store: store, ui: ui, sheet: sheet)
         }
+        .ignoresSafeArea(.container, edges: .top)
+        .toolbar(.hidden, for: .windowToolbar)
         .onAppear {
             if !onboarded {
                 onboarded = true
@@ -127,8 +129,10 @@ struct NativeRootView: View {
                 .buttonStyle(.borderless)
                 .help("Hide Sidebar")
             }
-            .padding(.top, 10)
+            .padding(.top, 12)
             .padding(.trailing, 10)
+            .frame(height: 52)
+            .background(WindowDragArea())
 
             VStack(spacing: 2) {
                 ForEach(Page.allCases) { p in
@@ -510,6 +514,7 @@ struct NativeRootView: View {
         .padding(.leading, ui.sidebarCollapsed ? 14 : 14)
         .padding(.trailing, 12)
         .frame(height: 52)
+        .background(WindowDragArea())
     }
 
     @ViewBuilder

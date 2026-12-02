@@ -901,7 +901,13 @@ final class TeDropdownCoordinator {
         p.backgroundColor = .black
         p.hasShadow = true
         p.level = .popUpMenu
-        p.contentViewController = NSHostingController(rootView: TeDropdownListView(controller: controller))
+        p.appearance = NSAppearance(named: .darkAqua)
+        let root = TeDropdownListView(controller: controller)
+            .frame(width: panelWidth, height: panelHeight)
+        let hostView = NSHostingView(rootView: root)
+        hostView.frame = NSRect(x: 0, y: 0, width: panelWidth, height: panelHeight)
+        p.contentView = hostView
+        p.setFrame(NSRect(x: x, y: y, width: panelWidth, height: panelHeight), display: true)
         p.orderFront(nil)
         self.panel = p
 
@@ -1024,7 +1030,7 @@ private struct TeDropdownListView: View {
                 .padding(.vertical, 6)
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(controller.items.enumerated()), id: \.offset) { idx, item in
                             if item.isHeader {
                                 if item.label.isEmpty {
@@ -1083,8 +1089,20 @@ private struct TeDropdownListView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(TeColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
+    }
+}
+
+final class TeAnchorRef {
+    weak var view: NSView?
+
+    @MainActor
+    func screenRect() -> (NSRect, NSWindow?) {
+        guard let v = view, let w = v.window else { return (.zero, nil) }
+        let inWin = v.convert(v.bounds, to: nil)
+        return (w.convertToScreen(inWin), w)
     }
 }
 
@@ -1099,16 +1117,16 @@ struct TeDropdownButton<Label: View>: View {
     var onSelect: (String) -> Void
     @ViewBuilder var label: () -> Label
 
-    @State private var screenRect: NSRect = .zero
-    @State private var hostWin: NSWindow? = nil
+    @State private var anchor = TeAnchorRef()
     @State private var hovering = false
 
     var body: some View {
         Button {
             guard !disabled else { return }
+            let (rect, win) = anchor.screenRect()
             TeDropdownCoordinator.shared.show(
-                anchorRectInScreen: screenRect,
-                hostWindow: hostWin,
+                anchorRectInScreen: rect,
+                hostWindow: win,
                 title: title,
                 items: items(),
                 width: menuWidth,
@@ -1130,44 +1148,22 @@ struct TeDropdownButton<Label: View>: View {
         .opacity(disabled ? 0.45 : 1)
         .onHover { hovering = $0 }
         .help(helpText)
-        .background(TeWindowRectReader { rect, win in
-            screenRect = rect
-            hostWin = win
-        })
+        .background(TeWindowRectReader(anchor: anchor))
     }
 }
 
 struct TeWindowRectReader: NSViewRepresentable {
-    var update: (NSRect, NSWindow?) -> Void
+    var anchor: TeAnchorRef
 
     func makeNSView(context: Context) -> NSView {
         let v = RectProbeView()
-        v.onLayout = update
+        anchor.view = v
         return v
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        if let p = nsView as? RectProbeView {
-            p.onLayout = update
-            p.report()
-        }
+        anchor.view = nsView
     }
 
-    final class RectProbeView: NSView {
-        var onLayout: ((NSRect, NSWindow?) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            report()
-        }
-        override func layout() {
-            super.layout()
-            report()
-        }
-        func report() {
-            guard let window else { return }
-            let inWin = convert(bounds, to: nil)
-            let onScreen = window.convertToScreen(inWin)
-            onLayout?(onScreen, window)
-        }
-    }
+    final class RectProbeView: NSView {}
 }
