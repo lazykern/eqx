@@ -639,6 +639,49 @@ fn approach(cur: &mut f64, target: f64, a: f64) {
     }
 }
 
+const DELAY_SLEW: f64 = 0.25;
+
+#[inline]
+fn glide_delay(cur: &mut f64, target: f64, a: f64) {
+    let d = target - *cur;
+    if d.abs() < 1e-6 {
+        *cur = target;
+    } else {
+        *cur += (d * a).clamp(-DELAY_SLEW, DELAY_SLEW);
+    }
+}
+
+#[inline]
+fn tap(buf: &[f32], pos: usize, delay: f64) -> f32 {
+    let n = buf.len();
+    let i = delay as usize;
+    let fr = (delay - i as f64) as f32;
+    let a = buf[(pos + n - i) % n];
+    let b = buf[(pos + 2 * n - i - 1) % n];
+    a + (b - a) * fr
+}
+
+fn bilinear1(b1: f64, b0: f64, a1: f64, a0: f64, sr: f64) -> Coeffs {
+    let k = 2.0 * sr;
+    let n = a1 * k + a0;
+    Coeffs { b0: (b1 * k + b0) / n, b1: (b0 - b1 * k) / n, b2: 0.0, a1: (a0 - a1 * k) / n, a2: 0.0 }
+}
+
+/// bs2b-style crossfeed: `out_l = K·(l + x·(LP(r)·z^-d − LP(l)·z^-d/2))` with first-order `LP` and shelf `K`.
+/// `x = g/(1+g)` keeps the low-frequency cross/direct ratio at `g`; `K` splits the unavoidable mono vs
+/// hard-panned level difference evenly. `delay_ms` is the total low-frequency interaural delay, so the
+/// lowpass's own group delay counts toward it.
+fn crossfeed_design(c: &CrossfeedParams, sr: f64) -> (Coeffs, Coeffs, f64, f64) {
+    let g = 10f64.powf(c.level_db / 20.0);
+    let x = g / (1.0 + g);
+    let wc = 2.0 * sr * (std::f64::consts::PI * c.cutoff.clamp(10.0, sr * 0.45) / sr).tan();
+    let a = ((1.0 - x).powi(2) + x * x).sqrt();
+    let lp = bilinear1(0.0, wc, 1.0, wc, sr);
+    let shelf = bilinear1(1.0, a.powf(0.25) * wc, 1.0, a.powf(0.75) * wc, sr);
+    let delay = ((c.delay_ms * 0.001 - 1.0 / wc).max(0.0) * sr).min(250.0);
+    (lp, shelf, g, delay)
+}
+
 pub(crate) fn smooth_alpha(sr: f64) -> f64 {
     1.0 - (-1.0 / (0.005 * sr.max(1000.0))).exp()
 }
@@ -646,6 +689,7 @@ pub(crate) fn smooth_alpha(sr: f64) -> f64 {
 pub struct CompState {
     p: CompressorParams,
     env: f64,
+    env_rms: bool,
     att: f64,
     rel: f64,
     sm: f64,
@@ -699,7 +743,8 @@ pub struct CrossState {
     delay_l: [f32; 256],
     delay_r: [f32; 256],
     pos: usize,
-    delay_len: usize,
+    delay: f64,
+    t_delay: f64,
 }
 
 pub struct WideState {
@@ -738,6 +783,7 @@ pub struct TubeState {
     os: [Oversampler; 2],
     dc_x: [f32; 2],
     dc_y: [f32; 2],
+    dc_pole: f32,
     tone_lp: [BiquadState; 2],
     c_tone: Coeffs,
     t_tone: Coeffs,
@@ -860,6 +906,7 @@ pub struct ReverbState {
     pre_r: Vec<f32>,
     pre_pos: usize,
     pre_len: usize,
+    pre: f64,
     sm: f64,
     room_size: f64,
     damping: f64,
@@ -898,6 +945,7 @@ impl ReverbState {
             pre_r: vec![0.0; max_pre],
             pre_pos: 0,
             pre_len,
+            pre: pre_len as f64,
             sm,
             room_size: p.room_size,
             damping: p.damping,
@@ -921,6 +969,8 @@ pub struct AutoGainState {
     c_hs: Coeffs,
     c_hp: Coeffs,
     power: f64,
+    short: f64,
+    peak: f64,
     gain_db: f64,
     sm: f64,
 }
@@ -933,6 +983,8 @@ pub struct StereoUtilState {
     pos: usize,
     delay_l_samples: usize,
     delay_r_samples: usize,
+    delay_l: f64,
+    delay_r: f64,
     mono_mix: f64,
     swap_mix: f64,
     inv_l_sign: f64,
@@ -1021,6 +1073,7 @@ impl EffectState {
             EffectSpec::Compressor(c) => EffectState::Compressor(CompState {
                 p: *c,
                 env: 0.0,
+                env_rms: c.rms_mode,
                 att: coef(c.attack_ms, sr),
                 rel: coef(c.release_ms, sr),
                 sm,
@@ -1059,23 +1112,23 @@ impl EffectState {
                 listen_mix: if c.listen { 1.0 } else { 0.0 },
             }),
             EffectSpec::Crossfeed(c) => {
-                let g = 10f64.powf(c.level_db / 20.0);
-                let comp_db = -10.0 * (1.0 + g * g).log10();
+                let (c_lp, c_comp, g, delay) = crossfeed_design(c, sr);
                 EffectState::Crossfeed(CrossState {
                     p: *c,
                     lp: Default::default(),
-                    c_lp: lp(c.cutoff, sr),
-                    t_lp: lp(c.cutoff, sr),
+                    c_lp,
+                    t_lp: c_lp,
                     comp_ls: Default::default(),
-                    c_comp: ls(c.cutoff, comp_db, sr),
-                    t_comp: ls(c.cutoff, comp_db, sr),
+                    c_comp,
+                    t_comp: c_comp,
                     gain: g,
                     t_gain: g,
                     sm,
                     delay_l: [0.0; 256],
                     delay_r: [0.0; 256],
                     pos: 0,
-                    delay_len: ((c.delay_ms * 0.001 * sr).round() as usize).clamp(0, 255),
+                    delay,
+                    t_delay: delay,
                 })
             }
             EffectSpec::Widener(c) => EffectState::Widener(WideState {
@@ -1112,6 +1165,7 @@ impl EffectState {
                 os: oversamplers(factor),
                 dc_x: [0.0; 2],
                 dc_y: [0.0; 2],
+                dc_pole: (-2.0 * std::f64::consts::PI * 7.0 / sr).exp() as f32,
                 tone_lp: Default::default(),
                 c_tone: hs(6500.0, (c.tone - 1.0) * 6.0, sr),
                 t_tone: hs(6500.0, (c.tone - 1.0) * 6.0, sr),
@@ -1188,6 +1242,8 @@ impl EffectState {
                 c_hs: Coeffs::design(&BandParams::new(FilterType::HighShelf, 1680.0, 4.0, std::f64::consts::FRAC_1_SQRT_2), sr),
                 c_hp: Coeffs::design(&BandParams::new(FilterType::HighPass, 38.0, 0.0, 0.5), sr),
                 power: 10f64.powf(c.target_lufs / 10.0),
+                short: 10f64.powf(c.target_lufs / 10.0),
+                peak: 0.0,
                 gain_db: 0.0,
                 sm,
             }),
@@ -1199,6 +1255,8 @@ impl EffectState {
                 pos: 0,
                 delay_l_samples: ((c.delay_l_ms * 0.001 * sr).round() as usize).clamp(0, 4095),
                 delay_r_samples: ((c.delay_r_ms * 0.001 * sr).round() as usize).clamp(0, 4095),
+                delay_l: ((c.delay_l_ms * 0.001 * sr).round()).clamp(0.0, 4095.0),
+                delay_r: ((c.delay_r_ms * 0.001 * sr).round()).clamp(0.0, 4095.0),
                 mono_mix: if c.mono { 1.0 } else { 0.0 },
                 swap_mix: if c.swap_lr { 1.0 } else { 0.0 },
                 inv_l_sign: if c.invert_l { -1.0 } else { 1.0 },
@@ -1238,11 +1296,7 @@ impl EffectState {
             }
             (EffectState::Crossfeed(s), EffectSpec::Crossfeed(c)) => {
                 s.p = *c;
-                s.t_lp = lp(c.cutoff, sr);
-                let g = 10f64.powf(c.level_db / 20.0);
-                s.t_gain = g;
-                s.t_comp = ls(c.cutoff, -10.0 * (1.0 + g * g).log10(), sr);
-                s.delay_len = ((c.delay_ms * 0.001 * sr).round() as usize).clamp(0, 255);
+                (s.t_lp, s.t_comp, s.t_gain, s.t_delay) = crossfeed_design(c, sr);
                 true
             }
             (EffectState::Widener(s), EffectSpec::Widener(c)) => {
@@ -1400,6 +1454,10 @@ impl EffectState {
                     dl = s.sc_lp[0].process(&s.c_sc_lp, dl);
                     dr = s.sc_lp[1].process(&s.c_sc_lp, dr);
                 }
+                if s.env_rms != s.p.rms_mode {
+                    s.env = if s.p.rms_mode { s.env * s.env } else { s.env.sqrt() };
+                    s.env_rms = s.p.rms_mode;
+                }
                 let level_db = if s.p.rms_mode {
                     let sq = 0.5 * ((dl as f64).powi(2) + (dr as f64).powi(2));
                     s.env = if sq > s.env { s.env + (sq - s.env) * (1.0 - s.att) } else { s.env * s.rel + sq * (1.0 - s.rel) };
@@ -1462,16 +1520,16 @@ impl EffectState {
                 s.c_lp.glide_to(&s.t_lp, s.sm, EPS);
                 s.c_comp.glide_to(&s.t_comp, s.sm, EPS);
                 approach(&mut s.gain, s.t_gain, s.sm);
-                let fl = s.lp[0].process(&s.c_lp, l);
-                let fr = s.lp[1].process(&s.c_lp, r);
-                let rd = (s.pos + 256 - s.delay_len) & 255;
-                let dl = s.delay_l[rd];
-                let dr = s.delay_r[rd];
-                s.delay_l[s.pos] = fl;
-                s.delay_r[s.pos] = fr;
+                glide_delay(&mut s.delay, s.t_delay, s.sm);
+                s.delay_l[s.pos] = s.lp[0].process(&s.c_lp, l);
+                s.delay_r[s.pos] = s.lp[1].process(&s.c_lp, r);
+                let own_l = tap(&s.delay_l, s.pos, 0.5 * s.delay);
+                let own_r = tap(&s.delay_r, s.pos, 0.5 * s.delay);
+                let cross_l = tap(&s.delay_l, s.pos, s.delay);
+                let cross_r = tap(&s.delay_r, s.pos, s.delay);
                 s.pos = (s.pos + 1) & 255;
-                let g = s.gain as f32;
-                (s.comp_ls[0].process(&s.c_comp, l + g * dr), s.comp_ls[1].process(&s.c_comp, r + g * dl))
+                let x = (s.gain / (1.0 + s.gain)) as f32;
+                (s.comp_ls[0].process(&s.c_comp, l + x * (cross_r - own_l)), s.comp_ls[1].process(&s.c_comp, r + x * (cross_l - own_r)))
             }
             EffectState::Widener(s) => {
                 approach(&mut s.width, s.p.width, s.sm);
@@ -1537,7 +1595,7 @@ impl EffectState {
                 let mut out = [l, r];
                 for ch in 0..2 {
                     let (shaped, x) = s.os[ch].process(out[ch], out[ch], |x| ((x * g + bias).tanh() - bias_off) * norm / g);
-                    let dc = shaped - s.dc_x[ch] + 0.999 * s.dc_y[ch];
+                    let dc = shaped - s.dc_x[ch] + s.dc_pole * s.dc_y[ch];
                     s.dc_x[ch] = shaped;
                     s.dc_y[ch] = dc;
                     let toned = s.tone_lp[ch].process(&s.c_tone, dc);
@@ -1618,13 +1676,12 @@ impl EffectState {
                 approach(&mut s.mix, s.p.mix, s.sm);
                 s.c_hp.glide_to(&s.t_hp, s.sm, EPS);
                 s.c_lp.glide_to(&s.t_lp, s.sm, EPS);
-                let cap = s.pre_l.len();
-                let rd = (s.pre_pos + cap - s.pre_len) % cap;
-                let pl = s.pre_l[rd];
-                let pr = s.pre_r[rd];
+                glide_delay(&mut s.pre, s.pre_len as f64, s.sm);
                 s.pre_l[s.pre_pos] = l;
                 s.pre_r[s.pre_pos] = r;
-                s.pre_pos = (s.pre_pos + 1) % cap;
+                let pl = tap(&s.pre_l, s.pre_pos, s.pre);
+                let pr = tap(&s.pre_r, s.pre_pos, s.pre);
+                s.pre_pos = (s.pre_pos + 1) % s.pre_l.len();
 
                 let in_l = pl * 0.015 + pr * 0.005;
                 let in_r = pr * 0.015 + pl * 0.005;
@@ -1664,15 +1721,19 @@ impl EffectState {
                 let kl = s.k_hp[0].process(&s.c_hp, s.k_hs[0].process(&s.c_hs, l));
                 let kr = s.k_hp[1].process(&s.c_hp, s.k_hs[1].process(&s.c_hs, r));
                 let ms = 0.5 * ((kl as f64).powi(2) + (kr as f64).powi(2));
-                let silence_lin = 10f64.powf(s.p.silence_db / 10.0);
-                if ms > silence_lin {
-                    let tau = 2.0 - s.p.speed * 1.6;
-                    let alpha = 1.0 - (-1.0 / (tau.max(0.1) * s.sr)).exp();
-                    s.power += (ms - s.power) * alpha;
+                s.short += (ms - s.short) * (1.0 - coef(400.0, s.sr));
+                let silence = 10f64.powf(s.p.silence_db / 10.0);
+                if s.short > silence && (s.short > s.power || ms > silence) {
+                    let tau_ms = if s.short > s.power { 50.0 } else { (2.0 - s.p.speed * 1.6) * 1000.0 };
+                    s.power += (s.short - s.power) * (1.0 - coef(tau_ms, s.sr));
                 }
                 let lufs = 10.0 * s.power.max(1e-9).log10() - 0.691;
                 let desired = (s.p.target_lufs - lufs).clamp(-s.p.max_cut_db, s.p.max_boost_db);
-                approach(&mut s.gain_db, desired, s.sm * 0.05);
+                let rate = if desired < s.gain_db { s.sm } else { s.sm * 0.05 };
+                approach(&mut s.gain_db, desired, rate);
+                let pk = l.abs().max(r.abs()) as f64;
+                s.peak = if pk > s.peak { pk } else { s.peak * coef(1000.0, s.sr) };
+                s.gain_db = s.gain_db.min(-20.0 * s.peak.max(1e-9).log10());
                 let g = 10f64.powf(s.gain_db / 20.0) as f32;
                 (l * g, r * g)
             }
@@ -1684,12 +1745,12 @@ impl EffectState {
                 approach(&mut s.balance, s.p.balance, s.sm);
                 approach(&mut s.mid_gain, 10f64.powf(s.p.mid_db / 20.0), s.sm);
                 approach(&mut s.side_gain, 10f64.powf(s.p.side_db / 20.0), s.sm);
-                let rdl = (s.pos + 4096 - s.delay_l_samples) & 4095;
-                let rdr = (s.pos + 4096 - s.delay_r_samples) & 4095;
+                glide_delay(&mut s.delay_l, s.delay_l_samples as f64, s.sm);
+                glide_delay(&mut s.delay_r, s.delay_r_samples as f64, s.sm);
                 s.dl[s.pos] = l;
                 s.dr[s.pos] = r;
-                let xl = s.dl[rdl];
-                let xr = s.dr[rdr];
+                let xl = tap(&s.dl, s.pos, s.delay_l);
+                let xr = tap(&s.dr, s.pos, s.delay_r);
                 s.pos = (s.pos + 1) & 4095;
                 let sw = s.swap_mix as f32;
                 let sl = xl * (1.0 - sw) + xr * sw;

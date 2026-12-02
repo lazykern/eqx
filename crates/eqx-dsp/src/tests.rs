@@ -1594,5 +1594,154 @@ fn measure_effects_pink_noise_spectrum_and_loudness() {
     }
 }
 
+#[test]
+fn crossfeed_with_zero_delay_feeds_across_immediately() {
+    let mut st = EffectState::new(&EffectSpec::Crossfeed(CrossfeedParams { delay_ms: 0.0, ..Default::default() }), SR);
+    let out: Vec<f32> = (0..300).map(|i| st.process(0.0, if i == 0 { 1.0 } else { 0.0 }).0).collect();
+    assert!(out[0] > 0.01, "cross path silent at sample 0: {}", out[0]);
+    assert!(out[256].abs() < out[0] * 0.01, "late echo at 256: {} vs {}", out[256], out[0]);
+}
+
+fn crossfeed_response_db(p: CrossfeedParams) -> Vec<(f64, f64, f64)> {
+    let n = 1 << 15;
+    let impulse = |l: f32, r: f32| {
+        let mut st = EffectState::new(&EffectSpec::Crossfeed(p), SR);
+        (0..n).map(|i| if i == 0 { st.process(l, r) } else { st.process(0.0, 0.0) }).collect::<Vec<_>>()
+    };
+    let power = |h: &[(f32, f32)], ch: usize, f: f64| {
+        let w = 2.0 * std::f64::consts::PI * f / SR;
+        let (re, im) = h.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, s)| {
+            let x = if ch == 0 { s.0 } else { s.1 } as f64;
+            (re + x * (w * i as f64).cos(), im - x * (w * i as f64).sin())
+        });
+        re * re + im * im
+    };
+    let mono = impulse(1.0, 1.0);
+    let panned = impulse(1.0, 0.0);
+    (0..=60)
+        .map(|k| {
+            let f = 20.0 * 1000f64.powf(k as f64 / 60.0);
+            (f, 10.0 * power(&mono, 0, f).log10(), 10.0 * (power(&panned, 0, f) + power(&panned, 1, f)).log10())
+        })
+        .collect()
+}
+
+#[test]
+fn crossfeed_mono_and_hard_panned_power_stay_flat() {
+    let cases = [
+        ("default", CrossfeedParams::default(), 1.5),
+        ("max feed", CrossfeedParams { level_db: 0.0, ..Default::default() }, 1.55),
+        ("min feed", CrossfeedParams { level_db: -20.0, ..Default::default() }, 1.5),
+        ("low cutoff", CrossfeedParams { level_db: 0.0, cutoff: 200.0, ..Default::default() }, 1.55),
+    ];
+    for (name, p, tol) in cases {
+        for (f, mono, power) in crossfeed_response_db(p) {
+            assert!(mono.abs() <= tol, "{name}: mono {mono:.2} dB at {f:.0} Hz");
+            assert!(power.abs() <= tol, "{name}: hard-panned power {power:.2} dB at {f:.0} Hz");
+        }
+    }
+}
+
+#[test]
+fn compressor_rms_toggle_does_not_step_the_gain() {
+    let mut chain = Chain::new(SR);
+    let base = CompressorParams { threshold_db: -40.0, ratio: 4.0, ..Default::default() };
+    let settings = |rms_mode| EqSettings { effects: vec![EffectSpec::Compressor(CompressorParams { rms_mode, ..base })], limiter_ceiling_db: 20.0, ..Default::default() };
+    let input = sine_stereo(1000.0, 0.2, 0.2, 1.0);
+    let half = input.len() / 2;
+    let mut out = input.clone();
+    chain.apply(&settings(false));
+    chain.process_interleaved(&mut out[..half]);
+    chain.apply(&settings(true));
+    chain.process_interleaved(&mut out[half..]);
+    let lat = chain.latency_samples();
+    let fi = input.as_chunks::<2>().0;
+    let fo = out.as_chunks::<2>().0;
+    let toggle = half / 2;
+    let gains: Vec<f64> = (toggle - 2000..toggle + 4000)
+        .filter(|&i| fi[i][0].abs() > 0.1)
+        .map(|i| 20.0 * ((fo[i + lat][0] / fi[i][0]).abs() as f64).log10())
+        .collect();
+    let worst = gains.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+    assert!(worst < 1.0, "gain stepped {worst:.2} dB at the RMS toggle");
+}
+
+#[test]
+fn autogain_does_not_overshoot_when_loudness_jumps() {
+    let quiet = sine_stereo(1000.0, 0.02, 0.02, 10.0);
+    let loud = sine_stereo(1000.0, 0.5, 0.5, 1.0);
+    let jump = quiet.len() / 2;
+    let mut buf = [quiet, loud].concat();
+    run_effect(EffectSpec::AutoGain(AutoGainParams::default()), &mut buf);
+    let lat = Chain::new(SR).latency_samples();
+    let f = buf.as_chunks::<2>().0;
+    let before = f[jump - 4800..jump].iter().map(|s| s[0].abs()).fold(0.0, f32::max);
+    assert!(before > 0.02 * 2.5, "quiet tone not boosted: {before}");
+    let after = f[jump + lat + (0.02 * SR) as usize..].iter().map(|s| s[0].abs().max(s[1].abs())).fold(0.0, f32::max);
+    assert!(after <= 1.0 + 1e-6, "output peak {after} after the jump");
+}
+
+#[test]
+fn autogain_holds_its_gain_through_silence() {
+    let tone = sine_stereo(1000.0, 0.25, 0.25, 5.0);
+    let gap = vec![0.0f32; (2.0 * SR) as usize * 2];
+    let mut buf = [tone.clone(), gap.clone(), tone].concat();
+    run_effect(EffectSpec::AutoGain(AutoGainParams::default()), &mut buf);
+    let lat = Chain::new(SR).latency_samples();
+    let f = buf.as_chunks::<2>().0;
+    let peak = |r: std::ops::Range<usize>| f[r].iter().map(|s| s[0].abs()).fold(0.0, f32::max);
+    let end = (5.0 * SR) as usize + lat;
+    let restart = end + gap.len() / 2;
+    let ms = |t: f64| (t * SR) as usize;
+    let drift = 20.0 * (peak(restart + ms(0.05)..restart + ms(0.15)) / peak(end - ms(0.1)..end)).log10();
+    assert!(drift.abs() < 1.0, "gain drifted {drift:.2} dB across 2 s of silence");
+}
+
+fn delay_sweep_steps(spec: impl Fn(f64) -> EffectSpec, values: &[f64]) -> (f32, f32) {
+    let natural = values
+        .iter()
+        .map(|&v| {
+            let mut buf = sine_stereo(1000.0, 0.5, 0.3, 0.2);
+            let mut chain = Chain::new(SR);
+            chain.apply(&EqSettings { effects: vec![spec(v)], limiter_ceiling_db: 20.0, ..Default::default() });
+            chain.process_interleaved(&mut buf);
+            max_step(&buf, 4800..9600)
+        })
+        .fold(0.0, f32::max);
+    let mut buf = sine_stereo(1000.0, 0.5, 0.3, 0.1 * values.len() as f64);
+    let mut chain = Chain::new(SR);
+    for (i, block) in buf.chunks_mut(9600).enumerate() {
+        chain.apply(&EqSettings { effects: vec![spec(values[i % values.len()])], limiter_ceiling_db: 20.0, ..Default::default() });
+        chain.process_interleaved(block);
+    }
+    (max_step(&buf, 2400..buf.len() / 2), natural)
+}
+
+#[test]
+fn delay_changes_glide_without_clicks() {
+    let (swept, natural) = delay_sweep_steps(|v| EffectSpec::StereoUtil(StereoUtilParams { delay_l_ms: v, delay_r_ms: 20.0 - v, ..Default::default() }), &[0.0, 20.0, 3.0, 12.5, 0.0, 7.3]);
+    assert!(swept <= natural * 1.5, "StereoUtil step {swept} vs natural {natural}");
+    let (swept, natural) = delay_sweep_steps(|v| EffectSpec::Crossfeed(CrossfeedParams { level_db: 0.0, cutoff: 2000.0, delay_ms: v, ..Default::default() }), &[0.0, 1.0, 0.2, 0.8, 0.0]);
+    assert!(swept <= natural * 1.5, "Crossfeed step {swept} vs natural {natural}");
+}
+
+#[test]
+fn tube_dc_blocker_corner_is_sample_rate_independent() {
+    let level = |sr: f64| {
+        let mut st = EffectState::new(&EffectSpec::Tube(TubeParams { drive: 0.0, mix: 1.0, bias: 0.0, tone: 1.0, ..Default::default() }), sr);
+        let n = (2.0 * sr) as usize;
+        let out: Vec<f64> = (0..n)
+            .map(|i| {
+                let x = 0.1 * (2.0 * std::f64::consts::PI * 20.0 * i as f64 / sr).sin() as f32;
+                st.process(x, x).0 as f64
+            })
+            .collect();
+        let tail = &out[n / 2..];
+        20.0 * ((tail.iter().map(|x| x * x).sum::<f64>() / tail.len() as f64).sqrt() / (0.1 / 2f64.sqrt())).log10()
+    };
+    let (a, b) = (level(44_100.0), level(192_000.0));
+    assert!(a > -1.0 && (a - b).abs() < 0.2, "20 Hz through tube: {a:.2} dB at 44.1k, {b:.2} dB at 192k");
+}
+
 
 
