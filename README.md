@@ -94,7 +94,7 @@ eqx correction  list | show [--output <name>] | use <saved> | off | forget <save
                 | import <ParametricEQ.txt|config.txt> [--name <name>] | export [--output <name>]
 eqx speaker     search | apply | save   (alias for eqx correction … --speaker)
 eqx app         list | vol <app> <50%|0.5> | reset <app>
-eqx rules       list | add <bundle_id> [--eq <preset>] [--fx <preset>] [--trigger playing|frontmost] | rm <bundle_id>
+eqx rules       (per-app sound, alias per-app) list | add <bundle_id> [--eq <preset>] [--fx <preset>] [--trigger playing|frontmost] | rm <bundle_id>
 eqx backup      export <file.json> [--no-irs] | import <file.json> [-f]
 eqx calls       [on | off | status]
 eqx daemon      start | stop | restart | status | run | doctor | selftest | apptest

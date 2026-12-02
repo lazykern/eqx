@@ -94,8 +94,8 @@ pub enum Cmd {
         #[arg(long)]
         reset: bool,
     },
-    /// Automatic preset switching rules per app
-    #[command(subcommand)]
+    /// Per-app sound: switch presets automatically when an app plays or comes to the front
+    #[command(subcommand, alias = "per-app")]
     Rules(RulesCmd),
     /// Play apps in a call (mic and sound in use) unprocessed: on, off or status
     Calls {
@@ -2099,7 +2099,7 @@ fn rules(ctx: &mut Ctx, cmd: &RulesCmd) -> Result<(), Fail> {
             ctx.show(&r, |r| {
                 let list = r.app_rules.as_deref().unwrap_or(&[]);
                 if list.is_empty() {
-                    println!("no app rules");
+                    println!("no per-app sound set");
                 } else {
                     for rule in list {
                         let trig = match rule.trigger {
@@ -2129,12 +2129,12 @@ fn rules(ctx: &mut Ctx, cmd: &RulesCmd) -> Result<(), Fail> {
                 },
             };
             let r = ctx.call(&Request::AddAppRule { rule })?;
-            ctx.show(&r, |_| println!("rule saved for {bundle_id}"));
+            ctx.show(&r, |_| println!("per-app sound saved for {bundle_id}"));
             Ok(())
         }
         RulesCmd::Rm { bundle_id } => {
             let r = ctx.call(&Request::RemoveAppRule { bundle_id: bundle_id.clone() })?;
-            ctx.show(&r, |_| println!("rule removed for {bundle_id}"));
+            ctx.show(&r, |_| println!("per-app sound removed for {bundle_id}"));
             Ok(())
         }
     }

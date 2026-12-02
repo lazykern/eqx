@@ -212,12 +212,12 @@ struct NormalAppsPage: View {
 
     private var appRulesSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            NormalSectionHeader("App preset rules")
+            NormalSectionHeader("Per-app sound")
                 .padding(.horizontal, 10)
 
             if store.appRules.isEmpty {
                 HStack {
-                    Text("No app preset rules yet. Automatically switch presets when an app plays or becomes frontmost.")
+                    Text("No per-app sound yet. Switch presets automatically when an app plays or comes to the front.")
                         .font(NormalFont.body)
                         .foregroundStyle(NormalColor.dim)
                     Spacer()
@@ -261,7 +261,7 @@ struct NormalAppsPage: View {
                 NormalButton(title: "Remove", small: true) {
                     store.removeAppRule(bundleId: rule.bundle_id)
                 }
-                .accessibilityLabel("Remove rule for \(resolved.name)")
+                .accessibilityLabel("Remove per-app sound for \(resolved.name)")
             }
 
             if narrow {
@@ -366,7 +366,7 @@ struct NormalAppsPage: View {
                 color: matched != nil ? NormalColor.text : NormalColor.mid
             )
         }
-        .accessibilityLabel("Choose app for rule")
+        .accessibilityLabel("Choose app")
         .accessibilityValue(matched?.label ?? "None")
     }
 
@@ -422,13 +422,13 @@ struct NormalAppsPage: View {
                 )
             }
         }
-        .accessibilityLabel(kind == .fx ? "Rule effect preset" : "Rule EQ preset")
+        .accessibilityLabel(kind == .fx ? "Effect preset for app" : "EQ preset for app")
         .accessibilityValue(current ?? "None")
     }
 
     private var ruleTriggerMenu: some View {
         let label = ruleTrigger == .frontmost ? "Frontmost" : "Playing"
-        return NormalMenuButton(width: 96, small: true, helpText: "When this rule should activate") {
+        return NormalMenuButton(width: 96, small: true, helpText: "When this app's sound switches in") {
             NormalMenuOption(title: "Playing", isSelected: ruleTrigger == .playing) {
                 ruleTrigger = .playing
             }
@@ -442,7 +442,7 @@ struct NormalAppsPage: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
-        .accessibilityLabel("Rule trigger")
+        .accessibilityLabel("When to switch")
         .accessibilityValue(label)
     }
 
@@ -459,7 +459,7 @@ struct NormalAppsPage: View {
             ruleEqPreset = nil
             ruleFxPreset = nil
         }
-        .accessibilityLabel("Add app preset rule")
+        .accessibilityLabel("Add per-app sound")
     }
 
     private func resolveApp(bundleId: String) -> (name: String, icon: NSImage) {
