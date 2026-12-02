@@ -58,7 +58,7 @@ struct TeEffectVisualView: View {
         case .Crossfeed: return "Crossfeed filter (20 Hz - 20 kHz)"
         case .Widener: return "Stereo width & bass mono"
         case .Reverb: return "Decay envelope (0 - 1500 ms)"
-        case .AutoGain: return "Loudness target (-30 to -6 LUFS)"
+        case .AutoGain: return "Leveling curve (-60 to 0 LUFS)"
         case .StereoUtil: return "Channel routing & M/S trim"
         case .Convolver: return "Impulse response mix & gain"
         case .AudioUnit: return "Audio Unit state"
@@ -380,24 +380,98 @@ struct TeEffectVisualView: View {
 
     private func drawAutoGain(ctx: GraphicsContext, size: CGSize, p: AutoGainParams) {
         let w = size.width, h = size.height
-        let pad: CGFloat = 20
-        let span = w - pad * 2
-        let y = h * 0.5
-        func xForLufs(_ v: Double) -> CGFloat {
-            pad + CGFloat(((v + 30.0) / 24.0).clamped(to: 0...1)) * span
+        let minDb = -60.0, spanDb = 60.0
+        func pt(_ inDb: Double, _ outDb: Double) -> CGPoint {
+            let x = CGFloat(((inDb - minDb) / spanDb).clamped(to: 0...1)) * w
+            let y = h - CGFloat(((outDb - minDb) / spanDb).clamped(to: 0...1)) * h
+            return CGPoint(x: x, y: y)
         }
 
-        let tx = xForLufs(p.target_lufs)
-        let boostX = xForLufs(p.target_lufs + p.max_boost_db)
-        let cutX = xForLufs(p.target_lufs - p.max_cut_db)
+        // 1:1 unity reference
+        var unity = Path()
+        unity.move(to: CGPoint(x: 0, y: h))
+        unity.addLine(to: CGPoint(x: w, y: 0))
+        ctx.stroke(unity, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-        ctx.fill(Path(CGRect(x: cutX, y: y - 5, width: max(1, tx - cutX), height: 10)), with: .color(warnColor.opacity(0.45)))
-        ctx.fill(Path(CGRect(x: tx, y: y - 5, width: max(1, boostX - tx), height: 10)), with: .color(secondaryColor.opacity(0.55)))
+        // Target loudness horizontal reference
+        let targetY = pt(minDb, p.target_lufs).y
+        var targetLine = Path()
+        targetLine.move(to: CGPoint(x: 0, y: targetY))
+        targetLine.addLine(to: CGPoint(x: w, y: targetY))
+        ctx.stroke(targetLine, with: .color(TeColor.gridZero), lineWidth: 1)
 
-        var marker = Path()
-        marker.move(to: CGPoint(x: tx, y: y - 16))
-        marker.addLine(to: CGPoint(x: tx, y: y + 16))
-        ctx.stroke(marker, with: .color(TeColor.text), lineWidth: 2)
+        // Silence gate vertical reference
+        let silX = pt(p.silence_db, minDb).x
+        var silLine = Path()
+        silLine.move(to: CGPoint(x: silX, y: 0))
+        silLine.addLine(to: CGPoint(x: silX, y: h))
+        ctx.stroke(silLine, with: .color(TeColor.faint), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+
+        func outFor(_ inDb: Double) -> Double {
+            if inDb <= p.silence_db { return inDb }
+            let gain = (p.target_lufs - inDb).clamped(to: -p.max_cut_db...p.max_boost_db)
+            return (inDb + gain).clamped(to: minDb...0.0)
+        }
+
+        let steps = 120
+        var curve = Path()
+        var boostArea = Path()
+        var cutArea = Path()
+        var inBoost = false
+        var inCut = false
+
+        for i in 0...steps {
+            let inDb = minDb + (Double(i) / Double(steps)) * spanDb
+            let outDb = outFor(inDb)
+            let pCurve = pt(inDb, outDb)
+            let pUnity = pt(inDb, inDb)
+
+            if i == 0 { curve.move(to: pCurve) } else { curve.addLine(to: pCurve) }
+
+            if outDb > inDb + 0.05 {
+                if !inBoost {
+                    boostArea.move(to: pUnity)
+                    boostArea.addLine(to: pCurve)
+                    inBoost = true
+                } else {
+                    boostArea.addLine(to: pCurve)
+                }
+            } else if inBoost {
+                boostArea.addLine(to: pUnity)
+                boostArea.closeSubpath()
+                inBoost = false
+            }
+
+            if outDb < inDb - 0.05 {
+                if !inCut {
+                    cutArea.move(to: pUnity)
+                    cutArea.addLine(to: pCurve)
+                    inCut = true
+                } else {
+                    cutArea.addLine(to: pCurve)
+                }
+            } else if inCut {
+                cutArea.addLine(to: pUnity)
+                cutArea.closeSubpath()
+                inCut = false
+            }
+        }
+        if inBoost {
+            boostArea.addLine(to: pt(0.0, 0.0))
+            boostArea.closeSubpath()
+        }
+        if inCut {
+            cutArea.addLine(to: pt(0.0, 0.0))
+            cutArea.closeSubpath()
+        }
+
+        ctx.fill(boostArea, with: .color(secondaryColor.opacity(0.22)))
+        ctx.fill(cutArea, with: .color(warnColor.opacity(0.22)))
+        ctx.stroke(curve, with: .color(primaryColor), lineWidth: 2)
+
+        // Target point on unity
+        let tp = pt(p.target_lufs, p.target_lufs)
+        ctx.fill(Path(ellipseIn: CGRect(x: tp.x - 3, y: tp.y - 3, width: 6, height: 6)), with: .color(TeColor.text))
     }
 
     private func drawStereoUtil(ctx: GraphicsContext, size: CGSize, p: StereoUtilParams) {
