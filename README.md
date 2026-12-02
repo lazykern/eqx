@@ -37,15 +37,15 @@
 ## Requirements
 
 - macOS 14.2 or later (Core Audio process taps)
-- Apple Silicon or Intel (`bundle.sh` builds a universal app; set `EQX_ARCHS=arm64` to build one architecture)
-- Rust toolchain with the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets, and the Xcode command line tools (`swiftc`, `codesign`, `iconutil`)
+- Apple Silicon or Intel (`./bundle.sh` builds for your Mac's architecture by default; pass `--universal` to build both `arm64` and `x86_64`)
+- Rust toolchain and the Xcode command line tools (`swiftc`, `codesign`, `iconutil`)
 
 ## Install
 
 ```sh
 git clone https://github.com/lazykern/eqx
 cd eqx
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./bundle.sh setup-sign       # optional: creates a local eqx-dev cert so macOS remembers audio permission
 ./bundle.sh install          # builds and copies eqx.app to ~/Applications and the CLI to ~/.local/bin/eqx
 eqx autostart on             # start at login (optional)
 open -n ~/Applications/eqx.app --args run
@@ -53,18 +53,7 @@ open -n ~/Applications/eqx.app --args run
 
 On first launch macOS asks once for **System Audio Recording** permission.
 
-The build is signed with a local certificate named `eqx-dev` if your login keychain has one, otherwise ad-hoc. Ad-hoc signatures change on every build, so macOS asks for the permission again after each rebuild. To avoid that, create the certificate once:
-
-```sh
-mkdir -p .sign && cd .sign
-openssl req -x509 -newkey rsa:2048 -keyout k.pem -out c.pem -days 3650 -nodes -subj "/CN=eqx-dev" \
-  -addext keyUsage=critical,digitalSignature -addext extendedKeyUsage=critical,codeSigning
-/usr/bin/openssl pkcs12 -export -inkey k.pem -in c.pem -out eqx-dev.p12 -passout pass:eqx
-security import eqx-dev.p12 -k ~/Library/Keychains/login.keychain-db -P eqx -T /usr/bin/codesign
-cd ..
-```
-
-`.sign/` is git-ignored.
+`./bundle.sh setup-sign` creates a local `eqx-dev` certificate in `.sign/` (git-ignored) and imports it into your login keychain. Without it, builds are ad-hoc signed, which changes the signature on every rebuild and causes macOS to ask for audio permission again.
 
 ## Using it
 
@@ -153,6 +142,7 @@ State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset
 ```sh
 cargo test --workspace
 ./bundle.sh                  # build target/eqx.app without installing
+./bundle.sh --dev            # fast dev build (debug Rust + optimized DSP, Swift -Onone)
 ```
 
 [STATUS.md](STATUS.md) lists what has been tested on real hardware and what has not.

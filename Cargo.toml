@@ -5,3 +5,6 @@ members = ["crates/eqx-dsp", "crates/eqx-engine", "crates/eqx"]
 [workspace.package]
 license = "GPL-3.0-or-later"
 repository = "https://github.com/lazykern/eqx"
+
+[profile.dev.package.eqx-dsp]
+opt-level = 3
