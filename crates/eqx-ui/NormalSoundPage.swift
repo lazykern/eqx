@@ -266,6 +266,7 @@ struct NormalEqGraphView: View {
     @State private var hoveredBandIndex: Int? = nil
     @State private var draggingIndex: Int? = nil
     @State private var dragStart: (freq: Double, gain: Double, point: CGPoint)? = nil
+    @State private var lastScrollNudge: (idx: Int, at: Date)? = nil
 
     private let gutterW: CGFloat = 52
     private let axisH: CGFloat = 24
@@ -405,6 +406,23 @@ struct NormalEqGraphView: View {
                     case .ended:
                         hoveredBandIndex = nil
                     }
+                }
+                .onScrollWheelIf { dy in
+                    guard interactive, draggingIndex == nil,
+                          let idx = hoveredBandIndex,
+                          idx < store.settings.bands.count else { return false }
+                    store.selectedBandIndex = idx
+                    let now = Date()
+                    if let last = lastScrollNudge, last.idx == idx, now.timeIntervalSince(last.at) < 0.6 {} else {
+                        store.beginUndoGroup()
+                    }
+                    lastScrollNudge = (idx, now)
+                    store.mutate({ s in
+                        guard idx < s.bands.count else { return }
+                        s.bands[idx].q = ((s.bands[idx].q * pow(1.04, dy)) * 100.0).rounded() / 100.0
+                        s.bands[idx].q = s.bands[idx].q.clamped(to: 0.1...18.0)
+                    }, recordUndo: false)
+                    return true
                 }
                 .background(NormalColor.canvas)
                 .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
@@ -581,15 +599,6 @@ struct NormalEqGraphView: View {
             .frame(width: 38, height: 38)
             .contentShape(Circle())
             .opacity(dimmed ? 0.35 : 1.0)
-            .onScrollWheel { dy in
-                store.selectedBandIndex = idx
-                store.beginUndoGroup()
-                store.mutate({ s in
-                    guard idx < s.bands.count else { return }
-                    s.bands[idx].q = ((s.bands[idx].q * pow(1.04, dy)) * 100.0).rounded() / 100.0
-                    s.bands[idx].q = s.bands[idx].q.clamped(to: 0.1...18.0)
-                }, recordUndo: false)
-            }
             .position(x: x, y: y)
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("plot"))

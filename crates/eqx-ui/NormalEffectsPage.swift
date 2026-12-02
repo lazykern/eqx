@@ -47,13 +47,32 @@ struct NormalEffectsPage: View {
     @State private var addSearch = ""
     @State private var auParamSearch = ""
     @State private var draggingIndex: Int? = nil
-    @State private var dropTargetIndex: Int? = nil
+    @State private var hoverTargetIndex: Int? = nil
+    @State private var dragTranslation: CGSize = .zero
+    @State private var hoveredIndex: Int? = nil
+    @State private var rowHeights: [Int: CGFloat] = [:]
     @State private var keyMonitor: Any? = nil
 
     private var chain: [EffectSpec] { store.settings.effects }
 
+    private var rowIds: [String] {
+        var counts: [String: Int] = [:]
+        return chain.map { fx in
+            let base = fx.id
+            let n = counts[base, default: 0]
+            counts[base] = n + 1
+            return "\(base)#\(n)"
+        }
+    }
+
     private var selectedIndex: Int {
         min(max(ui.selectedFxIndex, 0), max(0, chain.count - 1))
+    }
+
+    private var selectedRowId: String? {
+        let ids = rowIds
+        guard selectedIndex >= 0 && selectedIndex < ids.count else { return nil }
+        return ids[selectedIndex]
     }
 
     private var bypassed: Bool { store.settings.effects_bypass }
@@ -165,29 +184,43 @@ struct NormalEffectsPage: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let ids = rowIds
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(Array(chain.enumerated()), id: \.offset) { idx, fx in
+                        ForEach(Array(zip(chain.indices, ids)), id: \.1) { idx, _ in
                             if idx > 0 {
-                                verticalConnector(highlighted: dropTargetIndex == idx)
-                            }
-                            rackRow(fx: fx, index: idx)
-                                .onDrag {
-                                    draggingIndex = idx
-                                    return NSItemProvider(object: String(idx) as NSString)
-                                }
-                                .onDrop(
-                                    of: [.text],
-                                    delegate: FxDropDelegate(
-                                        targetIndex: idx,
-                                        draggingIndex: $draggingIndex,
-                                        dropTargetIndex: $dropTargetIndex,
-                                        onMove: { from, to in moveEffect(from: from, to: to) }
-                                    )
+                                verticalConnector(
+                                    highlighted: draggingIndex != nil && hoverTargetIndex == idx,
+                                    dimmed: draggingIndex != nil
                                 )
+                            }
+                            rackRow(fx: chain[idx], index: idx)
+                                .background(
+                                    GeometryReader { g in
+                                        Color.clear.preference(key: FxRowHeightKey.self, value: [idx: g.size.height])
+                                    }
+                                )
+                                .offset(y: rowOffsetY(for: idx))
+                                .scaleEffect(draggingIndex == idx ? 1.02 : 1.0)
+                                .shadow(
+                                    color: draggingIndex == idx ? .black.opacity(0.65) : .clear,
+                                    radius: draggingIndex == idx ? 12 : 0,
+                                    x: 0,
+                                    y: draggingIndex == idx ? 6 : 0
+                                )
+                                .zIndex(draggingIndex == idx ? 100 : 0)
+                                .animation(
+                                    .interactiveSpring(response: 0.22, dampingFraction: 0.86),
+                                    value: hoverTargetIndex
+                                )
+                                .animation(.easeOut(duration: 0.12), value: draggingIndex)
                         }
                     }
                     .padding(12)
+                    .coordinateSpace(name: "fxRack")
+                    .onPreferenceChange(FxRowHeightKey.self) { heights in
+                        if !heights.isEmpty { rowHeights = heights }
+                    }
                 }
             }
 
@@ -216,7 +249,7 @@ struct NormalEffectsPage: View {
         .frame(width: 14, height: 8)
     }
 
-    private func verticalConnector(highlighted: Bool) -> some View {
+    private func verticalConnector(highlighted: Bool, dimmed: Bool = false) -> some View {
         HStack {
             Canvas { ctx, size in
                 let x = size.width * 0.5
@@ -232,18 +265,48 @@ struct NormalEffectsPage: View {
             Spacer()
         }
         .padding(.leading, 14)
+        .opacity(dimmed && !highlighted ? 0.3 : 1.0)
+    }
+
+    private func rackGrip(color: Color) -> some View {
+        Canvas { ctx, _ in
+            for row in 0..<3 {
+                for col in 0..<2 {
+                    let rect = CGRect(x: CGFloat(col) * 4, y: CGFloat(row) * 4, width: 2, height: 2)
+                    ctx.fill(Path(rect), with: .color(color))
+                }
+            }
+        }
+        .frame(width: 6, height: 10)
     }
 
     private func rackRow(fx: EffectSpec, index: Int) -> some View {
         let sel = index == selectedIndex
         let on = fx.isEnabled
         let effectiveOn = on && !bypassed
+        let isDragging = draggingIndex == index
+        let isHovered = hoveredIndex == index && draggingIndex == nil
+
+        let bgColor: Color = {
+            if isDragging || sel { return NormalColor.sel }
+            if isHovered { return Color(hex: 0x0C0C0F) }
+            return NormalColor.canvas
+        }()
+
+        let borderColor: Color = {
+            if isDragging { return NormalColor.accent() }
+            if sel { return NormalColor.text }
+            if isHovered { return NormalColor.faint }
+            return NormalColor.gridZero
+        }()
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
+                rackGrip(color: isDragging ? NormalColor.accent() : (isHovered || sel ? NormalColor.mid : NormalColor.faint))
+
                 Text("\(index + 1)")
                     .font(NormalFont.body)
-                    .foregroundStyle(sel ? NormalColor.text : NormalColor.dim)
+                    .foregroundStyle(sel || isDragging ? NormalColor.text : NormalColor.dim)
                     .frame(width: 16, alignment: .leading)
 
                 NormalPictogram(kind: .fx(fx.kind), color: effectiveOn ? NormalColor.text : NormalColor.dim)
@@ -289,19 +352,67 @@ struct NormalEffectsPage: View {
                 }
             }
         }
-        .padding(9)
+        .padding(.leading, 11)
+        .padding(.trailing, 9)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(sel ? NormalColor.sel : NormalColor.canvas)
+        .background(bgColor)
+        .overlay(alignment: .leading) {
+            if sel || isDragging {
+                Rectangle()
+                    .fill(isDragging || effectiveOn ? NormalColor.accent() : NormalColor.dim)
+                    .frame(width: 3)
+            }
+        }
         .overlay(
             Rectangle().strokeBorder(
-                dropTargetIndex == index ? NormalColor.accent()
-                    : sel ? NormalColor.text : NormalColor.gridZero,
-                lineWidth: sel || dropTargetIndex == index ? 2 : 1
+                borderColor,
+                lineWidth: (sel || isDragging) ? 2 : 1
             )
         )
         .opacity(bypassed ? 0.55 : 1.0)
         .contentShape(Rectangle())
-        .onTapGesture { ui.selectedFxIndex = index }
+        .animation(.easeOut(duration: 0.12), value: selectedIndex)
+        .animation(.easeOut(duration: 0.10), value: isHovered)
+        .onHover { inside in
+            if inside {
+                hoveredIndex = index
+            } else if hoveredIndex == index {
+                hoveredIndex = nil
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("fxRack"))
+                .onChanged { value in
+                    if draggingIndex == nil {
+                        if ui.selectedFxIndex != index {
+                            ui.selectedFxIndex = index
+                        }
+                        let dist = hypot(value.translation.width, value.translation.height)
+                        if dist >= 5 && chain.count > 1 {
+                            draggingIndex = index
+                            hoverTargetIndex = index
+                            dragTranslation = value.translation
+                        }
+                    } else if draggingIndex == index {
+                        dragTranslation = value.translation
+                        let nextTarget = targetIndexForVerticalDrag(from: index, offsetY: value.translation.height)
+                        if nextTarget != hoverTargetIndex {
+                            hoverTargetIndex = nextTarget
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    if let from = draggingIndex, let to = hoverTargetIndex, from != to {
+                        moveEffect(from: from, to: to, animated: false)
+                    }
+                    withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.86)) {
+                        draggingIndex = nil
+                        hoverTargetIndex = nil
+                        dragTranslation = .zero
+                    }
+                }
+        )
     }
 
     private func addEffectBar(edge: Edge) -> some View {
@@ -327,13 +438,29 @@ struct NormalEffectsPage: View {
     // MARK: - Narrow Fallback Layout
 
     private func narrowLayout(inset: CGFloat) -> some View {
-        VStack(spacing: 0) {
+        let ids = rowIds
+        return VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     flowPill("EQ")
-                    ForEach(Array(chain.enumerated()), id: \.offset) { idx, fx in
+                    ForEach(Array(zip(chain.indices, ids)), id: \.1) { idx, _ in
                         miniArrow
-                        narrowTile(fx: fx, index: idx)
+                            .opacity(draggingIndex != nil ? 0.3 : 1.0)
+                        narrowTile(fx: chain[idx], index: idx)
+                            .offset(x: narrowTileOffsetX(for: idx))
+                            .scaleEffect(draggingIndex == idx ? 1.03 : 1.0)
+                            .shadow(
+                                color: draggingIndex == idx ? .black.opacity(0.6) : .clear,
+                                radius: draggingIndex == idx ? 10 : 0,
+                                x: 0,
+                                y: draggingIndex == idx ? 4 : 0
+                            )
+                            .zIndex(draggingIndex == idx ? 100 : 0)
+                            .animation(
+                                .interactiveSpring(response: 0.22, dampingFraction: 0.86),
+                                value: hoverTargetIndex
+                            )
+                            .animation(.easeOut(duration: 0.12), value: draggingIndex)
                     }
                     miniArrow
                     let canAdd = chain.count < 16
@@ -349,6 +476,7 @@ struct NormalEffectsPage: View {
                 }
                 .padding(.horizontal, inset)
                 .padding(.vertical, 12)
+                .coordinateSpace(name: "fxNarrowRack")
             }
             .frame(height: 92)
             Rectangle().fill(NormalColor.line).frame(height: 1)
@@ -361,6 +489,8 @@ struct NormalEffectsPage: View {
         let sel = index == selectedIndex
         let on = fx.isEnabled
         let effectiveOn = on && !bypassed
+        let isDragging = draggingIndex == index
+        let isHovered = hoveredIndex == index && draggingIndex == nil
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -386,11 +516,63 @@ struct NormalEffectsPage: View {
         }
         .padding(8)
         .frame(width: 184, height: 68)
-        .background(sel ? NormalColor.sel : NormalColor.canvas)
-        .overlay(Rectangle().strokeBorder(sel ? NormalColor.text : NormalColor.gridZero, lineWidth: sel ? 2 : 1))
+        .background(isDragging || sel ? NormalColor.sel : (isHovered ? Color(hex: 0x0C0C0F) : NormalColor.canvas))
+        .overlay(alignment: .top) {
+            if sel || isDragging {
+                Rectangle()
+                    .fill(isDragging || effectiveOn ? NormalColor.accent() : NormalColor.dim)
+                    .frame(height: 2)
+            }
+        }
+        .overlay(
+            Rectangle().strokeBorder(
+                isDragging ? NormalColor.accent() : (sel ? NormalColor.text : (isHovered ? NormalColor.faint : NormalColor.gridZero)),
+                lineWidth: (sel || isDragging) ? 2 : 1
+            )
+        )
         .opacity(bypassed ? 0.55 : 1.0)
         .contentShape(Rectangle())
-        .onTapGesture { ui.selectedFxIndex = index }
+        .animation(.easeOut(duration: 0.12), value: selectedIndex)
+        .onHover { inside in
+            if inside {
+                hoveredIndex = index
+            } else if hoveredIndex == index {
+                hoveredIndex = nil
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("fxNarrowRack"))
+                .onChanged { value in
+                    if draggingIndex == nil {
+                        if ui.selectedFxIndex != index {
+                            ui.selectedFxIndex = index
+                        }
+                        if abs(value.translation.width) >= 5 && chain.count > 1 {
+                            draggingIndex = index
+                            hoverTargetIndex = index
+                            dragTranslation = value.translation
+                        }
+                    } else if draggingIndex == index {
+                        dragTranslation = value.translation
+                        let pitch: CGFloat = 184 + 8 + 14 + 8 // tile + spacing + arrow + spacing
+                        let delta = Int((value.translation.width / pitch).rounded())
+                        let nextTarget = min(max(index + delta, 0), chain.count - 1)
+                        if nextTarget != hoverTargetIndex {
+                            hoverTargetIndex = nextTarget
+                        }
+                    }
+                }
+                .onEnded { _ in
+                    if let from = draggingIndex, let to = hoverTargetIndex, from != to {
+                        moveEffect(from: from, to: to, animated: false)
+                    }
+                    withAnimation(.interactiveSpring(response: 0.2, dampingFraction: 0.86)) {
+                        draggingIndex = nil
+                        hoverTargetIndex = nil
+                        dragTranslation = .zero
+                    }
+                }
+        )
     }
 
     // MARK: - Inspector Pane (Right / Bottom)
@@ -402,6 +584,9 @@ struct NormalEffectsPage: View {
         } else if selectedIndex < chain.count {
             let effect = chain[selectedIndex]
             selectedInspector(effect: effect, index: selectedIndex, inset: inset)
+                .id(selectedRowId)
+                .transition(.opacity.combined(with: .offset(y: 4)))
+                .animation(.easeOut(duration: 0.13), value: selectedRowId)
         }
     }
 
@@ -499,8 +684,13 @@ struct NormalEffectsPage: View {
                     Spacer(minLength: 8)
 
                     if effect.kind != .audioUnit {
-                        NormalButton(title: "Reset", small: true, helpText: "Reset \(effect.title) parameters to defaults") {
-                            resetEffect(at: index)
+                        HStack(spacing: 6) {
+                            if !effect.kind.presets.isEmpty {
+                                presetMenu(for: effect, at: index)
+                            }
+                            NormalButton(title: "Reset", small: true, helpText: "Reset \(effect.title) parameters to defaults") {
+                                resetEffect(at: index)
+                            }
                         }
                     }
                 }
@@ -773,6 +963,55 @@ struct NormalEffectsPage: View {
         ui.showToast("\(recipe.title) applied", undo: { store.undo() })
     }
 
+    @ViewBuilder
+    private func presetMenu(for effect: EffectSpec, at index: Int) -> some View {
+        let presets = effect.kind.presets
+        let active = presets.first(where: { $0.matches(effect) })
+        let isDefault: Bool = {
+            if case .Convolver(let c) = effect {
+                return abs(c.mix - 1.0) < 1e-4 && abs(c.gain_db) < 1e-4
+            }
+            var a = effect
+            var b = effect.kind.makeDefault()
+            a.isEnabled = true
+            b.isEnabled = true
+            return a == b
+        }()
+        let labelText = active?.name ?? (isDefault ? "Default" : "Custom")
+
+        NormalMenuButton(small: true, helpText: "Load a preset for \(effect.title)") {
+            ForEach(presets) { preset in
+                NormalMenuOption(
+                    title: preset.name,
+                    note: preset.note,
+                    isSelected: active?.id == preset.id
+                ) {
+                    applyEffectPreset(preset, at: index)
+                }
+            }
+            Divider()
+            NormalMenuOption(title: "Default", isSelected: active == nil && isDefault) {
+                resetEffect(at: index)
+            }
+        } label: {
+            Text(labelText)
+                .font(NormalFont.body)
+                .foregroundStyle(active != nil ? NormalColor.text : NormalColor.mid)
+                .lineLimit(1)
+        }
+    }
+
+    private func applyEffectPreset(_ preset: EffectPreset, at index: Int) {
+        guard index >= 0 && index < chain.count else { return }
+        let current = chain[index]
+        let next = preset.apply(current)
+        store.mutate { s in
+            guard index < s.effects.count else { return }
+            s.effects[index] = next
+        }
+        ui.showToast("\(current.title): \(preset.name)", undo: { store.undo() })
+    }
+
     private func resetEffect(at index: Int) {
         guard index >= 0 && index < chain.count else { return }
         let current = chain[index]
@@ -799,25 +1038,86 @@ struct NormalEffectsPage: View {
         ui.showToast("\(title) removed", undo: { store.undo() })
     }
 
-    private func moveEffect(from: Int, to: Int) {
-        guard from != to, from >= 0, from < chain.count, to >= 0, to < chain.count else { return }
-        store.mutate { s in
-            guard from < s.effects.count, to < s.effects.count else { return }
-            let item = s.effects.remove(at: from)
-            s.effects.insert(item, at: to)
+    private func targetIndexForVerticalDrag(from: Int, offsetY: CGFloat) -> Int {
+        guard !chain.isEmpty else { return from }
+        let connectorH: CGFloat = 14
+        var centers: [CGFloat] = []
+        centers.reserveCapacity(chain.count)
+        var y: CGFloat = 0
+        for i in 0..<chain.count {
+            let h = rowHeights[i] ?? 66
+            centers.append(y + h * 0.5)
+            y += h + connectorH
         }
-        showAdvanced = Set(showAdvanced.map { i in
-            if i == from { return to }
-            if from < to && i > from && i <= to { return i - 1 }
-            if from > to && i >= to && i < from { return i + 1 }
-            return i
-        })
-        if selectedIndex == from {
-            ui.selectedFxIndex = to
-        } else if from < to && selectedIndex > from && selectedIndex <= to {
-            ui.selectedFxIndex = selectedIndex - 1
-        } else if from > to && selectedIndex >= to && selectedIndex < from {
-            ui.selectedFxIndex = selectedIndex + 1
+        let draggedCenter = centers[from] + offsetY
+        var bestIdx = from
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for i in 0..<centers.count {
+            let d = abs(draggedCenter - centers[i])
+            if d < bestDist {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    private func rowOffsetY(for idx: Int) -> CGFloat {
+        guard let from = draggingIndex else { return 0 }
+        if idx == from { return dragTranslation.height }
+        guard let to = hoverTargetIndex else { return 0 }
+        let step = (rowHeights[from] ?? 66) + 14
+        if from < to && idx > from && idx <= to {
+            return -step
+        }
+        if from > to && idx >= to && idx < from {
+            return step
+        }
+        return 0
+    }
+
+    private func narrowTileOffsetX(for idx: Int) -> CGFloat {
+        guard let from = draggingIndex else { return 0 }
+        if idx == from { return dragTranslation.width }
+        guard let to = hoverTargetIndex else { return 0 }
+        let step: CGFloat = 184 + 8 + 14 + 8
+        if from < to && idx > from && idx <= to {
+            return -step
+        }
+        if from > to && idx >= to && idx < from {
+            return step
+        }
+        return 0
+    }
+
+    private func moveEffect(from: Int, to: Int, animated: Bool = true) {
+        guard from != to, from >= 0, from < chain.count, to >= 0, to < chain.count else { return }
+        let applyMove = {
+            store.mutate { s in
+                guard from < s.effects.count, to < s.effects.count else { return }
+                let item = s.effects.remove(at: from)
+                s.effects.insert(item, at: to)
+            }
+            showAdvanced = Set(showAdvanced.map { i in
+                if i == from { return to }
+                if from < to && i > from && i <= to { return i - 1 }
+                if from > to && i >= to && i < from { return i + 1 }
+                return i
+            })
+            if selectedIndex == from {
+                ui.selectedFxIndex = to
+            } else if from < to && selectedIndex > from && selectedIndex <= to {
+                ui.selectedFxIndex = selectedIndex - 1
+            } else if from > to && selectedIndex >= to && selectedIndex < from {
+                ui.selectedFxIndex = selectedIndex + 1
+            }
+        }
+        if animated {
+            withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.86)) {
+                applyMove()
+            }
+        } else {
+            applyMove()
         }
     }
 
@@ -907,35 +1207,9 @@ struct NormalEffectsPage: View {
     }
 }
 
-private struct FxDropDelegate: DropDelegate {
-    let targetIndex: Int
-    @Binding var draggingIndex: Int?
-    @Binding var dropTargetIndex: Int?
-    let onMove: (Int, Int) -> Void
-
-    func dropEntered(info: DropInfo) {
-        if draggingIndex != nil && draggingIndex != targetIndex {
-            dropTargetIndex = targetIndex
-        }
-    }
-
-    func dropExited(info: DropInfo) {
-        if dropTargetIndex == targetIndex {
-            dropTargetIndex = nil
-        }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        defer {
-            draggingIndex = nil
-            dropTargetIndex = nil
-        }
-        guard let from = draggingIndex, from != targetIndex else { return false }
-        onMove(from, targetIndex)
-        return true
+private struct FxRowHeightKey: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }

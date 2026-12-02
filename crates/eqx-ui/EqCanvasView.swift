@@ -67,6 +67,13 @@ struct EqGraph: View {
             .onContinuousHover { phase in
                 if case .active(let p) = phase { hover = p } else { hover = nil }
             }
+            .onScrollWheelIf { dy in
+                guard interactive, dragIdx == nil, let h = hover,
+                      let idx = hoveredBandIndex(at: h, plot: plot) else { return false }
+                store.selectedBandIndex = idx
+                nudge(idx) { $0.q = ($0.q * pow(1.04, dy)).clamped(to: 0.1...20) }
+                return true
+            }
             .gesture(interactive ? SpatialTapGesture(count: 2).onEnded { v in addBand(at: v.location, plot: plot) } : nil)
             .onTapGesture {
                 guard interactive else { return }
@@ -265,6 +272,21 @@ struct EqGraph: View {
 
     // MARK: Nodes
 
+    private func hoveredBandIndex(at pt: CGPoint, plot: CGRect) -> Int? {
+        var bestIdx: Int? = nil
+        var bestDist: CGFloat = 15 * 15
+        for (idx, band) in store.settings.bands.enumerated() {
+            let nx = x(band.freq, plot)
+            let ny = nodeY(band, plot)
+            let d2 = (pt.x - nx) * (pt.x - nx) + (pt.y - ny) * (pt.y - ny)
+            if d2 <= bestDist {
+                bestDist = d2
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
     private func nodeY(_ band: BandParams, _ r: CGRect) -> CGFloat {
         if band.kind.hasGain { return y(band.gain_db, r) }
         let db = soloedBands.reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: band.freq, sampleRate: sr) }
@@ -288,7 +310,6 @@ struct EqGraph: View {
         .opacity(band.enabled ? 1 : 0.6)
         .frame(width: 30, height: 30)
         .contentShape(Circle())
-        .onScrollWheel { dy in nudge(idx) { $0.q = ($0.q * pow(1.04, dy)).clamped(to: 0.1...20) } }
         .position(pos)
         .gesture(
             DragGesture(minimumDistance: 0)

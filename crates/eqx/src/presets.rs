@@ -679,6 +679,13 @@ pub fn builtin_eq_description(name: &str) -> Option<&'static str> {
         "Podcast - speech" => "Clear dialogue",
         "Late night" => "Less bass with dialogue brought forward",
         "Harman tilt" => "Balanced sub-bass warmth and gentle top-end polish",
+        "Harman over-ear" => "Olive 2018 target: +5.5 dB 105 Hz shelf and relaxed 2.5 kHz upper-mids",
+        "Harman in-ear" => "IE 2019 target: deeper 120 Hz sub-bass shelf and 3 kHz ear-gain lift",
+        "Speaker room tilt" => "Toole / B&K 5128 downward room slope (-0.8 dB/oct via 500 Hz shelf)",
+        "Diffuse field warm" => "Tames clinical diffuse-field headphones into a natural in-room balance",
+        "3 kHz ear-gain tame" => "Softens shouty 3 kHz pinna glare and 5.5 kHz upper presence",
+        "Sub-bass extension" => "Lifts deep sub-bass below 65 Hz with 22 Hz rumble protection",
+        "BBC dip" => "Classic 2.8 kHz presence dip for relaxed long-session listening",
         "De-mud" => "Clears boxy low-mids with a touch of air",
         "Rumble cut" => "Rolls off the deepest bass below 30 Hz",
         "Less boxy" => "Gently cuts the low mids around 250 Hz",
@@ -725,6 +732,38 @@ pub fn builtin_eq() -> Vec<(&'static str, EqPreset)> {
             "Harman tilt",
             parametric(vec![band(FilterType::HighPass, 25.0, 0.0, 0.71), band(FilterType::LowShelf, 105.0, 3.0, 0.71), band(FilterType::HighShelf, 10000.0, 1.5, 0.71)]),
         ),
+        (
+            "Harman over-ear",
+            parametric(vec![
+                band(FilterType::LowShelf, 105.0, 5.5, 0.71),
+                band(FilterType::Peak, 200.0, -1.0, 1.0),
+                band(FilterType::HighShelf, 2500.0, -1.5, 0.71),
+            ]),
+        ),
+        (
+            "Harman in-ear",
+            parametric(vec![band(FilterType::LowShelf, 120.0, 6.5, 0.70), band(FilterType::Peak, 3000.0, 1.5, 1.4)]),
+        ),
+        (
+            "Speaker room tilt",
+            parametric(vec![band(FilterType::HighShelf, 500.0, -4.5, 0.40)]),
+        ),
+        (
+            "Diffuse field warm",
+            parametric(vec![band(FilterType::HighShelf, 500.0, -5.0, 0.40), band(FilterType::Peak, 3000.0, -2.0, 1.2)]),
+        ),
+        (
+            "3 kHz ear-gain tame",
+            parametric(vec![band(FilterType::Peak, 3000.0, -3.0, 1.4), band(FilterType::Peak, 5500.0, -1.5, 1.8)]),
+        ),
+        (
+            "Sub-bass extension",
+            parametric(vec![band(FilterType::HighPass, 22.0, 0.0, 0.71), band(FilterType::LowShelf, 65.0, 4.5, 0.71)]),
+        ),
+        (
+            "BBC dip",
+            parametric(vec![band(FilterType::Peak, 2800.0, -2.5, 1.1), band(FilterType::HighShelf, 10000.0, 1.0, 0.71)]),
+        ),
         ("De-mud", parametric(vec![band(FilterType::Peak, 300.0, -2.5, 1.4), band(FilterType::HighShelf, 8000.0, 1.0, 0.71)])),
         ("Rumble cut", parametric(vec![band(FilterType::HighPass, 30.0, 0.0, 0.71)])),
         ("Less boxy", parametric(vec![band(FilterType::Peak, 250.0, -2.5, 1.0)])),
@@ -739,8 +778,8 @@ pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
             "Small speakers",
             FxPreset {
                 effects: vec![
-                    EffectSpec::MagicBoost(MagicBoostParams { amount: 0.55, clarity: 0.35, ..Default::default() }),
-                    EffectSpec::BassEnhancer(BassParams { freq: 110.0, amount: 0.5, floor_hz: 70.0, floor_active: true, ..Default::default() }),
+                    EffectSpec::MagicBoost(MagicBoostParams { amount: 0.55, clarity: 0.40, low_xover: 280.0, high_xover: 3500.0, ..Default::default() }),
+                    EffectSpec::BassEnhancer(BassParams { freq: 120.0, amount: 0.60, harmonics: 0.65, character: 0.70, floor_hz: 75.0, floor_active: true, ceiling_hz: 550.0, ..Default::default() }),
                 ],
             },
         ),
@@ -748,9 +787,9 @@ pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
             "Podcast and voice",
             FxPreset {
                 effects: vec![
-                    EffectSpec::DeEsser(DeEsserParams { freq: 6500.0, threshold_db: -24.0, amount: 0.55, ..Default::default() }),
-                    EffectSpec::Compressor(CompressorParams { threshold_db: -24.0, ratio: 3.0, makeup_db: 3.0, ..Default::default() }),
-                    EffectSpec::AutoGain(AutoGainParams { target_lufs: -18.0, max_boost_db: 9.0, ..Default::default() }),
+                    EffectSpec::DeEsser(DeEsserParams { freq: 6000.0, threshold_db: -24.0, amount: 0.50, q: 1.8, ..Default::default() }),
+                    EffectSpec::Compressor(CompressorParams { threshold_db: -24.0, ratio: 3.0, attack_ms: 20.0, release_ms: 120.0, makeup_db: 3.5, knee_db: 6.0, rms_mode: true, sc_hpf_hz: 100.0, sc_lpf_hz: 12000.0, ..Default::default() }),
+                    EffectSpec::AutoGain(AutoGainParams { target_lufs: -16.0, max_boost_db: 9.0, silence_db: -50.0, speed: 0.65, ..Default::default() }),
                 ],
             },
         ),
@@ -758,8 +797,8 @@ pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
             "Late night",
             FxPreset {
                 effects: vec![
-                    EffectSpec::Compressor(CompressorParams { threshold_db: -30.0, ratio: 4.0, makeup_db: 6.0, ..Default::default() }),
-                    EffectSpec::Loudness(LoudnessParams { amount: 0.5, ..Default::default() }),
+                    EffectSpec::Compressor(CompressorParams { threshold_db: -32.0, ratio: 5.0, attack_ms: 2.0, release_ms: 250.0, makeup_db: 7.0, knee_db: 8.0, sc_hpf_hz: 60.0, ..Default::default() }),
+                    EffectSpec::Loudness(LoudnessParams { amount: 0.60, bass_bias: 0.55, treble_bias: 0.50, bass_freq: 90.0, output_db: -2.0, ..Default::default() }),
                 ],
             },
         ),
@@ -767,8 +806,8 @@ pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
             "Warm analog",
             FxPreset {
                 effects: vec![
-                    EffectSpec::Tube(TubeParams { drive: 0.35, mix: 0.45, bias: 0.5, tone: 0.8, ..Default::default() }),
-                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -8.0, cutoff: 700.0, ..Default::default() }),
+                    EffectSpec::Tube(TubeParams { drive: 0.38, mix: 0.55, bias: 0.68, tone: 0.65, ..Default::default() }),
+                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, delay_ms: 0.26, ..Default::default() }),
                 ],
             },
         ),
@@ -776,8 +815,8 @@ pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
             "Room space",
             FxPreset {
                 effects: vec![
-                    EffectSpec::Reverb(ReverbParams { room_size: 0.4, damping: 0.55, width: 0.8, mix: 0.18, pre_delay_ms: 12.0, ..Default::default() }),
-                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -7.0, cutoff: 700.0, ..Default::default() }),
+                    EffectSpec::Reverb(ReverbParams { room_size: 0.40, damping: 0.55, width: 0.80, mix: 0.16, pre_delay_ms: 14.0, low_cut_hz: 200.0, high_cut_hz: 8500.0, ..Default::default() }),
+                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -4.5, cutoff: 700.0, delay_ms: 0.26, ..Default::default() }),
                 ],
             },
         ),
@@ -785,9 +824,9 @@ pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
             "Cinema",
             FxPreset {
                 effects: vec![
-                    EffectSpec::Widener(WidenerParams { width: 1.3, ..Default::default() }),
-                    EffectSpec::BassEnhancer(BassParams { freq: 85.0, amount: 0.5, floor_hz: 30.0, floor_active: true, ..Default::default() }),
-                    EffectSpec::Reverb(ReverbParams { room_size: 0.35, damping: 0.6, width: 0.85, mix: 0.12, pre_delay_ms: 14.0, ..Default::default() }),
+                    EffectSpec::Widener(WidenerParams { width: 1.45, bass_mono_hz: 120.0, ..Default::default() }),
+                    EffectSpec::BassEnhancer(BassParams { freq: 70.0, amount: 0.50, harmonics: 0.45, character: 0.70, floor_hz: 28.0, floor_active: true, ceiling_hz: 360.0, ..Default::default() }),
+                    EffectSpec::Reverb(ReverbParams { room_size: 0.55, damping: 0.50, width: 1.0, mix: 0.14, pre_delay_ms: 20.0, low_cut_hz: 140.0, high_cut_hz: 10000.0, ..Default::default() }),
                 ],
             },
         ),
@@ -795,8 +834,48 @@ pub fn builtin_fx() -> Vec<(&'static str, FxPreset)> {
             "Punch and sparkle",
             FxPreset {
                 effects: vec![
-                    EffectSpec::BassEnhancer(BassParams { freq: 85.0, amount: 0.45, floor_hz: 32.0, floor_active: true, ..Default::default() }),
-                    EffectSpec::Exciter(ExciterParams { freq: 5000.0, amount: 0.35, harmonics: 0.45, blend: 0.3, ..Default::default() }),
+                    EffectSpec::BassEnhancer(BassParams { freq: 65.0, amount: 0.50, harmonics: 0.50, character: 0.78, floor_hz: 28.0, floor_active: true, ceiling_hz: 360.0, ..Default::default() }),
+                    EffectSpec::Exciter(ExciterParams { freq: 8000.0, amount: 0.25, harmonics: 0.35, blend: 0.80, ..Default::default() }),
+                ],
+            },
+        ),
+        (
+            "Audiophile out of head",
+            FxPreset {
+                effects: vec![
+                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -9.5, cutoff: 650.0, delay_ms: 0.28, ..Default::default() }),
+                    EffectSpec::Reverb(ReverbParams { room_size: 0.24, damping: 0.65, width: 0.70, mix: 0.10, pre_delay_ms: 8.0, low_cut_hz: 200.0, high_cut_hz: 8500.0, ..Default::default() }),
+                    EffectSpec::Tube(TubeParams { drive: 0.18, mix: 0.40, bias: 0.55, tone: 1.0, ..Default::default() }),
+                ],
+            },
+        ),
+        (
+            "Mastering glue",
+            FxPreset {
+                effects: vec![
+                    EffectSpec::Compressor(CompressorParams { threshold_db: -14.0, ratio: 1.5, attack_ms: 30.0, release_ms: 200.0, makeup_db: 0.8, knee_db: 6.0, rms_mode: true, sc_hpf_hz: 100.0, ..Default::default() }),
+                    EffectSpec::Widener(WidenerParams { width: 1.15, bass_mono_hz: 100.0, ..Default::default() }),
+                    EffectSpec::Exciter(ExciterParams { freq: 8000.0, amount: 0.20, harmonics: 0.30, blend: 0.85, ..Default::default() }),
+                ],
+            },
+        ),
+        (
+            "IEM fatigue relief",
+            FxPreset {
+                effects: vec![
+                    EffectSpec::DeEsser(DeEsserParams { freq: 6200.0, threshold_db: -22.0, amount: 0.40, q: 0.9, ..Default::default() }),
+                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -9.5, cutoff: 650.0, delay_ms: 0.28, ..Default::default() }),
+                    EffectSpec::Tube(TubeParams { drive: 0.30, mix: 0.45, bias: 0.65, tone: 0.60, ..Default::default() }),
+                ],
+            },
+        ),
+        (
+            "Vinyl and tube",
+            FxPreset {
+                effects: vec![
+                    EffectSpec::Tube(TubeParams { drive: 0.48, mix: 0.45, bias: 0.35, tone: 0.45, ..Default::default() }),
+                    EffectSpec::Crossfeed(CrossfeedParams { level_db: -6.0, cutoff: 700.0, delay_ms: 0.26, ..Default::default() }),
+                    EffectSpec::Exciter(ExciterParams { freq: 6000.0, amount: 0.20, harmonics: 0.25, blend: 0.85, ..Default::default() }),
                 ],
             },
         ),

@@ -841,7 +841,13 @@ final class EqxStore {
 
     private func scheduleSend(after delay: Double) {
         dirty = true
-        sendTimer?.cancel()
+        if delay <= 0 {
+            sendTimer?.cancel()
+            sendTimer = nil
+            flushEdits()
+            return
+        }
+        if sendTimer != nil { return }
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.flushEdits() }
         }

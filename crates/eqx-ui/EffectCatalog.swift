@@ -124,6 +124,445 @@ struct EffectParam: Identifiable {
     var apply: (inout EffectSpec, Double) -> Void
 }
 
+struct EffectPreset: Identifiable {
+    let id: String
+    let name: String
+    let note: String
+    let apply: (EffectSpec) -> EffectSpec
+    let matches: (EffectSpec) -> Bool
+}
+
+private func makePreset(id: String, name: String, note: String, _ target: EffectSpec) -> EffectPreset {
+    EffectPreset(
+        id: id,
+        name: name,
+        note: note,
+        apply: { current in
+            var next = target
+            next.isEnabled = current.isEnabled
+            return next
+        },
+        matches: { current in
+            var lhs = current
+            var rhs = target
+            lhs.isEnabled = true
+            rhs.isEnabled = true
+            return lhs == rhs
+        }
+    )
+}
+
+private func makeConvolverPreset(id: String, name: String, note: String, mix: Double, gainDb: Double) -> EffectPreset {
+    EffectPreset(
+        id: id,
+        name: name,
+        note: note,
+        apply: { current in
+            guard case .Convolver(var c) = current else { return current }
+            c.mix = mix
+            c.gain_db = gainDb
+            return .Convolver(c)
+        },
+        matches: { current in
+            guard case .Convolver(let c) = current else { return false }
+            return abs(c.mix - mix) < 1e-4 && abs(c.gain_db - gainDb) < 1e-4
+        }
+    )
+}
+
+extension EffectKind {
+    var presets: [EffectPreset] {
+        switch self {
+        case .compressor:
+            return [
+                makePreset(
+                    id: "comp_mastering",
+                    name: "Mastering Bus Glue",
+                    note: "30 ms attack, 100 Hz SC HPF, 1-2 dB glue",
+                    .Compressor(CompressorParams(threshold_db: -14.0, ratio: 1.5, attack_ms: 30.0, release_ms: 200.0, makeup_db: 0.8, knee_db: 6.0, mix: 1.0, rms_mode: true, sc_hpf_hz: 100.0, sc_lpf_hz: 20000.0))
+                ),
+                makePreset(
+                    id: "comp_opto",
+                    name: "Opto Smooth Leveler",
+                    note: "LA-2A style slow RMS leveling",
+                    .Compressor(CompressorParams(threshold_db: -22.0, ratio: 2.5, attack_ms: 12.0, release_ms: 350.0, makeup_db: 2.5, knee_db: 10.0, mix: 1.0, rms_mode: true, sc_hpf_hz: 60.0, sc_lpf_hz: 20000.0))
+                ),
+                makePreset(
+                    id: "comp_vocal",
+                    name: "Vocal & Podcast Bus",
+                    note: "100 Hz–12 kHz SC filter, steady voice",
+                    .Compressor(CompressorParams(threshold_db: -24.0, ratio: 3.0, attack_ms: 20.0, release_ms: 120.0, makeup_db: 3.5, knee_db: 6.0, mix: 1.0, rms_mode: true, sc_hpf_hz: 100.0, sc_lpf_hz: 12000.0))
+                ),
+                makePreset(
+                    id: "comp_night",
+                    name: "Late-Night Cinema",
+                    note: "Lift whispers, tame sudden peaks",
+                    .Compressor(CompressorParams(threshold_db: -32.0, ratio: 5.0, attack_ms: 2.0, release_ms: 250.0, makeup_db: 7.0, knee_db: 8.0, mix: 1.0, rms_mode: false, sc_hpf_hz: 60.0, sc_lpf_hz: 20000.0))
+                ),
+                makePreset(
+                    id: "comp_parallel",
+                    name: "Parallel NY Punch",
+                    note: "35% wet parallel transient energy",
+                    .Compressor(CompressorParams(threshold_db: -28.0, ratio: 8.0, attack_ms: 1.0, release_ms: 80.0, makeup_db: 3.0, knee_db: 0.0, mix: 0.35, rms_mode: false, sc_hpf_hz: 90.0, sc_lpf_hz: 20000.0))
+                ),
+                makePreset(
+                    id: "comp_limiter",
+                    name: "Transparent Peak Catcher",
+                    note: "Fast 0.2 ms peak protection",
+                    .Compressor(CompressorParams(threshold_db: -6.0, ratio: 16.0, attack_ms: 0.2, release_ms: 50.0, makeup_db: 0.0, knee_db: 0.0, mix: 1.0, rms_mode: false, sc_hpf_hz: 20.0, sc_lpf_hz: 20000.0))
+                ),
+            ]
+        case .bass:
+            return [
+                makePreset(
+                    id: "bass_openback",
+                    name: "Open-Back Sub Weight",
+                    note: "Warm low-end below 70 Hz, clean mids",
+                    .BassEnhancer(BassParams(freq: 70.0, amount: 0.40, harmonics: 0.35, character: 0.25, floor_hz: 20.0, floor_active: false, ceiling_hz: 320.0))
+                ),
+                makePreset(
+                    id: "bass_tight",
+                    name: "Tight Studio Punch",
+                    note: "Controlled 28 Hz sub-cut & transient snap",
+                    .BassEnhancer(BassParams(freq: 65.0, amount: 0.55, harmonics: 0.50, character: 0.78, floor_hz: 28.0, floor_active: true, ceiling_hz: 360.0))
+                ),
+                makePreset(
+                    id: "bass_warm_analog",
+                    name: "Analog Harmonic Body",
+                    note: "Rich 2nd-order warmth for thin mixes",
+                    .BassEnhancer(BassParams(freq: 90.0, amount: 0.45, harmonics: 0.55, character: 0.20, floor_hz: 25.0, floor_active: true, ceiling_hz: 450.0))
+                ),
+                makePreset(
+                    id: "bass_laptop",
+                    name: "Laptop / Small Speaker",
+                    note: "Psychoacoustic upper-bass, 75 Hz floor",
+                    .BassEnhancer(BassParams(freq: 120.0, amount: 0.60, harmonics: 0.65, character: 0.70, floor_hz: 75.0, floor_active: true, ceiling_hz: 550.0))
+                ),
+                makePreset(
+                    id: "bass_earbud",
+                    name: "Earbud Seal Rescue",
+                    note: "Compensates for light low-end seal",
+                    .BassEnhancer(BassParams(freq: 100.0, amount: 0.50, harmonics: 0.60, character: 0.50, floor_hz: 45.0, floor_active: true, ceiling_hz: 500.0))
+                ),
+            ]
+        case .crossfeed:
+            return [
+                makePreset(
+                    id: "xf_bs2b",
+                    name: "BS2B Default (30° / 3m)",
+                    note: "700 Hz, -4.5 dB, 0.26 ms speaker geometry",
+                    .Crossfeed(CrossfeedParams(level_db: -4.5, cutoff: 700.0, delay_ms: 0.26))
+                ),
+                makePreset(
+                    id: "xf_chumoy",
+                    name: "Chu Moy (Warm)",
+                    note: "700 Hz, -6.0 dB, 0.26 ms balanced blend",
+                    .Crossfeed(CrossfeedParams(level_db: -6.0, cutoff: 700.0, delay_ms: 0.26))
+                ),
+                makePreset(
+                    id: "xf_meier",
+                    name: "Jan Meier CORDA",
+                    note: "650 Hz, -9.5 dB, 0.28 ms gentlest audiophile",
+                    .Crossfeed(CrossfeedParams(level_db: -9.5, cutoff: 650.0, delay_ms: 0.28))
+                ),
+                makePreset(
+                    id: "xf_nearfield",
+                    name: "Close Nearfield Monitors",
+                    note: "1 kHz, -3.5 dB, 0.20 ms strong center",
+                    .Crossfeed(CrossfeedParams(level_db: -3.5, cutoff: 1000.0, delay_ms: 0.20))
+                ),
+                makePreset(
+                    id: "xf_subtle",
+                    name: "Ultra-Subtle Relief",
+                    note: "500 Hz, -12.0 dB, 0.30 ms minimal timbre shift",
+                    .Crossfeed(CrossfeedParams(level_db: -12.0, cutoff: 500.0, delay_ms: 0.30))
+                ),
+            ]
+        case .widener:
+            return [
+                makePreset(
+                    id: "wide_master",
+                    name: "Mastering Air (115%)",
+                    note: "100 Hz bass mono, preserves center",
+                    .Widener(WidenerParams(width: 1.15, bass_mono_hz: 100.0))
+                ),
+                makePreset(
+                    id: "wide_stage",
+                    name: "Wide Soundstage (135%)",
+                    note: "120 Hz bass mono, open stereo field",
+                    .Widener(WidenerParams(width: 1.35, bass_mono_hz: 120.0))
+                ),
+                makePreset(
+                    id: "wide_cinema",
+                    name: "Cinema Surround (155%)",
+                    note: "140 Hz bass mono for movies & games",
+                    .Widener(WidenerParams(width: 1.55, bass_mono_hz: 140.0))
+                ),
+                makePreset(
+                    id: "wide_focus",
+                    name: "Intimate Focus (80%)",
+                    note: "Tames overly wide or hard-panned mixes",
+                    .Widener(WidenerParams(width: 0.80, bass_mono_hz: 140.0))
+                ),
+                makePreset(
+                    id: "wide_mono",
+                    name: "Mono Compatibility Check",
+                    note: "0% width, full mono sum",
+                    .Widener(WidenerParams(width: 0.0, bass_mono_hz: 0.0))
+                ),
+            ]
+        case .exciter:
+            return [
+                makePreset(
+                    id: "exc_air",
+                    name: "Silky Mastering Air",
+                    note: "Even-harmonic sheen above 8 kHz",
+                    .Exciter(ExciterParams(freq: 8000.0, amount: 0.22, harmonics: 0.35, blend: 0.80))
+                ),
+                makePreset(
+                    id: "exc_aural",
+                    name: "Aural Presence",
+                    note: "Brings forward vocals & acoustic detail",
+                    .Exciter(ExciterParams(freq: 3500.0, amount: 0.35, harmonics: 0.45, blend: 0.55))
+                ),
+                makePreset(
+                    id: "exc_stream",
+                    name: "Stream / Bluetooth Rescue",
+                    note: "Restores sparkle lost to lossy codecs",
+                    .Exciter(ExciterParams(freq: 5200.0, amount: 0.45, harmonics: 0.60, blend: 0.35))
+                ),
+                makePreset(
+                    id: "exc_tape",
+                    name: "Analog Tape Sheen",
+                    note: "Gentle upper-harmonic polish",
+                    .Exciter(ExciterParams(freq: 6000.0, amount: 0.20, harmonics: 0.25, blend: 0.85))
+                ),
+                makePreset(
+                    id: "exc_bite",
+                    name: "Crisp Transient Bite",
+                    note: "Odd-harmonic edge for rock & synth",
+                    .Exciter(ExciterParams(freq: 4200.0, amount: 0.40, harmonics: 0.70, blend: 0.15))
+                ),
+            ]
+        case .tube:
+            return [
+                makePreset(
+                    id: "tube_class_a",
+                    name: "Class-A Clean Preamp",
+                    note: "Subtle 2nd-harmonic weight, bright top",
+                    .Tube(TubeParams(drive: 0.18, mix: 0.40, bias: 0.55, tone: 1.0))
+                ),
+                makePreset(
+                    id: "tube_triode",
+                    name: "Warm Triode Stage",
+                    note: "Rich even-order warmth, soft highs",
+                    .Tube(TubeParams(drive: 0.38, mix: 0.55, bias: 0.68, tone: 0.65))
+                ),
+                makePreset(
+                    id: "tube_tape",
+                    name: "Reel-to-Reel Tape",
+                    note: "Smooth midrange density, rolled-off top",
+                    .Tube(TubeParams(drive: 0.48, mix: 0.45, bias: 0.35, tone: 0.45))
+                ),
+                makePreset(
+                    id: "tube_console",
+                    name: "Analog Console Bus",
+                    note: "Gentle glue & harmonic depth",
+                    .Tube(TubeParams(drive: 0.28, mix: 0.50, bias: 0.48, tone: 0.85))
+                ),
+                makePreset(
+                    id: "tube_hot",
+                    name: "Parallel Tube Grit",
+                    note: "35% wet saturated edge",
+                    .Tube(TubeParams(drive: 0.75, mix: 0.35, bias: 0.70, tone: 0.72))
+                ),
+            ]
+        case .loudness:
+            return [
+                makePreset(
+                    id: "loud_iso",
+                    name: "ISO 226 Quiet Room",
+                    note: "Balanced Fletcher-Munson compensation",
+                    .Loudness(LoudnessParams(amount: 0.65, bass_bias: 0.55, treble_bias: 0.50, bass_freq: 90.0, output_db: -2.0))
+                ),
+                makePreset(
+                    id: "loud_bg",
+                    name: "Desk Background",
+                    note: "Gentle contour for daytime listening",
+                    .Loudness(LoudnessParams(amount: 0.35, bass_bias: 0.50, treble_bias: 0.45, bass_freq: 85.0, output_db: 0.0))
+                ),
+                makePreset(
+                    id: "loud_warm",
+                    name: "Warm Late-Night",
+                    note: "Full sub-bass without bright treble",
+                    .Loudness(LoudnessParams(amount: 0.55, bass_bias: 0.68, treble_bias: 0.28, bass_freq: 100.0, output_db: -1.5))
+                ),
+                makePreset(
+                    id: "loud_crisp",
+                    name: "Crisp Low-Volume",
+                    note: "Keeps dialogue & detail clear quietly",
+                    .Loudness(LoudnessParams(amount: 0.45, bass_bias: 0.40, treble_bias: 0.65, bass_freq: 80.0, output_db: 0.0))
+                ),
+            ]
+        case .magicBoost:
+            return [
+                makePreset(
+                    id: "mb_laptop",
+                    name: "Laptop Speakers",
+                    note: "Balanced fullness & speech clarity",
+                    .MagicBoost(MagicBoostParams(amount: 0.55, clarity: 0.40, low_xover: 280.0, high_xover: 3500.0))
+                ),
+                makePreset(
+                    id: "mb_voice",
+                    name: "Voice & Meetings",
+                    note: "Midrange focus for clear speech",
+                    .MagicBoost(MagicBoostParams(amount: 0.30, clarity: 0.65, low_xover: 220.0, high_xover: 2800.0))
+                ),
+                makePreset(
+                    id: "mb_media",
+                    name: "Rich Media & Film",
+                    note: "Full body and presence on small drivers",
+                    .MagicBoost(MagicBoostParams(amount: 0.70, clarity: 0.35, low_xover: 320.0, high_xover: 4000.0))
+                ),
+                makePreset(
+                    id: "mb_subtle",
+                    name: "Desktop Monitor Polish",
+                    note: "Light dynamic lift",
+                    .MagicBoost(MagicBoostParams(amount: 0.30, clarity: 0.25, low_xover: 250.0, high_xover: 3500.0))
+                ),
+            ]
+        case .deEsser:
+            return [
+                makePreset(
+                    id: "de_male",
+                    name: "Male Vocal / Podcast",
+                    note: "5.5 kHz 's'/'sh' control",
+                    .DeEsser(DeEsserParams(freq: 5500.0, threshold_db: -24.0, amount: 0.50, q: 1.8))
+                ),
+                makePreset(
+                    id: "de_female",
+                    name: "Female Vocal / Bright",
+                    note: "7.5 kHz upper sibilance",
+                    .DeEsser(DeEsserParams(freq: 7500.0, threshold_db: -26.0, amount: 0.55, q: 2.2))
+                ),
+                makePreset(
+                    id: "de_iem",
+                    name: "Harsh IEM / Headphone Tamer",
+                    note: "Wide Q 6.2 kHz fatigue relief",
+                    .DeEsser(DeEsserParams(freq: 6200.0, threshold_db: -22.0, amount: 0.40, q: 0.9))
+                ),
+                makePreset(
+                    id: "de_cymbal",
+                    name: "Cymbal & Hi-Hat Smooth",
+                    note: "9.5 kHz brittle top-end control",
+                    .DeEsser(DeEsserParams(freq: 9500.0, threshold_db: -25.0, amount: 0.45, q: 1.4))
+                ),
+                makePreset(
+                    id: "de_tight",
+                    name: "Surgical Sibilance Cut",
+                    note: "Narrow Q 3.0 deep attenuation",
+                    .DeEsser(DeEsserParams(freq: 6800.0, threshold_db: -30.0, amount: 0.75, q: 3.0))
+                ),
+            ]
+        case .reverb:
+            return [
+                makePreset(
+                    id: "rev_nearfield",
+                    name: "Nearfield Studio Room",
+                    note: "Intimate early ambience, 200 Hz cut",
+                    .Reverb(ReverbParams(room_size: 0.24, damping: 0.65, width: 0.70, mix: 0.10, pre_delay_ms: 8.0, low_cut_hz: 200.0, high_cut_hz: 8500.0))
+                ),
+                makePreset(
+                    id: "rev_abbey",
+                    name: "Abbey Road Chamber",
+                    note: "350 Hz–6.5 kHz wet EQ, zero mud",
+                    .Reverb(ReverbParams(room_size: 0.52, damping: 0.58, width: 0.85, mix: 0.16, pre_delay_ms: 22.0, low_cut_hz: 350.0, high_cut_hz: 6500.0))
+                ),
+                makePreset(
+                    id: "rev_plate",
+                    name: "Vocal Plate",
+                    note: "28 ms pre-delay, bright dense tail",
+                    .Reverb(ReverbParams(room_size: 0.45, damping: 0.35, width: 0.90, mix: 0.14, pre_delay_ms: 28.0, low_cut_hz: 250.0, high_cut_hz: 10000.0))
+                ),
+                makePreset(
+                    id: "rev_hall",
+                    name: "Warm Concert Hall",
+                    note: "Lush acoustic space for orchestral/jazz",
+                    .Reverb(ReverbParams(room_size: 0.72, damping: 0.62, width: 0.92, mix: 0.20, pre_delay_ms: 32.0, low_cut_hz: 160.0, high_cut_hz: 7000.0))
+                ),
+                makePreset(
+                    id: "rev_cathedral",
+                    name: "Ambient Cathedral",
+                    note: "Long atmospheric tail, 45 ms pre-delay",
+                    .Reverb(ReverbParams(room_size: 0.88, damping: 0.45, width: 1.0, mix: 0.24, pre_delay_ms: 45.0, low_cut_hz: 180.0, high_cut_hz: 9000.0))
+                ),
+            ]
+        case .autoGain:
+            return [
+                makePreset(
+                    id: "ag_streaming",
+                    name: "Streaming (-14 LUFS)",
+                    note: "Spotify / YouTube loudness target",
+                    .AutoGain(AutoGainParams(target_lufs: -14.0, max_boost_db: 6.0, max_cut_db: 18.0, silence_db: -55.0, speed: 0.45))
+                ),
+                makePreset(
+                    id: "ag_podcast",
+                    name: "Broadcast / Podcast (-16 LUFS)",
+                    note: "AES/podcast standard, faster tracking",
+                    .AutoGain(AutoGainParams(target_lufs: -16.0, max_boost_db: 9.0, max_cut_db: 18.0, silence_db: -50.0, speed: 0.65))
+                ),
+                makePreset(
+                    id: "ag_audiophile",
+                    name: "Audiophile Dynamic (-18 LUFS)",
+                    note: "Slow, transparent album-level matching",
+                    .AutoGain(AutoGainParams(target_lufs: -18.0, max_boost_db: 6.0, max_cut_db: 15.0, silence_db: -60.0, speed: 0.25))
+                ),
+                makePreset(
+                    id: "ag_ebu",
+                    name: "EBU R128 Quiet (-23 LUFS)",
+                    note: "Broadcast reference with high headroom",
+                    .AutoGain(AutoGainParams(target_lufs: -23.0, max_boost_db: 4.0, max_cut_db: 22.0, silence_db: -55.0, speed: 0.40))
+                ),
+            ]
+        case .stereoUtil:
+            return [
+                makePreset(
+                    id: "su_center",
+                    name: "Center Focus (+Mid)",
+                    note: "+2.0 dB Mid, -1.5 dB Side for vocals",
+                    .StereoUtil(StereoUtilParams(mid_db: 2.0, side_db: -1.5))
+                ),
+                makePreset(
+                    id: "su_side",
+                    name: "Side Air (+Side)",
+                    note: "-1.0 dB Mid, +2.5 dB Side ambience",
+                    .StereoUtil(StereoUtilParams(mid_db: -1.0, side_db: 2.5))
+                ),
+                makePreset(
+                    id: "su_mono",
+                    name: "Mono Sum",
+                    note: "Check phase or single-earbud listening",
+                    .StereoUtil(StereoUtilParams(mono: true))
+                ),
+                makePreset(
+                    id: "su_swap",
+                    name: "Swap L / R",
+                    note: "Flip left and right channels",
+                    .StereoUtil(StereoUtilParams(swap_lr: true))
+                ),
+            ]
+        case .convolver:
+            return [
+                makeConvolverPreset(id: "conv_full", name: "100% Correction / HRTF", note: "Full wet signal", mix: 1.0, gainDb: 0.0),
+                makeConvolverPreset(id: "conv_blend", name: "50% Room Blend", note: "Parallel room/speaker IR", mix: 0.5, gainDb: 0.0),
+                makeConvolverPreset(id: "conv_subtle", name: "25% Subtle Ambience", note: "Light coloration from IR", mix: 0.25, gainDb: 0.0),
+            ]
+        case .audioUnit:
+            return []
+        }
+    }
+}
+
 private func pct(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
 private func db(_ v: Double) -> String { String(format: "%.1f dB", v) }
 private func ms(_ v: Double) -> String { v < 10 ? String(format: "%.1f ms", v) : String(format: "%.0f ms", v) }

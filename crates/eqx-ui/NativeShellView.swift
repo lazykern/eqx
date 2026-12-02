@@ -193,7 +193,7 @@ struct NativeRootView: View {
                                     } label: {
                                         HStack {
                                             if let note = store.presetLoadNote(p, kind: pkind) {
-                                                Text(p) + Text(" — \(note)").foregroundColor(.secondary)
+                                                Text(p) + Text(" · \(note)").foregroundColor(.secondary)
                                             } else {
                                                 Text(p)
                                             }
@@ -712,7 +712,7 @@ struct NativeSheetHost: View {
             let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1"
             VStack(alignment: .leading, spacing: 12) {
                 Text("eqx").font(.title2.bold())
-                Text("Version \(version) — System-wide equalizer for macOS.")
+                Text("Version \(version) · System-wide equalizer for macOS.")
                     .foregroundStyle(.secondary)
                 HStack {
                     Spacer()
@@ -810,8 +810,8 @@ private struct NativeImportPresetSheet: View {
             Text(isFx ? "Import Effect Preset" : "Import EQ Preset").font(.headline)
             if let preview {
                 Text(isFx
-                     ? "\(preview.fileName) — creates an effect preset from an eqx JSON export."
-                     : "\(preview.fileName) — creates an EQ preset from Equalizer APO, ParametricEQ.txt, Peace, or REW.")
+                     ? "\(preview.fileName): creates an effect preset from an eqx JSON export."
+                     : "\(preview.fileName): creates an EQ preset from Equalizer APO, ParametricEQ.txt, Peace, or REW.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
                     Text("Name:").frame(width: 50, alignment: .trailing)

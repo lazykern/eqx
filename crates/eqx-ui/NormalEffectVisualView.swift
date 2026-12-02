@@ -1,15 +1,37 @@
 import AVFoundation
 import SwiftUI
 
+@MainActor
+@Observable
 private final class IrWaveformCache {
     static let shared = IrWaveformCache()
     private var cache: [String: [Float]] = [:]
+    private var loading: Set<String> = []
+    private var failed: Set<String> = []
 
     func peaks(for path: String, bins: Int = 96) -> [Float]? {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let hit = cache[trimmed] { return hit }
+        if loading.contains(trimmed) || failed.contains(trimmed) { return nil }
 
+        loading.insert(trimmed)
+        DispatchQueue.global(qos: .utility).async {
+            let computed = Self.loadPeaks(trimmed, bins: bins)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.loading.remove(trimmed)
+                if let computed {
+                    self.cache[trimmed] = computed
+                } else {
+                    self.failed.insert(trimmed)
+                }
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func loadPeaks(_ trimmed: String, bins: Int) -> [Float]? {
         let resolved = resolveUrl(trimmed)
         guard let url = resolved,
               let file = try? AVAudioFile(forReading: url) else {
@@ -53,11 +75,10 @@ private final class IrWaveformCache {
         if maxPeak > 0 {
             for b in 0..<bins { out[b] /= maxPeak }
         }
-        cache[trimmed] = out
         return out
     }
 
-    private func resolveUrl(_ raw: String) -> URL? {
+    nonisolated private static func resolveUrl(_ raw: String) -> URL? {
         let fm = FileManager.default
         let expanded = (raw as NSString).expandingTildeInPath
         if expanded.hasPrefix("/") && fm.fileExists(atPath: expanded) {

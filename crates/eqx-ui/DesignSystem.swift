@@ -297,7 +297,7 @@ extension ChannelMode {
 }
 
 private final class ScrollWheelHolder: @unchecked Sendable {
-    var onScroll: (Double) -> Void = { _ in }
+    var onScroll: (Double) -> Bool = { _ in false }
     weak var view: NSView?
     var monitor: Any?
 
@@ -312,8 +312,7 @@ private final class ScrollWheelHolder: @unchecked Sendable {
             let pt = view.convert(event.locationInWindow, from: nil)
             guard view.visibleRect.contains(pt) else { return event }
             let dy = Double(event.scrollingDeltaY)
-            if abs(dy) > 0.001 {
-                self.onScroll(event.hasPreciseScrollingDeltas ? dy / 8 : dy)
+            if abs(dy) > 0.001, self.onScroll(event.hasPreciseScrollingDeltas ? dy / 8 : dy) {
                 return nil
             }
             return event
@@ -349,8 +348,19 @@ private struct ScrollWheelAnchor: NSViewRepresentable {
 }
 
 struct ScrollWheelModifier: ViewModifier {
-    var onScroll: (Double) -> Void
+    var onScroll: (Double) -> Bool
     @State private var holder = ScrollWheelHolder()
+
+    init(onScroll: @escaping (Double) -> Void) {
+        self.onScroll = { dy in
+            onScroll(dy)
+            return true
+        }
+    }
+
+    init(onScrollHandled: @escaping (Double) -> Bool) {
+        self.onScroll = onScrollHandled
+    }
 
     func body(content: Content) -> some View {
         holder.onScroll = onScroll
@@ -364,6 +374,10 @@ struct ScrollWheelModifier: ViewModifier {
 extension View {
     func onScrollWheel(perform: @escaping (Double) -> Void) -> some View {
         modifier(ScrollWheelModifier(onScroll: perform))
+    }
+
+    func onScrollWheelIf(_ perform: @escaping (Double) -> Bool) -> some View {
+        modifier(ScrollWheelModifier(onScrollHandled: perform))
     }
 }
 

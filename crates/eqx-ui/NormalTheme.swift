@@ -786,25 +786,43 @@ struct NormalSegmentedSlider: View {
     var body: some View {
         let t = min(max(fraction, 0), 1)
         let lit = Int((t * Double(segments)).rounded())
+        let totalHeight = tickAtIndex != nil ? height + 12 : height + 8
         GeometryReader { geo in
             let w = geo.size.width
-            HStack(spacing: 2) {
-                ForEach(0..<segments, id: \.self) { i in
+            Canvas { ctx, size in
+                guard segments > 0, size.width > 0 else { return }
+                let gap: CGFloat = 2
+                let tickW: CGFloat = 2
+                let hasTick = tickAtIndex.map { $0 >= 0 && $0 < segments } ?? false
+                let itemCount = segments + (hasTick ? 1 : 0)
+                let totalGapW = CGFloat(max(0, itemCount - 1)) * gap
+                let segW = max(1, (size.width - totalGapW - (hasTick ? tickW : 0)) / CGFloat(segments))
+                let segY = (size.height - height) * 0.5
+                let tickH = height + 10
+                let tickY = (size.height - tickH) * 0.5
+                let offColor = NormalColor.meterOff
+                let mutedColor = NormalColor.faint
+                let overColor = NormalColor.over
+                let tickColor = Color(hex: 0x7E7E85)
+
+                var x: CGFloat = 0
+                for i in 0..<segments {
                     let isLit = i < lit
-                    let segColor: Color = {
-                        if !isLit { return NormalColor.meterOff }
-                        if muted || disabled { return NormalColor.faint }
-                        if let amberFromIndex, i >= amberFromIndex { return NormalColor.over }
-                        return color
-                    }()
-                    Rectangle()
-                        .fill(segColor)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: height)
+                    let segColor: Color
+                    if !isLit {
+                        segColor = offColor
+                    } else if muted || disabled {
+                        segColor = mutedColor
+                    } else if let amberFromIndex, i >= amberFromIndex {
+                        segColor = overColor
+                    } else {
+                        segColor = color
+                    }
+                    ctx.fill(Path(CGRect(x: x, y: segY, width: segW, height: height)), with: .color(segColor))
+                    x += segW + gap
                     if tickAtIndex == i {
-                        Rectangle()
-                            .fill(Color(hex: 0x7E7E85))
-                            .frame(width: 2, height: height + 10)
+                        ctx.fill(Path(CGRect(x: x, y: tickY, width: tickW, height: tickH)), with: .color(tickColor))
+                        x += tickW + gap
                     }
                 }
             }
@@ -828,7 +846,7 @@ struct NormalSegmentedSlider: View {
                 }
             )
         }
-        .frame(height: tickAtIndex != nil ? height + 12 : height + 8)
+        .frame(height: totalHeight)
         .help("Drag or scroll to change\nDouble-click to reset")
     }
 }
@@ -887,7 +905,7 @@ struct NormalMenuOption: View {
         Button(action: action) {
             HStack {
                 if let note, !note.isEmpty {
-                    Text(title) + Text(" — \(note)").foregroundColor(.secondary)
+                    Text(title) + Text(" · \(note)").foregroundColor(.secondary)
                 } else {
                     Text(title)
                 }
