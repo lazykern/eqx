@@ -134,6 +134,10 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         installStatusItem()
         let mods = UInt32(cmdKey | optionKey | controlKey)
         hotKeys = GlobalHotKeys([
+            .init(keyCode: UInt32(kVK_ANSI_E), modifiers: mods, pressed: { [weak self] in
+                guard let s = self?.store else { return }
+                s.setEnabled(s.settings.bypass)
+            }),
             .init(keyCode: UInt32(kVK_ANSI_H), modifiers: mods, pressed: { [weak self] in self?.store.setHoldBypass(true) },
                   released: { [weak self] in self?.store.setHoldBypass(false) }),
             .init(keyCode: UInt32(kVK_ANSI_B), modifiers: mods, pressed: { [weak self] in self?.store.toggleCompareSlot() }),

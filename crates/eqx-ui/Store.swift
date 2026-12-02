@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 
 struct TypeSwitchFeedback: Equatable, Identifiable {
     let id = UUID()
-    let teMessage: String
+    let normalMessage: String
     let nativeMessage: String
     let canUndo: Bool
 }
@@ -1180,7 +1180,7 @@ final class EqxStore {
         selectedBandIndex = n == 0 ? nil : min(idx, n - 1)
     }
 
-    private func typeSwitchTeSentence(for t: EqType) -> String {
+    private func typeSwitchNormalSentence(for t: EqType) -> String {
         let flat = isEqTypeFlat(t) ? " (flat)" : ""
         if isEqPlaying {
             return "Now playing \(t.label)\(flat)."
@@ -1210,16 +1210,16 @@ final class EqxStore {
             self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
             if isCopyToParametric {
                 let tail = self.isEqPlaying
-                    ? self.typeSwitchTeSentence(for: t)
+                    ? self.typeSwitchNormalSentence(for: t)
                     : "\(self.eqOffReason)."
                 self.typeFeedback = TypeSwitchFeedback(
-                    teMessage: "Copied to Parametric. \(tail) \(prevType.label) is unchanged.",
+                    normalMessage: "Copied to Parametric. \(tail) \(prevType.label) is unchanged.",
                     nativeMessage: "Copied to Parametric. \(prevType.label) is unchanged",
                     canUndo: true
                 )
             } else {
                 self.typeFeedback = TypeSwitchFeedback(
-                    teMessage: self.typeSwitchTeSentence(for: t),
+                    normalMessage: self.typeSwitchNormalSentence(for: t),
                     nativeMessage: self.typeSwitchNativeSentence(for: t),
                     canUndo: true
                 )
@@ -1258,7 +1258,7 @@ final class EqxStore {
                 self.selectedBandIndex = self.settings.bands.isEmpty ? nil : 0
                 let type = self.eqType
                 let message = type == prevType ? "Loaded \(name)" : "Loaded \(name) in \(type.label)"
-                self.typeFeedback = TypeSwitchFeedback(teMessage: message, nativeMessage: message, canUndo: true)
+                self.typeFeedback = TypeSwitchFeedback(normalMessage: message, nativeMessage: message, canUndo: true)
             } else {
                 self.fxPreset = name
                 self.fxPresetEdited = false
@@ -2142,7 +2142,7 @@ final class EqxStore {
         let plist = launchAgentPlistUrl
         if on {
             guard let exe = findEqxBinaryForLaunchAgent() else {
-                return .failure(NSError(domain: "eqx", code: 1, userInfo: [NSLocalizedDescriptionKey: "eqx.app not found; run ./bundle.sh install first"]))
+                return .failure(NSError(domain: "eqx", code: 1, userInfo: [NSLocalizedDescriptionKey: "eqx.app not found; run `just install` first"]))
             }
             let home = NSHomeDirectory()
             let body = """

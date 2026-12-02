@@ -644,7 +644,16 @@ struct NativeRootView: View {
             if cmd && chars == "," { setPage(.settings); return nil }
             if cmd && shift && chars == "c" { NotificationCenter.default.post(name: .eqxCopyParametric, object: nil); return nil }
             if cmd && !shift && !opt && chars == "i" { openImportPicker(); return nil }
-            if cmd && ev.modifierFlags.contains(.shift) && ev.keyCode == 51 && ui.sheet == nil { store.resetActiveEq(); ui.showHud("\(store.eqType.label) reset", icon: "arrow.counterclockwise"); return nil }
+            if cmd && ev.modifierFlags.contains(.shift) && ev.keyCode == 51 && ui.sheet == nil {
+                if page == .effects {
+                    store.resetEffects()
+                    ui.showHud("Effects reset", icon: "arrow.counterclockwise")
+                } else {
+                    store.resetActiveEq()
+                    ui.showHud("\(store.eqType.label) reset", icon: "arrow.counterclockwise")
+                }
+                return nil
+            }
             if cmd && ["1", "2", "3", "4", "5"].contains(chars), let i = Int(chars), i <= Page.allCases.count {
                 setPage(Page.allCases[i - 1])
                 return nil

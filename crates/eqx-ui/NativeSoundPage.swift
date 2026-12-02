@@ -454,14 +454,14 @@ struct NativeSoundPage: View {
                     editInitialText: String(format: "%.1f", store.displayedPreampDb),
                     color: (eqOff || store.settings.auto_preamp) ? .secondary : .primary,
                     width: 72,
-                    onCommitNumber: { v in store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...6) } },
+                    onCommitNumber: { v in store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...24) } },
                     onReset: { store.mutate { $0.auto_preamp = true; $0.preamp_db = 0 } }
                 )
                 .disabled(eqOff)
 
                 Stepper("", value: Binding(get: { store.settings.preamp_db }, set: { v in
-                    store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...6) }
-                }), in: -24...6, step: 0.5)
+                    store.mutate { $0.auto_preamp = false; $0.preamp_db = v.clamped(to: -24...24) }
+                }), in: -24...24, step: 0.5)
                 .labelsHidden()
                 .disabled(eqOff || store.settings.auto_preamp)
             }
@@ -518,6 +518,25 @@ struct NativeSoundPage: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clip indicator. Click to reset.")
+            }
+            NativeRowDivider()
+
+            NativeRow {
+                Text("Limiter ceiling")
+                Spacer()
+                Slider(value: Binding(
+                    get: { store.settings.limiter_ceiling_db },
+                    set: { v in store.mutate({ $0.limiter_ceiling_db = ((v * 10).rounded() / 10).clamped(to: -12...6) }, recordUndo: false) }
+                ), in: -12...6)
+                .tint(NativeColors.accent())
+                .frame(width: 210)
+                NativeEditableValue(
+                    displayText: String(format: "%.1f dB", store.settings.limiter_ceiling_db),
+                    editInitialText: String(format: "%.1f", store.settings.limiter_ceiling_db),
+                    width: 72,
+                    onCommitNumber: { v in store.mutate { $0.limiter_ceiling_db = v.clamped(to: -12...6) } },
+                    onReset: { store.mutate { $0.limiter_ceiling_db = -0.3 } }
+                )
             }
             NativeRowDivider()
 

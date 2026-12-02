@@ -28,7 +28,7 @@
 - Two separate preset kinds: EQ presets (EQ type, bands, preamp) and Effect presets (effects chain), never mixed; both can be bound per output or set as fallbacks
 - Headphone correction from [AutoEq](https://github.com/jaakkopasanen/AutoEq) measurements (about 5,000 models) or an imported `ParametricEQ.txt` or Equalizer APO config, kept separate from your sound presets, with strength, bass shelf, tilt and keep-bass adjustments
 - Import and export [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) `config.txt` files (the format AutoEq, Peace and MacEQ share) as presets or corrections; unsupported lines are reported, not dropped silently
-- Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, exciter and tube saturation (both 4x oversampled), speaker boost
+- Effects: loudness compensation, compressor, bass enhancer, crossfeed, stereo widener, exciter and tube saturation (both 4x oversampled), speaker boost, de-esser, room reverb, auto gain, stereo utility, convolver (IR), and macOS Audio Units
 - Preamp up to +24 dB with a limiter, balance, per-app volume
 - Live spectrum, level-matched A/B compare, hold to hear the original
 - Apps in a call (mic and sound in use) play unprocessed; `eqx calls off` turns this off
@@ -37,27 +37,27 @@
 ## Requirements
 
 - macOS 14.2 or later (Core Audio process taps)
-- Apple Silicon or Intel (`./bundle.sh` builds for your Mac's architecture by default; pass `--universal` to build both `arm64` and `x86_64`)
-- Rust toolchain and the Xcode command line tools (`swiftc`, `codesign`, `iconutil`)
+- Apple Silicon or Intel (`./scripts/bundle.sh` builds for your Mac's architecture by default; pass `--universal` or run `just build-universal` to build both `arm64` and `x86_64`)
+- Rust toolchain, [just](https://github.com/casey/just) (optional, or run `./scripts/*.sh` directly), and the Xcode command line tools (`swiftc`, `codesign`, `iconutil`)
 
 ## Install
 
 ```sh
 git clone https://github.com/lazykern/eqx
 cd eqx
-./bundle.sh setup-sign       # optional: creates a local eqx-dev cert so macOS remembers audio permission
-./bundle.sh install          # builds and installs eqx.app to ~/Applications and symlinks ~/.local/bin/eqx
+just setup-sign              # optional: creates a local eqx-dev cert so macOS remembers audio permission
+just install                 # builds and installs eqx.app to ~/Applications and symlinks ~/.local/bin/eqx
 eqx autostart on             # start at login (optional)
 open ~/Applications/eqx.app
 ```
 
 On first launch macOS asks once for **System Audio Recording** permission.
 
-`./bundle.sh setup-sign` creates a local `eqx-dev` certificate in `.sign/` (git-ignored) and imports it into your login keychain. Without it, builds are ad-hoc signed, which changes the signature on every rebuild and causes macOS to ask for audio permission again.
+`just setup-sign` (or `./scripts/setup-sign.sh`) creates a local `eqx-dev` certificate in `.sign/` (git-ignored) and imports it into your login keychain. Without it, builds are ad-hoc signed, which changes the signature on every rebuild and causes macOS to ask for audio permission again.
 
 ## Using it
 
-**Menu bar.** Turn eqx on or off, pick the output, headphone correction and preset, toggle effects, and set app volumes. Shortcuts that work from anywhere: hold ⌃⌥⌘H to hear the original, ⌃⌥⌘B starts A/B compare or switches between A and B.
+**Menu bar.** Turn eqx on or off, pick the output, headphone correction and preset, toggle effects, and set app volumes. Shortcuts that work from anywhere: ⌃⌥⌘E turns eqx on or off, hold ⌃⌥⌘H to hear the original, ⌃⌥⌘B starts A/B compare or switches between A and B, and ⌃⌥⌘↑/↓ adjusts master volume.
 
 **Editor window** (Open eqx… in the menu):
 
@@ -65,7 +65,7 @@ On first launch macOS asks once for **System Audio Recording** permission.
 - Effects
 - Headphones & Outputs
 - App Volume
-- Settings (accent colour, start at login)
+- Settings (interface style, accent colour, fallback presets, graphic compensation, calls passthrough, backup & restore, start at login)
 
 **Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it, `h`/`l` set the strength, `[`/`]` the bass shelf, `{`/`}` the tilt, `K` keeps the headphones' own bass). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. In the graphic fader view `h`/`l` select and `j`/`k` adjust. `T` cycles the EQ type (Simple, Graphic, Parametric; each keeps its own bands), `:eq <type>` and `:bands 10|15|31` pick one. `A` switches A/B compare (level-matched; `:compare off` ends it), `C` stores the current sound in the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
 
@@ -77,20 +77,27 @@ On first launch macOS asks once for **System Audio Recording** permission.
 eqx on | off | toggle | status | watch
 eqx hold        on | off
 eqx compare     a | b | off | store a|b
+eqx volume      [<dB|+dB|-dB|up|down|reset>]
+eqx meter       [--lufs] [--reset]
 eqx preset      list [--kind eq|fx] | load <name> [--kind eq|fx] | save <name> [--kind eq|fx] | rm <name> [--kind eq|fx]
-                | export [name] [--format parametric|apo] | import <file> [--name <preset>] [-f]
+                | export [name] [--format parametric|apo] [--kind eq|fx] | import <file> [--name <preset>] [-f] [--kind eq|fx]
 eqx eq          get | set [--preamp DB] [--auto-preamp on|off] [--graphic-compensation on|off] [--balance X] [--limiter DB] [--band I:gain=..,freq=..,q=..,type=..]... [--transient]
                 | patch '<json>' | reset [--scope eq|effects|all] | response <hz>...
                 | type [simple|graphic10|graphic15|graphic31|parametric] [--copy-to-parametric]
 eqx fx          list | on <effect> | off <effect>
+eqx au          list | add <subtype> <manufacturer>
+eqx ir          list | import <file> [--name <name>] [-f] | rm <name> | export-eq <out.wav> [--no-correction] [--rate HZ] [--frames N]
 eqx output      list | use <name> | bind <preset> [--kind eq|fx] [--output <name>] | unbind [--kind eq|fx] [--output <name>] | off|on [--output <name>] | fallback <preset>|none [--kind eq|fx] | profiles
 eqx correction  list | show [--output <name>] | use <saved> | off | forget <saved>
                 | adjust [--strength %] [--bass DB] [--tilt DB] [--keep-bass on|off] [--reset]
                 | search <model> | apply <model> [n] | save <model> [n] [--as <preset>]
                 | import <ParametricEQ.txt|config.txt> [--name <name>] | export [--output <name>]
+eqx speaker     search <model> | apply <model> [n] | save <model> [n] [--as <preset>]
 eqx app         list | vol <app> <50%|0.5> | reset <app>
+eqx rules       list | add <bundle_id> [--eq <preset>] [--fx <preset>] [--trigger playing|frontmost] | rm <bundle_id>
+eqx backup      export <file.json> [--no-irs] | import <file.json> [-f]
 eqx calls       [on | off | status]
-eqx daemon      run | quit | doctor | selftest | apptest
+eqx daemon      start | stop | restart | status | run | doctor | selftest | apptest
 eqx tui | ui | autostart on|off|status | completions <shell> | raw '<json request>'
 ```
 
@@ -133,16 +140,17 @@ The daemon captures system audio with Core Audio process taps and a private aggr
 | `crates/eqx-engine` | Core Audio tap and aggregate device (`lib.rs`), property listeners (`watch.rs`), rebuild planning (`plan.rs`), call detection (`calls.rs`), permission check (`perm.rs`) |
 | `crates/eqx` | Daemon, socket protocol, CLI (`cli.rs`), TUI, AutoEq client, Equalizer APO import and export (`apo.rs`) |
 | `crates/eqx-ui` | SwiftUI menu bar app and editor window |
-| `bundle.sh` | Builds and signs `eqx.app` |
+| `justfile` / `scripts/` | Builds, signs, installs, and packages `eqx.app` (`.dmg` / `.zip`) |
 
-State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset`, `current_fx_preset`, `presets/eq/`, `presets/fx/` (legacy presets are backed up in `presets/legacy-backup/`), `corrections.json`, `correction_library.json`, `device_profiles.json`, `device_fx_profiles.json`, `apps.json`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback presets), `ui.toml` (theme and accent), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
+State lives in `~/.config/eqx`: `current.json`, `eq_slots.json`, `current_preset`, `current_fx_preset`, `presets/eq/`, `presets/fx/` (legacy presets are backed up in `presets/legacy-backup/`), `corrections.json`, `correction_library.json`, `device_profiles.json`, `device_fx_profiles.json`, `apps.json`, `app_rules.json`, `irs/`, `daemon.json` (calls passthrough, outputs eqx is off for, fallback presets, menu bar preset order), `ui.toml` (interface style, accent, colour coding), `autoeq_index.md` (cached AutoEq index), `daemon.log` (when started at login), `eqx-tui.command` (written by the app to open the TUI), and the socket.
 
 ## Development
 
 ```sh
-cargo test --workspace
-./bundle.sh                  # build target/eqx.app without installing
-./bundle.sh --dev            # fast dev build (debug Rust + optimized DSP, Swift -Onone)
+just test                    # cargo test --workspace
+just build                   # build target/eqx.app without installing
+just dev                     # fast dev build (debug Rust + optimized DSP, Swift -Onone)
+just package                 # build universal .dmg, .zip, and checksums in target/dist/
 ```
 
 [STATUS.md](STATUS.md) lists what has been tested on real hardware and what has not.

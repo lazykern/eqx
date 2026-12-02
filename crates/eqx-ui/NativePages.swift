@@ -804,6 +804,10 @@ struct NativeSettingsPage: View {
     @State private var customColor = Color.orange
 
     private let keys: [(String, String)] = [
+        ("Turn eqx on or off, from any app", "⌃⌥⌘E"),
+        ("Hold to hear the original, from any app", "⌃⌥⌘H"),
+        ("Compare A/B, from any app", "⌃⌥⌘B"),
+        ("Master volume ±2 dB, from any app", "⌃⌥⌘↑/↓"),
         ("Go to a page", "⌘1–5"),
         ("Settings", "⌘,"),
         ("Hold to hear the original", "Space"),
@@ -814,7 +818,7 @@ struct NativeSettingsPage: View {
         ("Save EQ or effect preset", "⌘S"),
         ("Import EQ preset", "⌘I"),
         ("Copy as ParametricEQ.txt", "⇧⌘C"),
-        ("Reset the selected EQ", "⌘⌫"),
+        ("Reset the selected EQ or effects", "⇧⌘⌫"),
     ]
 
     var body: some View {
@@ -960,28 +964,10 @@ struct NativeSettingsPage: View {
                     }
                     Spacer()
                     Button("Export Backup…") {
-                        store.exportBackup(includeIrs: true) { json in
-                            guard let json else { return }
-                            store.presentSavePanel(
-                                defaultName: "eqx-backup.json",
-                                allowedExtensions: ["json"],
-                                title: "Export eqx Backup",
-                                text: json
-                            ) { url in
-                                ui.showHud("Exported \(url.lastPathComponent)")
-                            }
-                        }
+                        store.presentExportBackupPanel { msg in ui.showHud(msg) }
                     }
                     Button("Import Backup…") {
-                        let p = NSOpenPanel()
-                        p.allowedContentTypes = [.json]
-                        p.allowsMultipleSelection = false
-                        p.begin { resp in
-                            guard resp == .OK, let url = p.url else { return }
-                            store.importBackup(from: url, overwrite: false) { ok, msg in
-                                ui.showHud(msg)
-                            }
-                        }
+                        store.presentImportBackupPanel { msg in ui.showHud(msg) }
                     }
                 }
             }

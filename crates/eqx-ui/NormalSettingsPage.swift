@@ -14,6 +14,9 @@ struct NormalSettingsPage: View {
     private let customPresets = ["#FF6B3D", "#FAB413", "#4A95FF", "#3FD486", "#F2F1EC", "#FF4D6A"]
     private let shortcuts: [(String, String)] = [
         ("Turn eqx on or off, from any app", "⌃ ⌥ ⌘ E"),
+        ("Hold to hear the original, from any app", "⌃ ⌥ ⌘ H"),
+        ("Compare A/B, from any app", "⌃ ⌥ ⌘ B"),
+        ("Master volume ±2 dB, from any app", "⌃ ⌥ ⌘ ↑/↓"),
         ("Go to a page", "⌘ 1–5"),
         ("Settings", "⌘ ,"),
         ("Hold to hear the original", "Space"),
@@ -26,7 +29,7 @@ struct NormalSettingsPage: View {
         ("Save EQ preset, or effect preset on Effects", "⌘ S"),
         ("Import EQ preset", "⌘ I"),
         ("Copy as ParametricEQ.txt", "⇧ ⌘ C"),
-        ("Reset the selected EQ", "⌘ ⌫"),
+        ("Reset the selected EQ or effects", "⇧ ⌘ ⌫"),
         ("Add a band", "Double-click"),
         ("Move selected band", "Drag"),
         ("Open eqx in Terminal, in the menu", "⌥"),
@@ -62,7 +65,28 @@ struct NormalSettingsPage: View {
 
     private var leftColumn: some View {
         VStack(alignment: .leading, spacing: 10) {
+            NormalSectionHeader("Interface")
+
+            NormalMenuButton(width: 220) {
+                NormalMenuOption(title: "Normal", isSelected: prefs.uiStyle == .normal) {
+                    prefs.setUiStyle(.normal)
+                }
+                NormalMenuOption(title: "Native macOS", isSelected: prefs.uiStyle == .native) {
+                    prefs.setUiStyle(.native)
+                }
+                NormalMenuOption(title: "Classic", isSelected: prefs.uiStyle == .classic) {
+                    prefs.setUiStyle(.classic)
+                }
+            } label: {
+                Text(prefs.uiStyle == .native ? "Native macOS" : (prefs.uiStyle == .classic ? "Classic" : "Normal"))
+                    .font(NormalFont.body).foregroundStyle(NormalColor.text)
+                Spacer()
+            }
+            Text("\(prefs.uiStyle.summary) Stored in ~/.config/eqx/ui.toml.")
+                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
+
             NormalSectionHeader("Accent colour")
+                .padding(.top, 6)
 
             NormalMenuButton(width: 220) {
                 NormalMenuOption(title: "Use the macOS accent", isSelected: !prefs.isCustom) {
@@ -186,7 +210,7 @@ struct NormalSettingsPage: View {
             NormalSectionHeader("Setup assistant")
                 .padding(.top, 6)
             HStack(spacing: 10) {
-                Text("Permission, headphones and start at login, in three steps.")
+                Text("Interface, permission, headphones and start at login, in four steps.")
                     .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 NormalButton(title: "Show again") { ui.overlay = .setup }

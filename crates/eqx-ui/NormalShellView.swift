@@ -190,7 +190,7 @@ struct NormalRootView: View {
         }
         .onChange(of: store.typeFeedback?.id) { _, _ in
             if let fb = store.typeFeedback {
-                ui.showToast(fb.teMessage, undo: fb.canUndo ? { store.undo() } : nil)
+                ui.showToast(fb.normalMessage, undo: fb.canUndo ? { store.undo() } : nil)
             } else if ui.toastUndoAction != nil {
                 ui.dismissToast()
             }
@@ -595,13 +595,13 @@ struct NormalRootView: View {
                 }
                 HStack(spacing: 8) {
                     NormalTrackSlider(
-                        fraction: (store.displayedPreampDb + 24.0) / 30.0,
+                        fraction: (store.displayedPreampDb + 24.0) / 48.0,
                         disabled: eqOff,
-                        width: narrow ? 44 : 68,
+                        width: narrow ? 44 : 62,
                         onBeginUndo: { store.beginUndoGroup() },
                         onChangeFraction: { t in
-                            let snapped = ((t * 30.0 - 24.0) * 2.0).rounded() / 2.0
-                            store.mutate({ $0.auto_preamp = false; $0.preamp_db = snapped }, recordUndo: false)
+                            let snapped = ((t * 48.0 - 24.0) * 2.0).rounded() / 2.0
+                            store.mutate({ $0.auto_preamp = false; $0.preamp_db = min(max(snapped, -24.0), 24.0) }, recordUndo: false)
                         },
                         onReset: {
                             store.mutate({ $0.auto_preamp = true; $0.preamp_db = 0.0 }, recordUndo: false)
@@ -613,8 +613,8 @@ struct NormalRootView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(width: narrow ? 136 : 168)
+            .padding(.horizontal, 12)
+            .frame(width: narrow ? 128 : 154)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
 
@@ -628,7 +628,7 @@ struct NormalRootView: View {
                         fraction: (store.settings.balance + 1.0) * 0.5,
                         centered: true,
                         disabled: off,
-                        width: narrow ? 44 : 64,
+                        width: narrow ? 42 : 56,
                         onBeginUndo: { store.beginUndoGroup() },
                         onChangeFraction: { t in
                             let pct = ((t * 2.0 - 1.0) * 50.0).rounded() / 50.0
@@ -644,8 +644,8 @@ struct NormalRootView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(width: narrow ? 118 : 144)
+            .padding(.horizontal, 12)
+            .frame(width: narrow ? 112 : 132)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
 
@@ -657,13 +657,13 @@ struct NormalRootView: View {
                     .lineLimit(1)
                 HStack(spacing: 8) {
                     NormalTrackSlider(
-                        fraction: (store.settings.limiter_ceiling_db + 12.0) / 12.0,
+                        fraction: (store.settings.limiter_ceiling_db + 12.0) / 18.0,
                         disabled: off,
-                        width: narrow ? 44 : 66,
+                        width: narrow ? 42 : 58,
                         onBeginUndo: { store.beginUndoGroup() },
                         onChangeFraction: { t in
-                            let v = ((t * 12.0 - 12.0) * 10.0).rounded() / 10.0
-                            store.mutate({ $0.limiter_ceiling_db = min(max(v, -12.0), 0.0) }, recordUndo: false)
+                            let v = ((t * 18.0 - 12.0) * 10.0).rounded() / 10.0
+                            store.mutate({ $0.limiter_ceiling_db = min(max(v, -12.0), 6.0) }, recordUndo: false)
                         },
                         onReset: {
                             store.mutate({ $0.limiter_ceiling_db = -0.3 }, recordUndo: false)
@@ -675,8 +675,39 @@ struct NormalRootView: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(width: narrow ? 132 : 162)
+            .padding(.horizontal, 12)
+            .frame(width: narrow ? 124 : 148)
+            .frame(maxHeight: .infinity)
+            .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
+
+            // Master volume field
+            VStack(alignment: .leading, spacing: 4) {
+                Text(narrow ? "Vol" : (store.hwVolume ? "Trim" : "Volume"))
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.dim)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    NormalTrackSlider(
+                        fraction: (store.masterVolumeDb + 60.0) / 66.0,
+                        disabled: !store.connected,
+                        width: narrow ? 40 : 54,
+                        onBeginUndo: {},
+                        onChangeFraction: { t in
+                            let v = ((t * 66.0 - 60.0) * 2.0).rounded() / 2.0
+                            store.setMasterVolume(db: v)
+                        },
+                        onReset: {
+                            store.setMasterVolume(db: 0.0)
+                        }
+                    )
+                    Text(!store.connected ? "–" : (store.masterVolumeDb <= -59.5 ? "Mute" : NormalFormat.db(store.masterVolumeDb)))
+                        .font(NormalFont.body)
+                        .foregroundStyle(!store.connected ? NormalColor.dim : NormalColor.text)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(width: narrow ? 112 : 136)
             .frame(maxHeight: .infinity)
             .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
 

@@ -45,6 +45,31 @@ struct StudioView: View {
         .onAppear { if !onboarded { showOnboarding = true } }
         .onReceive(NotificationCenter.default.publisher(for: .eqxShowOnboarding)) { _ in showOnboarding = true }
         .onReceive(NotificationCenter.default.publisher(for: .eqxSavePreset)) { _ in saving = true }
+        .modifier(ImportExportReceivers(
+            store: store,
+            onImportFile: {
+                let p = NSOpenPanel()
+                p.allowedContentTypes = EqxStore.importPresetAllowedTypes
+                p.allowsMultipleSelection = false
+                p.message = "Choose an Equalizer APO, ParametricEQ.txt, Peace, REW, or FX .json file"
+                p.begin { response in
+                    guard response == .OK, let url = p.url else { return }
+                    if let preview = store.parseParametricPreview(url: url) {
+                        store.importPreset(name: preview.name, text: preview.text, kind: preview.kind, overwrite: false) { r in
+                            store.message = (r?.ok ?? false) ? "Imported \(preview.name)" : (r?.error ?? "Import failed")
+                        }
+                    } else {
+                        store.message = "Could not read file \(url.lastPathComponent)"
+                    }
+                }
+            },
+            onImportPreview: { preview in
+                store.importPreset(name: preview.name, text: preview.text, kind: preview.kind, overwrite: false) { r in
+                    store.message = (r?.ok ?? false) ? "Imported \(preview.name)" : (r?.error ?? "Import failed")
+                }
+            },
+            onFeedback: { msg in store.message = msg }
+        ))
     }
 }
 
@@ -173,7 +198,6 @@ struct OfflineView: View {
 struct PresetMenu: View {
     @Bindable var store: EqxStore
     var onSave: () -> Void = { NotificationCenter.default.post(name: .eqxSavePreset, object: nil) }
-    @AppStorage(PinnedPresets.key) private var pinnedRaw: String?
 
     var body: some View {
         Menu {
@@ -197,12 +221,10 @@ struct PresetMenu: View {
             Divider()
             Button("Save As…") { onSave() }
             if store.presets.contains(store.activePreset) {
-                let pinned = PinnedPresets.decode(pinnedRaw)
-                Toggle("Show “\(store.activePreset)” in Menu Bar", isOn: Binding(get: { pinned.contains(store.activePreset) }, set: { on in
-                    var names = pinned.filter { $0 != store.activePreset }
-                    if on { names.append(store.activePreset) }
-                    pinnedRaw = PinnedPresets.encode(names)
-                }))
+                Toggle("Show “\(store.activePreset)” in Menu Bar", isOn: Binding(
+                    get: { store.isInMenubar(store.activePreset, kind: .eq) },
+                    set: { _ in store.toggleMenubarPreset(store.activePreset, kind: .eq) }
+                ))
             }
             if store.userPresets.contains(store.activePreset) {
                 Button("Delete “\(store.activePreset)”", role: .destructive) { store.deletePreset(store.activePreset) }

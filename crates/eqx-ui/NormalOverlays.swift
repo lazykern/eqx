@@ -999,18 +999,39 @@ struct NormalDeletePresetSheet: View {
 struct NormalSetupSheet: View {
     @Bindable var store: EqxStore
     var onClose: () -> Void
+    @State private var prefs = UiPrefs.shared
 
     var body: some View {
         let permOk = store.engine.state != .no_permission
         VStack(alignment: .leading, spacing: 0) {
             Text("Set up eqx").font(NormalFont.big).foregroundStyle(NormalColor.text)
-            Text("Three steps. You can change all of them later.")
+            Text("Four steps. You can change all of them later.")
                 .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                 .padding(.top, 6)
                 .padding(.bottom, 12)
 
             stepRow(
                 num: 1,
+                title: "Interface",
+                sub: prefs.uiStyle.summary
+            ) {
+                HStack(spacing: 6) {
+                    ForEach(UiStyle.allCases, id: \.self) { style in
+                        let sel = prefs.uiStyle == style
+                        NormalButton(title: style.shortName, isOn: sel, hasLed: true, ledOn: sel, small: true) {
+                            if prefs.uiStyle != style {
+                                prefs.setUiStyle(style)
+                                DispatchQueue.main.async {
+                                    NotificationCenter.default.post(name: .eqxShowOnboarding, object: nil)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            stepRow(
+                num: 2,
                 title: "Let eqx hear system audio",
                 sub: permOk ? "Allowed" : "Not allowed yet"
             ) {
@@ -1027,7 +1048,7 @@ struct NormalSetupSheet: View {
             }
 
             stepRow(
-                num: 2,
+                num: 3,
                 title: "Your headphones",
                 sub: store.settings.correction.map { "\($0.name) correction" } ?? "No correction yet"
             ) {
@@ -1038,7 +1059,7 @@ struct NormalSetupSheet: View {
             }
 
             stepRow(
-                num: 3,
+                num: 4,
                 title: "Start at login",
                 sub: store.startAtLogin ? "On" : "Off"
             ) {
@@ -1056,7 +1077,7 @@ struct NormalSetupSheet: View {
         .padding(.horizontal, 20)
         .padding(.top, 18)
         .padding(.bottom, 20)
-        .frame(width: 480)
+        .frame(width: 560)
         .background(NormalColor.canvas)
         .overlay(Rectangle().strokeBorder(Color(hex: 0x3A3A40), lineWidth: 1))
     }

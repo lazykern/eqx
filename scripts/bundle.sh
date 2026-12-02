@@ -1,15 +1,13 @@
 #!/bin/sh
-set -e
-cd "$(dirname "$0")"
+set -eu
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
 
 usage() {
   cat <<'EOF'
-Usage: ./bundle.sh [options] [install | setup-sign]
+Usage: scripts/bundle.sh [options]
 
-Commands:
-  (default)     Build target/eqx.app
-  install       Build and install to ~/Applications/eqx.app and ~/.local/bin/eqx
-  setup-sign    Create and import a local 'eqx-dev' code-signing certificate
+Builds target/eqx.app (Rust daemon/CLI + SwiftUI menu bar app + icons + signing).
 
 Options:
   --dev         Fast dev build (debug Rust with optimized eqx-dsp, Swift -Onone)
@@ -21,34 +19,15 @@ Options:
 Environment:
   EQX_ARCHS     Space-separated architectures (overrides default host arch)
   EQX_SIGN_ID   Code signing identity (default: eqx-dev if present, else '-')
-  APP_DIR       Install directory for eqx.app (default: ~/Applications)
-  BIN_DIR       Install directory for eqx CLI (default: ~/.local/bin)
 EOF
 }
 
 MODE=release
-DO_INSTALL=0
 DO_CLEAN=0
 ARCHS="${EQX_ARCHS:-$(uname -m)}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    install)     DO_INSTALL=1 ;;
-    setup-sign)
-      if security find-identity -p codesigning | grep -q "eqx-dev"; then
-        echo "eqx-dev certificate already exists in login keychain"
-        exit 0
-      fi
-      mkdir -p .sign
-      openssl req -x509 -newkey rsa:2048 -keyout .sign/k.pem -out .sign/c.pem -days 3650 -nodes \
-        -subj "/CN=eqx-dev" \
-        -addext keyUsage=critical,digitalSignature \
-        -addext extendedKeyUsage=critical,codeSigning 2>/dev/null
-      /usr/bin/openssl pkcs12 -export -inkey .sign/k.pem -in .sign/c.pem -out .sign/eqx-dev.p12 -passout pass:eqx
-      security import .sign/eqx-dev.p12 -k "$HOME/Library/Keychains/login.keychain-db" -P eqx -T /usr/bin/codesign
-      echo "created and imported eqx-dev certificate"
-      exit 0
-      ;;
     --dev)       MODE=dev ;;
     --universal) ARCHS="arm64 x86_64" ;;
     --arch)
@@ -99,6 +78,7 @@ for arch in $ARCHS; do
     -c "$SWIFT_CONF" --arch "$arch" -Xswiftc -target -Xswiftc "${arch}-apple-macosx14.2" &
   SWIFT_PID=$!
 
+  # shellcheck disable=SC2086
   MACOSX_DEPLOYMENT_TARGET=14.2 cargo rustc -p eqx --bin eqx $CARGO_PROFILE_FLAG --target "$triple" -- \
     -C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,crates/eqx/Info.plist
 
@@ -179,42 +159,25 @@ if [ -f "$A/Contents/Resources/Assets.car" ]; then
   fi
 fi
 
-if [ -z "$EQX_SIGN_ID" ]; then
+if [ -z "${EQX_SIGN_ID:-}" ]; then
   if security find-identity -p codesigning | grep -q "eqx-dev"; then
     EQX_SIGN_ID=eqx-dev
   else
     EQX_SIGN_ID=-
-    echo "note: signing ad-hoc; run './bundle.sh setup-sign' once to avoid repeated audio-permission prompts" >&2
+    echo "note: signing ad-hoc; run 'just setup-sign' once to avoid repeated audio-permission prompts" >&2
   fi
 fi
 
-codesign -s "$EQX_SIGN_ID" -f --identifier dev.lazykern.eqx "$A/Contents/MacOS/eqx"
-codesign -s "$EQX_SIGN_ID" -f --identifier dev.lazykern.eqx "$A"
+SIGN_FLAGS="-f"
+case "$EQX_SIGN_ID" in
+  -|eqx-dev) ;;
+  *) SIGN_FLAGS="-f --options runtime --timestamp" ;;
+esac
+
+# shellcheck disable=SC2086
+codesign -s "$EQX_SIGN_ID" $SIGN_FLAGS --identifier dev.lazykern.eqx "$A/Contents/MacOS/eqx"
+# shellcheck disable=SC2086
+codesign -s "$EQX_SIGN_ID" $SIGN_FLAGS --identifier dev.lazykern.eqx "$A/Contents/MacOS/eqx-ui"
+# shellcheck disable=SC2086
+codesign -s "$EQX_SIGN_ID" $SIGN_FLAGS --identifier dev.lazykern.eqx "$A"
 echo "$A"
-
-if [ "$DO_INSTALL" -eq 1 ]; then
-  APP_DIR="${APP_DIR:-$HOME/Applications}"
-  BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
-  INSTALLED_EQX="$APP_DIR/eqx.app/Contents/MacOS/eqx"
-
-  WAS_RUNNING=0
-  if [ -x "$INSTALLED_EQX" ] && "$INSTALLED_EQX" daemon status >/dev/null 2>&1; then
-    WAS_RUNNING=1
-    "$INSTALLED_EQX" daemon stop >/dev/null 2>&1 || true
-  fi
-
-  mkdir -p "$APP_DIR" "$BIN_DIR"
-  rm -rf "$APP_DIR/eqx.app"
-  cp -R "$A" "$APP_DIR/eqx.app"
-  ln -sf "$INSTALLED_EQX" "$BIN_DIR/eqx"
-  echo "installed $APP_DIR/eqx.app and linked $BIN_DIR/eqx"
-
-  if [ "$WAS_RUNNING" -eq 1 ]; then
-    "$INSTALLED_EQX" daemon start >/dev/null && echo "restarted eqx daemon"
-  fi
-
-  case ":$PATH:" in
-    *":$BIN_DIR:"*) ;;
-    *) echo "note: $BIN_DIR is not in PATH; add it to your shell profile to run 'eqx' directly" >&2 ;;
-  esac
-fi

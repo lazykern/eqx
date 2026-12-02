@@ -45,7 +45,31 @@ extension Font {
 }
 
 enum UiStyle: String, CaseIterable, Sendable {
-    case classic, normal, native
+    case normal, native, classic
+
+    var displayName: String {
+        switch self {
+        case .normal: return "Normal"
+        case .native: return "Native macOS"
+        case .classic: return "Classic"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .normal: return "Normal"
+        case .native: return "Native"
+        case .classic: return "Classic"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .normal: return "Dark hardware console with crisp pixel type."
+        case .native: return "Standard macOS controls and light/dark appearance."
+        case .classic: return "Original sidebar studio layout."
+        }
+    }
 
     static func parse(_ raw: String) -> UiStyle? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {

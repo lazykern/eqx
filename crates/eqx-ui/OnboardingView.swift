@@ -5,13 +5,15 @@ struct OnboardingView: View {
     var onDone: () -> Void
     @State private var step = 0
     @State private var query = ""
+    @State private var prefs = UiPrefs.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
                 switch step {
                 case 0: welcome
-                case 1: headphones
+                case 1: interfaceStep
+                case 2: headphones
                 default: sound
                 }
             }
@@ -19,11 +21,11 @@ struct OnboardingView: View {
             .padding(24)
             Divider()
             HStack {
-                Text("Step \(step + 1) of 3").font(.caption).foregroundStyle(.secondary)
+                Text("Step \(step + 1) of 4").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if step > 0 { Button("Back") { step -= 1 } }
-                Button(step == 2 ? "Done" : "Continue") {
-                    if step == 2 { onDone() } else { step += 1 }
+                Button(step == 3 ? "Done" : "Continue") {
+                    if step == 3 { onDone() } else { step += 1 }
                 }
                 .keyboardShortcut(.defaultAction)
             }
@@ -58,6 +60,52 @@ struct OnboardingView: View {
                 Text(title).font(.headline)
                 Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private var interfaceStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Choose your interface").font(.title2.weight(.semibold))
+            Text("Pick the style you prefer. You can switch any time in Settings.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 8) {
+                ForEach(UiStyle.allCases, id: \.self) { style in
+                    let selected = prefs.uiStyle == style
+                    Button {
+                        if prefs.uiStyle != style {
+                            prefs.setUiStyle(style)
+                            DispatchQueue.main.async {
+                                NotificationCenter.default.post(name: .eqxShowOnboarding, object: nil)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(style.displayName).font(.headline)
+                                Text(style.summary).font(.callout).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Palette.accent)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(selected ? Palette.accent.opacity(0.12) : Color.secondary.opacity(0.08))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(selected ? Palette.accent : Color.secondary.opacity(0.25), lineWidth: selected ? 1.5 : 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 4)
         }
     }
 

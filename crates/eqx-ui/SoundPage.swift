@@ -75,11 +75,10 @@ struct SoundPage: View {
 struct SimpleSound: View {
     @Bindable var store: EqxStore
     @AppStorage("browsePresets") private var browsing = false
-    @AppStorage(PinnedPresets.key) private var pinnedRaw: String?
 
     private var yours: [String] {
         var out: [String] = []
-        for p in [store.activePreset] + store.userPresets + PinnedPresets.decode(pinnedRaw) where store.presets.contains(p) && !out.contains(p) {
+        for p in [store.activePreset] + store.userPresets + store.eqMenubarPresets where store.presets.contains(p) && !out.contains(p) {
             out.append(p)
         }
         return out

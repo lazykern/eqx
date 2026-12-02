@@ -411,6 +411,22 @@ struct SettingsPage: View {
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeader("General")
                     PanelStack {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Interface")
+                                Text("Stored in ~/.config/eqx/ui.toml").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Picker("", selection: Binding(get: { prefs.uiStyle }, set: { prefs.setUiStyle($0) })) {
+                                Text("Normal").tag(UiStyle.normal)
+                                Text("Native macOS").tag(UiStyle.native)
+                                Text("Classic").tag(UiStyle.classic)
+                            }
+                            .labelsHidden()
+                            .frame(width: 170)
+                        }
+                        .panelRow()
+                        HairlineDivider()
                         SwitchRow(isOn: Binding(get: { store.startAtLogin }, set: { store.setStartAtLogin($0) })) {
                             Text("Start at Login")
                         }

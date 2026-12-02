@@ -351,7 +351,7 @@ fn find_app_bundle(explicit: Option<String>) -> Option<String> {
 
 fn write_agent_plist(exe: &str) -> Result<(), String> {
     if !std::path::Path::new(exe).exists() {
-        return Err(format!("{exe} not found; run ./bundle.sh install first"));
+        return Err(format!("{exe} not found; run `just install` first"));
     }
     let home = std::env::var("HOME").unwrap_or_default();
     let plist = agent_plist_path();
@@ -371,7 +371,7 @@ pub(crate) fn login_item_enabled() -> bool {
 
 pub(crate) fn set_login_item(on: bool) -> Result<String, String> {
     if on {
-        let app = find_app_bundle(None).ok_or_else(|| "eqx.app not found; run ./bundle.sh install first".to_string())?;
+        let app = find_app_bundle(None).ok_or_else(|| "eqx.app not found; run `just install` first".to_string())?;
         let exe = format!("{app}/Contents/MacOS/eqx");
         write_agent_plist(&exe)?;
         Ok("start at login: on".into())
@@ -438,7 +438,7 @@ pub(crate) fn ui_binary() -> Option<std::path::PathBuf> {
 
 pub(crate) fn launch_ui(args: &[String]) -> i32 {
     let Some(bin) = ui_binary() else {
-        eprintln!("eqx-ui binary not found; build with ./bundle.sh or ./bundle.sh install");
+        eprintln!("eqx-ui binary not found; build with `just build` or `just install`");
         return 1;
     };
     let mut cmd = Command::new(&bin);
