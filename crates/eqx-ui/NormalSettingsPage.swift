@@ -9,6 +9,7 @@ struct NormalSettingsPage: View {
 
     @State private var prefs = UiPrefs.shared
     @AppStorage("teShowGrid") private var showGrid = true
+    @State private var hoveredPresetHex: String? = nil
 
     private let customPresets = ["#FF6B3D", "#FAB413", "#4A95FF", "#3FD486", "#F2F1EC", "#FF4D6A"]
     private let shortcuts: [(String, String)] = [
@@ -82,13 +83,16 @@ struct NormalSettingsPage: View {
                 HStack(spacing: 10) {
                     ForEach(customPresets, id: \.self) { hex in
                         let sel = prefs.accent.caseInsensitiveCompare(hex) == .orderedSame
+                        let hov = hoveredPresetHex == hex
                         Button { prefs.setAccent(hex) } label: {
                             Rectangle()
                                 .fill(Color(hexString: hex) ?? NormalColor.over)
                                 .frame(width: 22, height: 22)
-                                .overlay(sel ? Rectangle().strokeBorder(NormalColor.text, lineWidth: 2) : nil)
+                                .overlay(Rectangle().strokeBorder(sel ? NormalColor.text : (hov ? NormalColor.dim : NormalColor.faint), lineWidth: sel ? 2 : 1))
                         }
                         .buttonStyle(.plain)
+                        .onHover { hoveredPresetHex = $0 ? hex : (hoveredPresetHex == hex ? nil : hoveredPresetHex) }
+                        .help("Select \(hex)")
                     }
                     hueStrip
                 }
@@ -251,12 +255,28 @@ struct NormalSettingsPage: View {
 
     private var hueStrip: some View {
         GeometryReader { geo in
-            LinearGradient(
-                colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 22)
+            let currentHue: CGFloat? = {
+                guard let ns = NSColor(prefs.accentColor).usingColorSpace(.sRGB) else { return nil }
+                var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                ns.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+                return s > 0.05 ? h : nil
+            }()
+            ZStack(alignment: .leading) {
+                LinearGradient(
+                    colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(height: 22)
+                if let hue = currentHue {
+                    Rectangle()
+                        .fill(NormalColor.text)
+                        .frame(width: 3, height: 22)
+                        .overlay(Rectangle().strokeBorder(NormalColor.canvas, lineWidth: 0.5))
+                        .offset(x: min(max(hue * max(geo.size.width - 3, 0), 0), max(geo.size.width - 3, 0)))
+                }
+            }
+            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -267,6 +287,7 @@ struct NormalSettingsPage: View {
                         prefs.setAccent(hex)
                     }
             )
+            .help("Drag or click to pick any colour")
         }
         .frame(height: 22)
     }

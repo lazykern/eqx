@@ -1798,20 +1798,94 @@ final class EqxStore {
 
     var startAtLogin = false
 
+    nonisolated private static var launchAgentPlistUrl: URL {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/LaunchAgents/dev.lazykern.eqx.plist")
+    }
+
+    nonisolated private static func findEqxBinaryForLaunchAgent() -> String? {
+        if let dir = Bundle.main.executableURL?.deletingLastPathComponent() {
+            let p = dir.appendingPathComponent("eqx").path
+            if FileManager.default.isExecutableFile(atPath: p) { return p }
+        }
+        let candidates = [
+            "\(NSHomeDirectory())/Applications/eqx.app/Contents/MacOS/eqx",
+            "/Applications/eqx.app/Contents/MacOS/eqx",
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    nonisolated private static func setLaunchAgentFallback(_ on: Bool) -> Result<Bool, Error> {
+        let plist = launchAgentPlistUrl
+        if on {
+            guard let exe = findEqxBinaryForLaunchAgent() else {
+                return .failure(NSError(domain: "eqx", code: 1, userInfo: [NSLocalizedDescriptionKey: "eqx.app not found; run ./bundle.sh install first"]))
+            }
+            let home = NSHomeDirectory()
+            let body = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict>
+            <key>Label</key><string>dev.lazykern.eqx</string>
+            <key>ProgramArguments</key><array><string>\(exe)</string><string>run</string></array>
+            <key>RunAtLoad</key><true/>
+            <key>KeepAlive</key><false/>
+            <key>StandardOutPath</key><string>\(home)/.config/eqx/daemon.log</string>
+            <key>StandardErrorPath</key><string>\(home)/.config/eqx/daemon.log</string>
+            </dict></plist>
+            """
+            do {
+                try FileManager.default.createDirectory(at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(atPath: "\(home)/.config/eqx", withIntermediateDirectories: true)
+                try body.write(to: plist, atomically: true, encoding: .utf8)
+                return .success(true)
+            } catch {
+                return .failure(error)
+            }
+        } else {
+            do {
+                if FileManager.default.fileExists(atPath: plist.path) {
+                    try FileManager.default.removeItem(at: plist)
+                }
+                return .success(false)
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
     func refreshLogin() {
         DispatchQueue.global(qos: .utility).async {
             let r = SocketClient.call(["cmd": "login_item"])
-            Task { @MainActor [weak self] in if let v = r?.login { self?.startAtLogin = v } }
+            let enabled = r?.login ?? FileManager.default.fileExists(atPath: Self.launchAgentPlistUrl.path)
+            Task { @MainActor [weak self] in self?.startAtLogin = enabled }
         }
     }
 
     func setStartAtLogin(_ on: Bool) {
+        let prev = startAtLogin
         startAtLogin = on
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "login_item", "on": on], timeoutMs: 5000)
-            Task { @MainActor [weak self] in
-                if let r, !r.ok { self?.message = r.error ?? "Could not change Start at login" }
-                if let v = r?.login { self?.startAtLogin = v }
+            if let r = SocketClient.call(["cmd": "login_item", "on": on], timeoutMs: 5000) {
+                Task { @MainActor [weak self] in
+                    if !r.ok {
+                        self?.message = r.error ?? "Could not change Start at login"
+                        self?.startAtLogin = r.login ?? prev
+                    } else if let v = r.login {
+                        self?.startAtLogin = v
+                    }
+                }
+            } else {
+                let res = Self.setLaunchAgentFallback(on)
+                Task { @MainActor [weak self] in
+                    switch res {
+                    case .success(let v):
+                        self?.startAtLogin = v
+                    case .failure(let err):
+                        self?.message = "Could not change Start at login: \(err.localizedDescription)"
+                        self?.startAtLogin = prev
+                    }
+                }
             }
         }
     }

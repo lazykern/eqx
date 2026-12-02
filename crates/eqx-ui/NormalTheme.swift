@@ -846,21 +846,31 @@ struct NormalMenuButton<Label: View, MenuContent: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        Menu {
-            content()
-        } label: {
-            HStack(spacing: 6) {
-                label()
-                NormalPictogram(kind: .caret, color: NormalColor.dim)
-            }
-            .foregroundStyle(disabled ? NormalColor.dim : NormalColor.text)
-            .padding(.horizontal, small ? 8 : 10)
-            .frame(width: width, height: small ? 22 : 26)
-            .contentShape(Rectangle())
-            .overlay(Rectangle().strokeBorder(hovering && !disabled ? NormalColor.dim : NormalColor.faint, lineWidth: 1))
+        HStack(spacing: 6) {
+            label()
+            NormalPictogram(kind: .caret, color: hovering && !disabled ? NormalColor.mid : NormalColor.dim)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .foregroundStyle(disabled ? NormalColor.dim : NormalColor.text)
+        .padding(.horizontal, small ? 8 : 10)
+        .frame(width: width, height: small ? 22 : 26)
+        .background(hovering && !disabled ? NormalColor.sel : Color.clear)
+        .overlay(Rectangle().strokeBorder(hovering && !disabled ? NormalColor.dim : NormalColor.faint, lineWidth: 1))
+        .contentShape(Rectangle())
+        .overlay {
+            GeometryReader { geo in
+                Menu {
+                    content()
+                } label: {
+                    Rectangle()
+                        .fill(Color.clear)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+        }
         .fixedSize(horizontal: width == nil, vertical: true)
         .disabled(disabled)
         .opacity(disabled ? 0.45 : 1)

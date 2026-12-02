@@ -32,6 +32,11 @@ struct NormalRootView: View {
     @State private var isFullScreen = false
     @State private var spaceKeyDown = false
     @State private var keyMonitor: Any? = nil
+    @State private var hoveredTab: Page? = nil
+    @State private var hoverPresetMenu = false
+    @State private var hoverEqLink = false
+    @State private var hoverFxLink = false
+    @State private var hoverOutput = false
 
     private var page: Page {
         get { Page(rawValue: pageRaw) ?? .sound }
@@ -203,15 +208,16 @@ struct NormalRootView: View {
 
             ForEach(Page.allCases) { p in
                 let isSel = page == p
+                let isHov = hoveredTab == p
                 Button {
                     setPage(p)
                 } label: {
                     HStack(spacing: 8) {
-                        NormalPictogram(kind: tabIcon(p), color: isSel ? NormalColor.text : NormalColor.dim)
+                        NormalPictogram(kind: tabIcon(p), color: isSel ? NormalColor.text : (isHov ? NormalColor.mid : NormalColor.dim))
                         if !narrow {
                             Text(p == .headphones ? "Headphones" : p.short)
                                 .font(NormalFont.body)
-                                .foregroundStyle(isSel ? NormalColor.text : NormalColor.dim)
+                                .foregroundStyle(isSel ? NormalColor.text : (isHov ? NormalColor.mid : NormalColor.dim))
                                 .lineLimit(1)
                         }
                     }
@@ -220,13 +226,14 @@ struct NormalRootView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .overlay(alignment: .bottom) {
                         Rectangle()
-                            .fill(isSel ? NormalColor.text : Color.clear)
+                            .fill(isSel ? NormalColor.text : (isHov ? NormalColor.faint : Color.clear))
                             .frame(height: 2)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
+                .onHover { hoveredTab = $0 ? p : (hoveredTab == p ? nil : hoveredTab) }
                 .help("\(p == .headphones ? "Headphones" : p.short) (⌘\(tabShortcutNumber(p)))")
             }
 
@@ -412,50 +419,65 @@ struct NormalRootView: View {
                         .help("Next \(fxMode ? "effect" : "EQ") preset")
                     }
 
-                    Menu {
-                        let cur = store.currentPresetName(for: kind)
-                        ForEach(store.presetLoadGroups(for: kind)) { group in
-                            Section(group.id) {
-                                ForEach(group.names, id: \.self) { name in
-                                    NormalMenuOption(
-                                        title: name,
-                                        note: store.presetLoadNote(name, kind: kind) ?? store.presetNote(name, kind: kind),
-                                        isSelected: name == cur
-                                    ) {
-                                        ui.requestLoadPreset(name, kind: kind, store: store)
+                    HStack(spacing: 8) {
+                        NormalMarquee(text: off ? "None" : activeLabel, font: NormalFont.big, color: off ? NormalColor.dim : NormalColor.text)
+                        if !fxMode && !off {
+                            Text(store.eqType.label)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.mid)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
+                                .fixedSize()
+                        }
+                        NormalPictogram(kind: .caret, color: hoverPresetMenu && !off ? NormalColor.mid : NormalColor.dim)
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(hoverPresetMenu && !off ? NormalColor.sel : Color.clear)
+                    .overlay(Rectangle().strokeBorder(hoverPresetMenu && !off ? NormalColor.faint : Color.clear, lineWidth: 1))
+                    .contentShape(Rectangle())
+                    .overlay {
+                        GeometryReader { geo in
+                            Menu {
+                                let cur = store.currentPresetName(for: kind)
+                                ForEach(store.presetLoadGroups(for: kind)) { group in
+                                    Section(group.id) {
+                                        ForEach(group.names, id: \.self) { name in
+                                            NormalMenuOption(
+                                                title: name,
+                                                note: store.presetLoadNote(name, kind: kind) ?? store.presetNote(name, kind: kind),
+                                                isSelected: name == cur
+                                            ) {
+                                                ui.requestLoadPreset(name, kind: kind, store: store)
+                                            }
+                                        }
                                     }
                                 }
+                                Divider()
+                                if kind == .eq {
+                                    Button(store.resetActiveEqLabel) {
+                                        store.resetActiveEq()
+                                    }
+                                }
+                                Button(kind == .fx ? "Manage effect presets…" : "Manage EQ presets…") {
+                                    ui.manageKind = kind
+                                }
+                            } label: {
+                                Rectangle()
+                                    .fill(Color.clear)
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .contentShape(Rectangle())
                             }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .frame(width: geo.size.width, height: geo.size.height)
                         }
-                        Divider()
-                        if kind == .eq {
-                            Button(store.resetActiveEqLabel) {
-                                store.resetActiveEq()
-                            }
-                        }
-                        Button(kind == .fx ? "Manage effect presets…" : "Manage EQ presets…") {
-                            ui.manageKind = kind
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            NormalMarquee(text: off ? "None" : activeLabel, font: NormalFont.big, color: off ? NormalColor.dim : NormalColor.text)
-                            if !fxMode && !off {
-                                Text(store.eqType.label)
-                                    .font(NormalFont.body)
-                                    .foregroundStyle(NormalColor.mid)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
-                                    .fixedSize()
-                            }
-                            NormalPictogram(kind: .caret, color: NormalColor.dim)
-                        }
-                        .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
                     .fixedSize()
                     .disabled(off)
+                    .onHover { hoverPresetMenu = $0 }
+                    .help(off ? "" : "Switch \(fxMode ? "effect" : "EQ") preset")
                 } else {
                     Text("Active sound")
                         .font(NormalFont.body)
@@ -467,12 +489,17 @@ struct NormalRootView: View {
                             HStack(spacing: 5) {
                                 Text("EQ")
                                     .font(NormalFont.body)
-                                    .foregroundStyle(NormalColor.dim)
+                                    .foregroundStyle(hoverEqLink ? NormalColor.mid : NormalColor.dim)
                                 NormalMarquee(text: off ? "None" : store.eqPresetLabel, font: NormalFont.body, color: off ? NormalColor.dim : NormalColor.text)
                             }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .background(hoverEqLink ? NormalColor.sel : Color.clear)
+                            .overlay(Rectangle().strokeBorder(hoverEqLink ? NormalColor.faint : Color.clear, lineWidth: 1))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .onHover { hoverEqLink = $0 }
                         .help("Open EQ")
 
                         Text("·")
@@ -483,12 +510,17 @@ struct NormalRootView: View {
                             HStack(spacing: 5) {
                                 Text("FX")
                                     .font(NormalFont.body)
-                                    .foregroundStyle(NormalColor.dim)
+                                    .foregroundStyle(hoverFxLink ? NormalColor.mid : NormalColor.dim)
                                 NormalMarquee(text: off ? "None" : store.fxPresetLabel, font: NormalFont.body, color: off ? NormalColor.dim : NormalColor.text)
                             }
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .background(hoverFxLink ? NormalColor.sel : Color.clear)
+                            .overlay(Rectangle().strokeBorder(hoverFxLink ? NormalColor.faint : Color.clear, lineWidth: 1))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .onHover { hoverFxLink = $0 }
                         .help("Open Effects")
                     }
                     .frame(height: 22)
@@ -524,11 +556,13 @@ struct NormalRootView: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .background(hoverOutput ? NormalColor.sel : Color.clear)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(width: narrow ? 140 : (wide ? 260 : 185))
             .overlay(alignment: .trailing) { Rectangle().fill(NormalColor.line).frame(width: 1) }
+            .onHover { hoverOutput = $0 }
             .help("Change output or correction")
 
             // Preamp field

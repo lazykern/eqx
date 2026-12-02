@@ -327,19 +327,60 @@ fn launchctl(args: &[&str]) -> bool {
     Command::new("launchctl").args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
 }
 
+fn find_app_bundle(explicit: Option<String>) -> Option<String> {
+    if let Some(app) = explicit {
+        return Some(app);
+    }
+    if let Ok(p) = std::env::current_exe() {
+        let s = p.to_string_lossy();
+        if let Some(i) = s.find(".app/Contents/MacOS/") {
+            return Some(s[..i + 4].to_string());
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let user_app = format!("{home}/Applications/eqx.app");
+    if std::path::Path::new(&format!("{user_app}/Contents/MacOS/eqx")).exists() {
+        return Some(user_app);
+    }
+    let sys_app = "/Applications/eqx.app".to_string();
+    if std::path::Path::new(&format!("{sys_app}/Contents/MacOS/eqx")).exists() {
+        return Some(sys_app);
+    }
+    None
+}
+
+fn write_agent_plist(exe: &str) -> Result<(), String> {
+    if !std::path::Path::new(exe).exists() {
+        return Err(format!("{exe} not found; run ./bundle.sh install first"));
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let plist = agent_plist_path();
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{AGENT_LABEL}</string>\n<key>ProgramArguments</key><array><string>{exe}</string><string>run</string></array>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><false/>\n<key>StandardOutPath</key><string>{home}/.config/eqx/daemon.log</string>\n<key>StandardErrorPath</key><string>{home}/.config/eqx/daemon.log</string>\n</dict></plist>\n"
+    );
+    if let Some(dir) = plist.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::create_dir_all(proto::config_dir());
+    std::fs::write(&plist, body).map_err(|e| format!("cannot write {}: {e}", plist.display()))
+}
+
 pub(crate) fn login_item_enabled() -> bool {
     agent_plist_path().exists()
 }
 
 pub(crate) fn set_login_item(on: bool) -> Result<String, String> {
     if on {
-        let app = std::env::current_exe().ok().and_then(|p| {
-            let s = p.to_string_lossy().to_string();
-            s.find(".app/Contents/MacOS/").map(|i| s[..i + 4].to_string())
-        });
-        if autostart(cli::AutostartCmd::On { app }) == 0 { Ok("start at login: on".into()) } else { Err("could not enable start at login".into()) }
+        let app = find_app_bundle(None).ok_or_else(|| "eqx.app not found; run ./bundle.sh install first".to_string())?;
+        let exe = format!("{app}/Contents/MacOS/eqx");
+        write_agent_plist(&exe)?;
+        Ok("start at login: on".into())
     } else {
-        std::fs::remove_file(agent_plist_path()).map_err(|e| e.to_string())?;
+        match std::fs::remove_file(agent_plist_path()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
         Ok("start at login: off".into())
     }
 }
@@ -351,22 +392,11 @@ pub(crate) fn autostart(cmd: cli::AutostartCmd) -> i32 {
     let plist = agent_plist_path();
     match cmd {
         cli::AutostartCmd::On { app } => {
-            let app = app.unwrap_or_else(|| format!("{}/Applications/eqx.app", std::env::var("HOME").unwrap_or_default()));
-            let exe = format!("{app}/Contents/MacOS/eqx");
-            if !std::path::Path::new(&exe).exists() {
-                eprintln!("{exe} not found; run ./bundle.sh install first, or pass the path to eqx.app");
-                return 1;
-            }
             let home = std::env::var("HOME").unwrap_or_default();
-            let body = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{AGENT_LABEL}</string>\n<key>ProgramArguments</key><array><string>{exe}</string><string>run</string></array>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><false/>\n<key>StandardOutPath</key><string>{home}/.config/eqx/daemon.log</string>\n<key>StandardErrorPath</key><string>{home}/.config/eqx/daemon.log</string>\n</dict></plist>\n"
-            );
-            if let Some(dir) = plist.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::create_dir_all(proto::config_dir());
-            if let Err(e) = std::fs::write(&plist, body) {
-                eprintln!("cannot write {}: {e}", plist.display());
+            let app = find_app_bundle(app).unwrap_or_else(|| format!("{home}/Applications/eqx.app"));
+            let exe = format!("{app}/Contents/MacOS/eqx");
+            if let Err(e) = write_agent_plist(&exe) {
+                eprintln!("{e}");
                 return 1;
             }
             let _ = launchctl(&["bootout", &target]);
