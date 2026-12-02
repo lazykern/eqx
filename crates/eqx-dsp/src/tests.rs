@@ -1264,7 +1264,7 @@ fn deesser_reverb_autogain_stereoutil_and_convolver_work() {
     assert!(tail_rms(&quiet, 0) > q_in * 1.5);
 
     // StereoUtil: swap, invert, mono
-    let mut util = vec![0.4f32, -0.2f32].repeat(512);
+    let mut util = [0.4f32, -0.2f32].repeat(512);
     run_effect(EffectSpec::StereoUtil(StereoUtilParams { swap_lr: true, invert_l: true, ..Default::default() }), &mut util);
     let delay = Chain::new(SR).latency_samples() * 2;
     let last = util.len() - 2;

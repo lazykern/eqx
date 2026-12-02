@@ -80,10 +80,75 @@ pub enum Request {
     SetDeviceProfile { uid: String, preset: Option<String>, #[serde(default)] kind: PresetKind },
     SetDeviceOff { uid: String, off: bool },
     SetFallbackPreset { preset: Option<String>, #[serde(default)] kind: PresetKind },
-    AutoEqSearch { query: String },
+    AutoEqSearch {
+        query: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
+    },
     AutoEqApply { path: String, name: String, #[serde(default)] source: String },
+    AutoEqDownloadIr {
+        path: String,
+        name: String,
+        #[serde(default)]
+        linear_phase: bool,
+        #[serde(default)]
+        sample_rate: Option<u32>,
+        #[serde(default)]
+        apply: bool,
+    },
+    OnlineSearch {
+        source: String,
+        query: String,
+        #[serde(default)]
+        refresh: bool,
+    },
+    OnlineApply {
+        source: String,
+        path: String,
+        name: String,
+        #[serde(default)]
+        kind: String,
+    },
     SetCorrection { correction: Option<Correction> },
     ImportCorrection { name: String, text: String },
+    ExportPreset {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        kind: PresetKind,
+        #[serde(default)]
+        format: String,
+    },
+    ExportCorrection {
+        #[serde(default)]
+        output: Option<String>,
+    },
+    ExportIrWav {
+        path: String,
+        #[serde(default)]
+        include_correction: bool,
+        #[serde(default)]
+        sample_rate: Option<u32>,
+        #[serde(default)]
+        frames: Option<usize>,
+    },
+    ImportIr {
+        path: String,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    DeleteIr { name: String },
+    ExportBackup {
+        #[serde(default)]
+        include_irs: bool,
+    },
+    ImportBackup {
+        data: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
     ListCorrections,
     ForgetCorrection { name: String },
     CorrectionAdjust {
@@ -311,6 +376,12 @@ pub struct Response {
     pub audio_units: Option<Vec<AuItem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_rules: Option<Vec<AppRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ir_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }

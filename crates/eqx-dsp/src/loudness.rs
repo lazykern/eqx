@@ -102,7 +102,7 @@ impl LoudnessMeter {
 
     /// Feed interleaved stereo samples `[L, R, L, R, ...]`.
     pub fn push_interleaved(&mut self, samples: &[f32]) {
-        for frame in samples.chunks_exact(2) {
+        for frame in samples.as_chunks::<2>().0 {
             let l = if frame[0].is_finite() { frame[0] } else { 0.0 };
             let r = if frame[1].is_finite() { frame[1] } else { 0.0 };
 

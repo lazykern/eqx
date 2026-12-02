@@ -6,7 +6,7 @@ use eqx_dsp::{BandParams, BandRole, Coeffs, Correction, CorrectionAdjust, Effect
 use serde_json::{Map, Value, json};
 
 use crate::proto::{AppRule, AutoEqHit, CallApp, Client, EngineHealth, EngineState, EqType, OutputItem, PresetKind, Request, ResetScope, Response, RuleTrigger, Slot, StateEvent, Status, socket_path};
-use crate::{apo, autoeq, presets};
+use crate::{apo, autoeq, backup, presets, spinorama};
 
 #[derive(Parser, Debug)]
 #[command(name = "eqx", version, about = "System-wide EQ for macOS", after_help = "Run `eqx <command> --help` for details. The daemon must be running for most commands.")]
@@ -60,6 +60,15 @@ pub enum Cmd {
     /// Headphone correction (AutoEq, ParametricEQ.txt or Equalizer APO config)
     #[command(subcommand)]
     Correction(CorrectionCmd),
+    /// Speaker correction from Spinorama
+    #[command(subcommand)]
+    Speaker(SpeakerCmd),
+    /// Manage convolution impulse response (.wav, .aiff, .irs) files
+    #[command(subcommand)]
+    Ir(IrCmd),
+    /// Export or import a full eqx configuration backup
+    #[command(subcommand)]
+    Backup(BackupCmd),
     /// Per-app volume
     #[command(subcommand)]
     App(AppCmd),
@@ -225,6 +234,16 @@ pub enum EqCmd {
         /// Copy the playing bands into Parametric and switch to it
         #[arg(long, conflicts_with = "eq_type")]
         copy_to_parametric: bool,
+    },
+    /// Render the current EQ (and optionally headphone correction) as a 32-bit float FIR .wav
+    ExportIr {
+        file: PathBuf,
+        #[arg(long)]
+        with_correction: bool,
+        #[arg(long, default_value_t = 48_000)]
+        rate: u32,
+        #[arg(long, default_value_t = 4096)]
+        frames: usize,
     },
 }
 
@@ -434,13 +453,30 @@ pub enum CorrectionCmd {
     Search {
         #[arg(required = true)]
         query: Vec<String>,
+        /// Force-refresh the cached AutoEq index
+        #[arg(long)]
+        refresh: bool,
     },
     /// Apply the n-th AutoEq search hit (default 1) to the current output
     Apply {
         #[arg(required = true)]
         args: Vec<String>,
     },
-    /// Import a ParametricEQ.txt or Equalizer APO config as the current output's correction
+    /// Download an AutoEq convolution impulse response (.wav) into ~/.config/eqx/irs
+    DownloadIr {
+        #[arg(required = true)]
+        args: Vec<String>,
+        /// Download linear phase IR instead of minimum phase
+        #[arg(long)]
+        linear: bool,
+        /// Target sample rate (44100 or 48000)
+        #[arg(long, default_value_t = 48_000)]
+        rate: u32,
+        /// Add/update a Convolver effect with the downloaded IR
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Import a ParametricEQ.txt, Equalizer APO, Peace, or REW config as the current output's correction
     Import {
         file: PathBuf,
         /// Name to save it under (default: file name)
@@ -465,6 +501,75 @@ pub enum CorrectionCmd {
         /// Output device (default: the current output)
         #[arg(long)]
         output: Option<String>,
+    },
+    /// Render an output's correction as a 32-bit float FIR .wav
+    ExportIr {
+        file: PathBuf,
+        #[arg(long)]
+        output: Option<String>,
+        #[arg(long, default_value_t = 48_000)]
+        rate: u32,
+        #[arg(long, default_value_t = 4096)]
+        frames: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SpeakerCmd {
+    /// Search Spinorama speaker EQ profiles
+    Search {
+        #[arg(required = true)]
+        query: Vec<String>,
+        /// Force-refresh the cached Spinorama index
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Apply the n-th Spinorama speaker EQ (default 1) as the current output's correction
+    Apply {
+        #[arg(required = true)]
+        args: Vec<String>,
+    },
+    /// Save the n-th Spinorama speaker EQ as a sound preset
+    Save {
+        #[arg(required = true)]
+        args: Vec<String>,
+        #[arg(long = "as")]
+        preset: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum IrCmd {
+    /// List impulse response files in ~/.config/eqx/irs
+    List,
+    /// Import a .wav, .aiff, or .irs file into ~/.config/eqx/irs
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, short)]
+        force: bool,
+    },
+    /// Remove an imported impulse response file
+    #[command(alias = "delete")]
+    Rm { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BackupCmd {
+    /// Export all presets, corrections, bindings, and settings to a JSON backup file
+    Export {
+        file: PathBuf,
+        /// Include ~/.config/eqx/irs audio files (base64-encoded)
+        #[arg(long)]
+        with_irs: bool,
+    },
+    /// Import settings, presets, corrections, and IRs from a JSON backup file
+    Import {
+        file: PathBuf,
+        /// Overwrite existing presets, corrections, and IRs
+        #[arg(long, short)]
+        force: bool,
     },
 }
 
@@ -800,11 +905,11 @@ impl Ctx {
         }
     }
 
-    fn autoeq_hits(&mut self, query: &str) -> Res<Vec<AutoEqHit>> {
-        let hits = match self.call_t(&Request::AutoEqSearch { query: query.to_string() }, SLOW) {
+    fn autoeq_hits(&mut self, query: &str, refresh: bool) -> Res<Vec<AutoEqHit>> {
+        let hits = match self.call_t(&Request::AutoEqSearch { query: query.to_string(), refresh }, SLOW) {
             Ok(r) => r.autoeq_hits.unwrap_or_default(),
             Err(Fail::Unreachable(_)) => {
-                let entries = local(autoeq::fetch_index_cached())?;
+                let entries = local(autoeq::fetch_index(refresh))?;
                 autoeq::search(&entries, query).into_iter()
                     .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
                     .collect()
@@ -812,6 +917,21 @@ impl Ctx {
             Err(e) => return Err(e),
         };
         if hits.is_empty() { return Err(Fail::Local(format!("no AutoEq profile matches {query:?}"))); }
+        Ok(hits)
+    }
+
+    fn speaker_hits(&mut self, query: &str, refresh: bool) -> Res<Vec<AutoEqHit>> {
+        let hits = match self.call_t(&Request::OnlineSearch { source: "spinorama".into(), query: query.to_string(), refresh }, SLOW) {
+            Ok(r) => r.autoeq_hits.unwrap_or_default(),
+            Err(Fail::Unreachable(_)) => {
+                let entries = local(spinorama::fetch_index(refresh))?;
+                spinorama::search(&entries, query).into_iter()
+                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
+                    .collect()
+            }
+            Err(e) => return Err(e),
+        };
+        if hits.is_empty() { return Err(Fail::Local(format!("no Spinorama speaker profile matches {query:?}"))); }
         Ok(hits)
     }
 
@@ -869,6 +989,9 @@ pub fn run(cli: Cli) -> i32 {
         Cmd::Fx(c) => fx(&mut ctx, c),
         Cmd::Output(c) => output(&mut ctx, c),
         Cmd::Correction(c) => correction(&mut ctx, c),
+        Cmd::Speaker(c) => speaker(&mut ctx, c),
+        Cmd::Ir(c) => ir_cmd(&mut ctx, c),
+        Cmd::Backup(c) => backup_cmd(&mut ctx, c),
         Cmd::App(c) => app(&mut ctx, c),
         Cmd::Au(c) => au(&mut ctx, c),
         Cmd::Volume { value } => volume(&mut ctx, &value),
@@ -1084,35 +1207,42 @@ fn preset(ctx: &mut Ctx, c: PresetCmd) -> Res {
         }
         PresetCmd::Import { file, name, force, kind } => {
             let k: PresetKind = kind.into();
-            let text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            let raw_text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
             let name = match name {
                 Some(n) => n,
                 None => preset_name_from_file(&file).ok_or_else(|| Fail::Usage(format!("cannot derive a preset name from {}; pass --name", file.display())))?,
             };
-            let summary = match k {
+            let (text, pre_warnings, summary) = match k {
                 PresetKind::Eq => {
-                    let (s, _) = local(apo::parse(&text))?.into_settings(&EqSettings::default());
-                    format!("{} filters, preamp {}", s.bands.len(), fmt_db(s.preamp_db))
+                    let cfg = local(apo::parse_with_base_dir(&raw_text, file.parent()))?;
+                    let (s, mut w) = cfg.into_settings(&EqSettings::default());
+                    let summary = format!("{} filters, preamp {}", s.bands.len(), fmt_db(s.preamp_db));
+                    let has_include = raw_text.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with("include:"));
+                    let send_text = if has_include { apo::export_settings(&s) } else { raw_text.clone() };
+                    if !has_include { w.clear(); }
+                    (send_text, w, summary)
                 }
                 PresetKind::Fx => {
-                    let p: presets::FxPreset = serde_json::from_str(&text).map_err(|e| Fail::Local(format!("invalid FX preset JSON: {e}")))?;
-                    format!("{} effects", p.effects.len())
+                    let p: presets::FxPreset = serde_json::from_str(&raw_text).map_err(|e| Fail::Local(format!("invalid FX preset JSON: {e}")))?;
+                    (raw_text, Vec::new(), format!("{} effects", p.effects.len()))
                 }
             };
             let hint = |m: String| if m.ends_with("already exists") { format!("{m}; pass --force to replace it") } else { m };
             match ctx.call(&Request::ImportPreset { name: name.clone(), text: text.clone(), overwrite: force, kind: k }) {
                 Ok(r) => ctx.show(&r, |r| {
+                    print_warnings(&pre_warnings);
                     print_warnings(&r.warnings);
                     println!("saved preset {name:?}: {summary}");
                 }),
                 Err(Fail::Unreachable(_)) => {
                     let warnings = match k {
-                        PresetKind::Eq => presets::import_apo(&name, &text, force).map_err(|e| Fail::Local(hint(e)))?.1,
+                        PresetKind::Eq => presets::import_apo_with_base(&name, &text, file.parent(), force).map_err(|e| Fail::Local(hint(e)))?.1,
                         PresetKind::Fx => {
                             presets::import_fx_json(&name, &text, force).map_err(|e| Fail::Local(hint(e)))?;
                             Vec::new()
                         }
                     };
+                    print_warnings(&pre_warnings);
                     print_warnings(&warnings);
                     println!("saved preset {name:?}: {summary} (the daemon is not running)");
                 }
@@ -1225,6 +1355,14 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
             };
             let r = ctx.call(&req)?;
             ctx.show_settings(&r);
+            Ok(())
+        }
+        EqCmd::ExportIr { file, with_correction, rate, frames } => {
+            let s = ctx.settings()?;
+            let samples = eqx_dsp::convolver::render_eq_ir(&s, with_correction, rate as f64, frames);
+            let bytes = eqx_dsp::convolver::encode_wav_f32(&samples, rate);
+            std::fs::write(&file, bytes).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            println!("exported {} FIR frames at {rate} Hz to {}", samples.len(), file.display());
             Ok(())
         }
         EqCmd::Response { hz } => {
@@ -1515,8 +1653,8 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             ctx.show(&r, |_| println!("removed the correction from the current output"));
             Ok(())
         }
-        CorrectionCmd::Search { query } => {
-            let hits = ctx.autoeq_hits(&query.join(" "))?;
+        CorrectionCmd::Search { query, refresh } => {
+            let hits = ctx.autoeq_hits(&query.join(" "), refresh)?;
             if ctx.json { print_json(&hits); } else {
                 for (i, h) in hits.iter().take(15).enumerate() { println!("{:>2}. {}  (by {})", i + 1, h.name, h.source); }
                 if hits.len() > 15 { println!("... {} more; narrow the search", hits.len() - 15); }
@@ -1525,22 +1663,48 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
         }
         CorrectionCmd::Apply { args } => {
             let (query, n) = split_query_and_index(args)?;
-            let hits = ctx.autoeq_hits(&query)?;
+            let hits = ctx.autoeq_hits(&query, false)?;
             let hit = pick(&hits, n)?.clone();
             let r = ctx.call_t(&Request::AutoEqApply { path: hit.path.clone(), name: hit.name.clone(), source: hit.source.clone() }, SLOW)?;
             let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or_else(|| hit.name.clone());
             ctx.show(&r, |_| println!("correction: {label} (by {})", hit.source));
             Ok(())
         }
+        CorrectionCmd::DownloadIr { args, linear, rate, apply } => {
+            let (query, n) = split_query_and_index(args)?;
+            let hits = ctx.autoeq_hits(&query, false)?;
+            let hit = pick(&hits, n)?.clone();
+            let r = ctx.call_t(&Request::AutoEqDownloadIr {
+                path: hit.path.clone(),
+                name: hit.name.clone(),
+                linear_phase: linear,
+                sample_rate: Some(rate),
+                apply,
+            }, SLOW)?;
+            let ir_name = r.ir_name.clone().unwrap_or_else(|| hit.name.clone());
+            ctx.show(&r, |_| {
+                println!("downloaded IR {ir_name:?}{}", if apply { " and applied to Convolver" } else { "" });
+            });
+            Ok(())
+        }
         CorrectionCmd::Import { file, name } => {
-            let text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            let raw_text = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
             let name = match name {
                 Some(n) => n,
                 None => preset_name_from_file(&file).ok_or_else(|| Fail::Usage(format!("cannot derive a preset name from {}; pass --name", file.display())))?,
             };
+            let has_include = raw_text.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with("include:"));
+            let (text, pre_warnings) = if has_include {
+                let cfg = local(apo::parse_with_base_dir(&raw_text, file.parent()))?;
+                let (c, w) = cfg.into_correction(name.clone());
+                (apo::export_correction(&c), w)
+            } else {
+                (raw_text, Vec::new())
+            };
             let r = ctx.call(&Request::ImportCorrection { name: name.clone(), text })?;
             let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or(name);
             ctx.show(&r, |r| {
+                print_warnings(&pre_warnings);
                 print_warnings(&r.warnings);
                 println!("correction: {label}");
             });
@@ -1567,12 +1731,153 @@ fn correction(ctx: &mut Ctx, c: CorrectionCmd) -> Res {
             print!("{}", apo::export_correction(&c));
             Ok(())
         }
+        CorrectionCmd::ExportIr { file, output, rate, frames } => {
+            let (uid, _) = ctx.resolve_output(output.as_deref())?;
+            let mut per_output = ctx.call(&Request::ListCorrections)?.corrections.unwrap_or_default();
+            let mut c = per_output.remove(&uid).ok_or_else(|| Fail::Local("this output has no correction".into()))?;
+            c.enabled = true;
+            let s = EqSettings { correction: Some(c), ..Default::default() };
+            let samples = eqx_dsp::convolver::render_eq_ir(&s, true, rate as f64, frames);
+            let bytes = eqx_dsp::convolver::encode_wav_f32(&samples, rate);
+            std::fs::write(&file, bytes).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            println!("exported {} FIR frames at {rate} Hz to {}", samples.len(), file.display());
+            Ok(())
+        }
         CorrectionCmd::Forget { name } => {
             let lib = ctx.library()?;
             let c = local(find_one(&lib, &name.join(" "), "saved correction", |c| vec![c.name.clone()], |c| c.name.clone()))?.name.clone();
             let r = ctx.call(&Request::ForgetCorrection { name: c.clone() })?;
             ctx.show(&r, |_| println!("forgot {c}"));
             Ok(())
+        }
+    }
+}
+
+fn speaker(ctx: &mut Ctx, c: SpeakerCmd) -> Res {
+    match c {
+        SpeakerCmd::Search { query, refresh } => {
+            let hits = ctx.speaker_hits(&query.join(" "), refresh)?;
+            if ctx.json {
+                print_json(&hits);
+            } else {
+                for (i, h) in hits.iter().take(15).enumerate() {
+                    println!("{:>2}. {}  ({})", i + 1, h.name, h.source);
+                }
+                if hits.len() > 15 {
+                    println!("... {} more; narrow the search", hits.len() - 15);
+                }
+            }
+            Ok(())
+        }
+        SpeakerCmd::Apply { args } => {
+            let (query, n) = split_query_and_index(args)?;
+            let hits = ctx.speaker_hits(&query, false)?;
+            let hit = pick(&hits, n)?.clone();
+            let r = ctx.call_t(&Request::OnlineApply {
+                source: "spinorama".into(),
+                path: hit.path.clone(),
+                name: hit.name.clone(),
+                kind: "correction".into(),
+            }, SLOW)?;
+            let label = r.settings.as_ref().and_then(|s| s.correction.as_ref()).map(correction_label).unwrap_or_else(|| hit.name.clone());
+            ctx.show(&r, |_| println!("correction: {label} (Spinorama)"));
+            Ok(())
+        }
+        SpeakerCmd::Save { args, preset } => {
+            let (query, n) = split_query_and_index(args)?;
+            let hits = ctx.speaker_hits(&query, false)?;
+            let hit = pick(&hits, n)?.clone();
+            let target = if hit.path.is_empty() { hit.name.clone() } else { hit.path.clone() };
+            let (pre, bands) = local(spinorama::fetch_eq(&target))?;
+            let name = preset.unwrap_or_else(|| hit.name.clone());
+            let count = bands.len();
+            let eq_type = crate::eqmodel::classify(&bands).unwrap_or(EqType::Parametric);
+            local(presets::save_eq_preset(&name, &presets::EqPreset { eq_type, bands, preamp_db: pre, auto_preamp: false }))?;
+            println!("saved preset {name:?} from {} (Spinorama): {count} filters, preamp {}", hit.name, fmt_db(pre));
+            Ok(())
+        }
+    }
+}
+
+fn ir_cmd(ctx: &mut Ctx, c: IrCmd) -> Res {
+    match c {
+        IrCmd::List => {
+            let irs = match ctx.call(&Request::ListIrs) {
+                Ok(r) => r.irs.unwrap_or_default(),
+                Err(Fail::Unreachable(_)) => presets::list_irs(),
+                Err(e) => return Err(e),
+            };
+            if ctx.json {
+                print_json(&irs);
+            } else if irs.is_empty() {
+                println!("no impulse responses in {}", presets::irs_dir().display());
+            } else {
+                for ir in irs {
+                    println!("{ir}");
+                }
+            }
+            Ok(())
+        }
+        IrCmd::Import { file, name, force } => {
+            let abs = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+            match ctx.call(&Request::ImportIr { path: abs.to_string_lossy().into_owned(), name: name.clone(), overwrite: force }) {
+                Ok(r) => {
+                    ctx.show(&r, |r| {
+                        println!("imported IR {:?}", r.ir_name.as_deref().unwrap_or(""));
+                    });
+                    Ok(())
+                }
+                Err(Fail::Unreachable(_)) => {
+                    let stored = local(presets::import_ir(&abs, name.as_deref(), force))?;
+                    println!("imported IR {stored:?} (the daemon is not running)");
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        IrCmd::Rm { name } => match ctx.call(&Request::DeleteIr { name: name.clone() }) {
+            Ok(r) => {
+                ctx.show(&r, |_| println!("removed IR {name:?}"));
+                Ok(())
+            }
+            Err(Fail::Unreachable(_)) => {
+                local(presets::delete_ir(&name))?;
+                println!("removed IR {name:?} (the daemon is not running)");
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
+    }
+}
+
+fn backup_cmd(ctx: &mut Ctx, c: BackupCmd) -> Res {
+    match c {
+        BackupCmd::Export { file, with_irs } => {
+            let json = match ctx.call(&Request::ExportBackup { include_irs: with_irs }) {
+                Ok(r) => r.exported_text.unwrap_or_default(),
+                Err(Fail::Unreachable(_)) => local(backup::export_backup(with_irs))?,
+                Err(e) => return Err(e),
+            };
+            std::fs::write(&file, &json).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            println!("exported backup to {}", file.display());
+            Ok(())
+        }
+        BackupCmd::Import { file, force } => {
+            let data = std::fs::read_to_string(&file).map_err(|e| Fail::Local(format!("{}: {e}", file.display())))?;
+            match ctx.call(&Request::ImportBackup { data: data.clone(), overwrite: force }) {
+                Ok(r) => {
+                    ctx.show(&r, |r| {
+                        println!("{}", r.backup_summary.as_deref().unwrap_or("backup imported"));
+                    });
+                    Ok(())
+                }
+                Err(Fail::Unreachable(_)) => {
+                    let sum = local(backup::import_backup(&data, force))?;
+                    println!("{sum} (the daemon is not running)");
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
         }
     }
 }
@@ -2094,5 +2399,20 @@ mod tests {
         assert_eq!(eq_type_label(&Status::default(), &s), "Graphic 10", "an older daemon's bands are classified locally");
         let st = Status { proto: crate::proto::PROTO_VERSION, eq_type: EqType::Simple, ..Default::default() };
         assert_eq!(eq_type_label(&st, &s), "Simple");
+    }
+
+    #[test]
+    fn speaker_ir_backup_and_export_ir_commands_parse() {
+        assert!(matches!(cmd(&["correction", "search", "hd650", "--refresh"]), Cmd::Correction(CorrectionCmd::Search { refresh: true, .. })));
+        assert!(matches!(cmd(&["correction", "download-ir", "hd650", "--linear", "--rate", "44100", "--apply"]), Cmd::Correction(CorrectionCmd::DownloadIr { linear: true, rate: 44100, apply: true, .. })));
+        assert!(matches!(cmd(&["correction", "export-ir", "corr.wav"]), Cmd::Correction(CorrectionCmd::ExportIr { .. })));
+        assert!(matches!(cmd(&["eq", "export-ir", "eq.wav", "--with-correction"]), Cmd::Eq(EqCmd::ExportIr { with_correction: true, .. })));
+        assert!(matches!(cmd(&["speaker", "search", "genelec", "--refresh"]), Cmd::Speaker(SpeakerCmd::Search { refresh: true, .. })));
+        assert!(matches!(cmd(&["speaker", "apply", "kef", "2"]), Cmd::Speaker(SpeakerCmd::Apply { .. })));
+        assert!(matches!(cmd(&["ir", "list"]), Cmd::Ir(IrCmd::List)));
+        assert!(matches!(cmd(&["ir", "import", "room.aiff", "--force"]), Cmd::Ir(IrCmd::Import { force: true, .. })));
+        assert!(matches!(cmd(&["ir", "rm", "room.aiff"]), Cmd::Ir(IrCmd::Rm { .. })));
+        assert!(matches!(cmd(&["backup", "export", "b.json", "--with-irs"]), Cmd::Backup(BackupCmd::Export { with_irs: true, .. })));
+        assert!(matches!(cmd(&["backup", "import", "b.json", "-f"]), Cmd::Backup(BackupCmd::Import { force: true, .. })));
     }
 }

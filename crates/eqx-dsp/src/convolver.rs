@@ -188,7 +188,7 @@ pub fn parse_wav(bytes: &[u8]) -> Result<(Vec<Vec<f32>>, f64), String> {
     let mut out = vec![Vec::with_capacity(frames); ch as usize];
     for f in 0..frames {
         let base = f * frame_bytes;
-        for c in 0..ch as usize {
+        for (c, ch_out) in out.iter_mut().enumerate() {
             let off = base + c * bytes_per_sample;
             let sample = match (fmt_tag, bits) {
                 (1, 16) => i16::from_le_bytes([raw[off], raw[off + 1]]) as f32 / 32768.0,
@@ -203,7 +203,7 @@ pub fn parse_wav(bytes: &[u8]) -> Result<(Vec<Vec<f32>>, f64), String> {
                 }
                 _ => 0.0,
             };
-            out[c].push(sample);
+            ch_out.push(sample);
         }
     }
     Ok((out, sr as f64))
@@ -286,7 +286,7 @@ pub fn parse_aiff(bytes: &[u8]) -> Result<(Vec<Vec<f32>>, f64), String> {
     let mut out = vec![Vec::with_capacity(frames); ch as usize];
     for f in 0..frames {
         let base = f * frame_bytes;
-        for c in 0..ch as usize {
+        for (c, ch_out) in out.iter_mut().enumerate() {
             let off = base + c * bytes_per_sample;
             let sample = match (float32, little_endian, bits) {
                 (true, _, 32) => {
@@ -307,7 +307,7 @@ pub fn parse_aiff(bytes: &[u8]) -> Result<(Vec<Vec<f32>>, f64), String> {
                 (false, false, 32) => i32::from_be_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as f32 / 2_147_483_648.0,
                 _ => 0.0,
             };
-            out[c].push(sample);
+            ch_out.push(sample);
         }
     }
     Ok((out, sr))
@@ -477,8 +477,8 @@ impl ConvolverState {
             for i in 0..PART {
                 slot[i] = Complex::new(self.block_in[ch][i], 0.0);
             }
-            for i in PART..FFT_N {
-                slot[i] = Complex::new(0.0, 0.0);
+            for s in &mut slot[PART..FFT_N] {
+                *s = Complex::new(0.0, 0.0);
             }
             self.fft.process_with_scratch(slot, &mut self.scratch);
         }

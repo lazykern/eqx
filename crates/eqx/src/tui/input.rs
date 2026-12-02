@@ -5,7 +5,7 @@ use eqx_dsp::{BandParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, 
 use ratatui::layout::Rect;
 
 use crate::eqmodel::PreampSlot;
-use crate::presets;
+use crate::{apo, autoeq, presets};
 use crate::proto::{AutoEqHit, EqPreamps, EqSlots, EqType, OutputItem, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::keymap::{self, Action, Bind, Cmd, Ctx, Key, Lookup, key_of, lookup, show_seq};
 use crate::tui::state::{Api, App, AsyncReq, CHANNELS, Drag, EQ_TYPES, Edit, EditKind, EqViewMode, Modal, Snap, TYPES, Tab, x_to_freq};
@@ -677,8 +677,28 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         }
         Action::AutoEq => {
             if app.tab != Tab::Outputs { app.tab = Tab::Outputs; refresh_tab_data(app, client); }
+            app.autoeq_source = "autoeq".into();
             app.modal = Some(Modal::AutoEq { query: arg.to_string(), sel: 0 });
-            if !arg.is_empty() { autoeq_search(app, client, arg); }
+            if !arg.is_empty() { autoeq_search(app, client, arg, false); }
+        }
+        Action::AutoEqRefresh => {
+            if app.tab != Tab::Outputs { app.tab = Tab::Outputs; refresh_tab_data(app, client); }
+            let q = if arg.is_empty() { app.autoeq_query.clone() } else { arg.to_string() };
+            app.autoeq_source = "autoeq".into();
+            app.modal = Some(Modal::AutoEq { query: q.clone(), sel: 0 });
+            if !q.is_empty() {
+                autoeq_search(app, client, &q, true);
+            } else {
+                app.message = "type a headphone model to refresh & search".into();
+            }
+        }
+        Action::SpeakerSearch => {
+            if app.tab != Tab::Outputs { app.tab = Tab::Outputs; refresh_tab_data(app, client); }
+            app.autoeq_source = "spinorama".into();
+            app.autoeq_hits.clear();
+            app.autoeq_query.clear();
+            app.modal = Some(Modal::AutoEq { query: arg.to_string(), sel: 0 });
+            if !arg.is_empty() { autoeq_search(app, client, arg, false); }
         }
         Action::Spectrum => app.spectrum_mode = app.spectrum_mode.next(),
         Action::ClearClip => app.peaks.clear_clip(),
@@ -689,6 +709,11 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                 import_file(app, client, arg);
             }
         }
+        Action::ImportPreset => import_preset_file(app, client, arg),
+        Action::ImportIr => import_ir_file(app, client, arg),
+        Action::ExportEq => export_eq_file(app, client, arg),
+        Action::ExportFx => export_fx_file(app, client, arg),
+        Action::ExportCorrection => export_correction_file(app, client, arg),
         Action::Theme => {
             let low = arg.to_ascii_lowercase();
             let next_kind = if low.is_empty() || low == "next" {
@@ -1263,15 +1288,17 @@ pub fn current_output_name(app: &App) -> String {
     app.outputs.iter().find(|o| o.is_default).map(|o| o.name.clone()).unwrap_or_else(|| "this output".into())
 }
 
-fn autoeq_search(app: &mut App, client: &mut impl Api, query: &str) {
+fn autoeq_search(app: &mut App, client: &mut impl Api, query: &str, refresh: bool) {
     let q = query.trim().to_string();
     app.autoeq_query = q.clone();
     app.autoeq_hits.clear();
-    if q.is_empty() { app.message = "type a headphone model".into(); }
+    let source = if app.autoeq_source.is_empty() { "autoeq".to_string() } else { app.autoeq_source.clone() };
+    let label = if source == "spinorama" { "Spinorama" } else { "AutoEq" };
+    if q.is_empty() { app.message = format!("type a {} model", if source == "spinorama" { "speaker" } else { "headphone" }); }
     else if let Some(tx) = &app.async_tx {
-        app.message = format!("searching AutoEq for '{q}'…");
-        let _ = tx.send(AsyncReq::AutoEqSearch(q));
-    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqSearch { query: q })) {
+        app.message = format!("searching {label} for '{q}'…");
+        let _ = tx.send(AsyncReq::AutoEqSearch { source, query: q, refresh });
+    } else if let Some(r) = report(app, client.call_slow(&Request::OnlineSearch { source, query: q, refresh })) {
         autoeq_results(app, r.autoeq_hits.unwrap_or_default());
     }
 }
@@ -1279,15 +1306,20 @@ fn autoeq_search(app: &mut App, client: &mut impl Api, query: &str) {
 pub fn autoeq_results(app: &mut App, hits: Vec<AutoEqHit>) {
     app.autoeq_hits = hits;
     if let Some(Modal::AutoEq { sel, .. }) = app.modal.as_mut() { *sel = 0; }
-    app.message = if app.autoeq_hits.is_empty() { "no matching AutoEq profiles".into() } else { format!("{} matches · Enter applies", app.autoeq_hits.len()) };
+    app.message = if app.autoeq_hits.is_empty() { "no matching profiles".into() } else { format!("{} matches · Enter applies", app.autoeq_hits.len()) };
 }
 
 fn autoeq_apply(app: &mut App, client: &mut impl Api, hit: AutoEqHit) {
     app.modal = None;
+    let source = if hit.source.eq_ignore_ascii_case("spinorama") || app.autoeq_source == "spinorama" {
+        "spinorama".to_string()
+    } else {
+        "autoeq".to_string()
+    };
     if let Some(tx) = &app.async_tx {
         app.message = format!("applying {}…", hit.name);
-        let _ = tx.send(AsyncReq::AutoEqApply { path: hit.path, name: hit.name, source: hit.source });
-    } else if let Some(r) = report(app, client.call_slow(&Request::AutoEqApply { path: hit.path, name: hit.name.clone(), source: hit.source })) {
+        let _ = tx.send(AsyncReq::AutoEqApply { source, path: hit.path, name: hit.name.clone() });
+    } else if let Some(r) = report(app, client.call_slow(&Request::OnlineApply { source, path: hit.path, name: hit.name.clone(), kind: "correction".into() })) {
         adopt_correction(app, r);
         app.message = format!("correction: {}", hit.name);
     }
@@ -1389,17 +1421,139 @@ fn import_file(app: &mut App, client: &mut impl Api, raw: &str) {
         app.message = "usage: :import <ParametricEQ.txt>".into();
         return;
     }
-    let text = match std::fs::read_to_string(&path) {
+    let raw_text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) => {
             app.message = format!("{path}: {e}");
             return;
         }
     };
-    let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().trim_end_matches(" ParametricEQ").to_string()).unwrap_or_default();
+    let p = std::path::Path::new(&path);
+    let name = p.file_stem().map(|s| s.to_string_lossy().trim_end_matches(" ParametricEQ").to_string()).unwrap_or_default();
+    let text = if raw_text.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with("include:")) {
+        match apo::parse_with_base_dir(&raw_text, p.parent()) {
+            Ok(cfg) => apo::export_correction(&cfg.into_correction(name.clone()).0),
+            Err(e) => { app.message = e; return; }
+        }
+    } else {
+        raw_text
+    };
     if let Some(r) = report(app, client.call(&Request::ImportCorrection { name: name.clone(), text })) {
         adopt_correction(app, r);
         app.message = format!("correction: {name} on {}", current_output_name(app));
+    }
+}
+
+fn import_preset_file(app: &mut App, client: &mut impl Api, raw: &str) {
+    let path = expand_path(raw);
+    if path.is_empty() {
+        app.message = "usage: :import-preset <file.txt|.json>".into();
+        return;
+    }
+    let raw_text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => { app.message = format!("{path}: {e}"); return; }
+    };
+    let p = std::path::Path::new(&path);
+    let is_json = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let kind = if is_json { PresetKind::Fx } else { PresetKind::Eq };
+    let stem = p.file_stem().map(|s| s.to_string_lossy().trim_end_matches(" ParametricEQ").trim_end_matches(" GraphicEQ").to_string()).unwrap_or_default();
+    let name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        app.message = "cannot derive preset name from file".into();
+        return;
+    }
+    let text = if !is_json && raw_text.lines().any(|l| l.trim_start().to_ascii_lowercase().starts_with("include:")) {
+        match apo::parse_with_base_dir(&raw_text, p.parent()) {
+            Ok(cfg) => apo::export_settings(&cfg.into_settings(&EqSettings::default()).0),
+            Err(e) => { app.message = e; return; }
+        }
+    } else {
+        raw_text
+    };
+    if let Some(r) = report(app, client.call(&Request::ImportPreset { name: name.clone(), text, overwrite: false, kind })) {
+        adopt_resp(app, &r);
+        app.message = format!("imported {} preset '{name}'", if kind == PresetKind::Fx { "FX" } else { "EQ" });
+    }
+}
+
+fn import_ir_file(app: &mut App, client: &mut impl Api, raw: &str) {
+    let path = expand_path(raw);
+    if path.is_empty() {
+        app.message = "usage: :import-ir <file.wav|.aiff|.irs>".into();
+        return;
+    }
+    if let Some(r) = report(app, client.call(&Request::ImportIr { path, name: None, overwrite: false })) {
+        let name = r.ir_name.unwrap_or_default();
+        app.message = format!("imported IR '{name}'");
+    }
+}
+
+fn export_eq_file(app: &mut App, client: &mut impl Api, raw: &str) {
+    let path = expand_path(raw);
+    if path.is_empty() {
+        app.message = "usage: :export <file.txt|.apo>".into();
+        return;
+    }
+    let is_apo = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("apo"));
+    let format = if is_apo { "apo" } else { "parametric" }.to_string();
+    let text = match client.call(&Request::ExportPreset { name: None, kind: PresetKind::Eq, format }) {
+        Ok(r) if r.ok => r.exported_text.unwrap_or_else(|| autoeq::export_parametric(&app.settings)),
+        _ => if is_apo { apo::export_settings(&app.settings) } else { autoeq::export_parametric(&app.settings) },
+    };
+    match std::fs::write(&path, text) {
+        Ok(()) => app.message = format!("exported EQ to {path}"),
+        Err(e) => app.message = format!("{path}: {e}"),
+    }
+}
+
+fn export_fx_file(app: &mut App, client: &mut impl Api, raw: &str) {
+    let path = expand_path(raw);
+    if path.is_empty() {
+        app.message = "usage: :export-fx <file.json>".into();
+        return;
+    }
+    let text = match client.call(&Request::ExportPreset { name: None, kind: PresetKind::Fx, format: "json".into() }) {
+        Ok(r) if r.ok => match r.exported_text {
+            Some(t) => t,
+            None => match presets::export_fx_json(&presets::FxPreset { effects: app.settings.effects.clone() }) {
+                Ok(t) => t,
+                Err(e) => { app.message = e; return; }
+            },
+        },
+        _ => match presets::export_fx_json(&presets::FxPreset { effects: app.settings.effects.clone() }) {
+            Ok(t) => t,
+            Err(e) => { app.message = e; return; }
+        },
+    };
+    match std::fs::write(&path, text) {
+        Ok(()) => app.message = format!("exported FX to {path}"),
+        Err(e) => app.message = format!("{path}: {e}"),
+    }
+}
+
+fn export_correction_file(app: &mut App, client: &mut impl Api, raw: &str) {
+    let path = expand_path(raw);
+    if path.is_empty() {
+        app.message = "usage: :export-correction <file.txt>".into();
+        return;
+    }
+    let text = match client.call(&Request::ExportCorrection { output: None }) {
+        Ok(r) if r.ok => match r.exported_text {
+            Some(t) => t,
+            None => match app.settings.correction.as_ref() {
+                Some(c) => apo::export_correction(c),
+                None => { app.message = "this output has no correction".into(); return; }
+            },
+        },
+        _ => match app.settings.correction.as_ref() {
+            Some(c) => apo::export_correction(c),
+            None => { app.message = "this output has no correction".into(); return; }
+        },
+    };
+    match std::fs::write(&path, text) {
+        Ok(()) => app.message = format!("exported correction to {path}"),
+        Err(e) => app.message = format!("{path}: {e}"),
     }
 }
 
@@ -1475,7 +1629,11 @@ pub fn picker(app: &App) -> Option<Picker> {
             *sel,
         ),
         Modal::AutoEq { query, sel } => (
-            format!(" AutoEq → {} · Enter searches, then applies ", current_output_name(app)),
+            format!(
+                " {} → {} · Enter searches, then applies ",
+                if app.autoeq_source == "spinorama" { "Spinorama Speakers" } else { "AutoEq" },
+                current_output_name(app)
+            ),
             "Search",
             query,
             app.autoeq_hits.iter().enumerate().map(|(i, h)| (format!("{}  · {}", h.name, h.source), i.to_string())).collect(),
@@ -1633,7 +1791,7 @@ fn accept(app: &mut App, client: &mut impl Api, modal: Modal) -> bool {
             import_file(app, client, &buf);
         }
         Modal::AutoEq { query, .. } if query.trim() != app.autoeq_query || app.autoeq_hits.is_empty() => {
-            autoeq_search(app, client, &query);
+            autoeq_search(app, client, &query, false);
         }
         _ => {
             let Some(p) = picker(app) else { return false };

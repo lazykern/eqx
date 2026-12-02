@@ -215,7 +215,8 @@ pub fn resolve_ir(ir_path: &str, sr: f64) -> Option<Arc<PreparedIr>> {
     let p = PathBuf::from(trimmed);
     let full = if p.is_absolute() { p } else { irs_dir().join(p) };
     let key = (full.to_string_lossy().into_owned(), sr.round() as u32);
-    static CACHE: OnceLock<Mutex<HashMap<(String, u32), Arc<PreparedIr>>>> = OnceLock::new();
+    type IrCache = Mutex<HashMap<(String, u32), Arc<PreparedIr>>>;
+    static CACHE: OnceLock<IrCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)

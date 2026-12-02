@@ -193,6 +193,37 @@ struct HeadphonesPage: View {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Find in AutoEq") {
+                        InfoButton(text: "Search ~5,000 headphone measurements from AutoEq.")
+                    }
+                    PanelStack {
+                        HStack(spacing: 8) {
+                            TextField("Search headphones (e.g. HD 650)", text: $query)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit { store.searchAutoEq(query) }
+                            Button("Search") { store.searchAutoEq(query) }
+                            if store.autoEqSearching { ProgressView().controlSize(.small) }
+                        }
+                        .panelRow()
+                        ForEach(store.autoEqHits.prefix(12)) { hit in
+                            HairlineDivider()
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(hit.name)
+                                    Text(hit.source).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(store.autoEqApplying == hit.path ? "Applying…" : "Use") {
+                                    store.applyAutoEq(hit)
+                                }
+                                .disabled(store.autoEqApplying != nil)
+                            }
+                            .panelRow()
+                        }
+                    }
+                }
+
 
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeader(title: "Outputs") {

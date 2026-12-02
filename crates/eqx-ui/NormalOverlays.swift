@@ -11,13 +11,16 @@ struct NormalPresetsManagePage: View {
 
     @State private var focusedRowId: String? = nil
     @State private var keyMonitor: Any? = nil
+    @State private var filterText = ""
 
     var body: some View {
         let fx = kind == .fx
         let cur = store.currentPresetName(for: kind)
-        let menubar = store.menubarPresets(for: kind)
-        let own = store.userPresetsList(for: kind)
-        let builtIn = store.builtinPresetsList(for: kind)
+        let fq = filterText.trimmingCharacters(in: .whitespaces).lowercased()
+        let matchesFilter: (String) -> Bool = { fq.isEmpty || $0.lowercased().contains(fq) }
+        let menubar = store.menubarPresets(for: kind).filter(matchesFilter)
+        let own = store.userPresetsList(for: kind).filter(matchesFilter)
+        let builtIn = store.builtinPresetsList(for: kind).filter(matchesFilter)
         let _ = store.pinRevision
 
         VStack(spacing: 0) {
@@ -29,10 +32,25 @@ struct NormalPresetsManagePage: View {
                      : "An EQ preset sets one EQ type and its bands. Loading one plays that type. The other types keep their settings.")
                     .font(NormalFont.body).foregroundStyle(NormalColor.mid).lineLimit(1)
                 Spacer()
-                if !fx {
-                    NormalButton(title: "Import preset…") {
-                        NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
-                    }
+                HStack(spacing: 6) {
+                    NormalPictogram(kind: .search, color: NormalColor.dim)
+                    TextField("Filter presets…", text: $filterText)
+                        .textFieldStyle(.plain)
+                        .font(NormalFont.body)
+                        .foregroundStyle(NormalColor.text)
+                }
+                .padding(.horizontal, 8)
+                .frame(width: 170, height: 26)
+                .background(NormalColor.canvas)
+                .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
+                NormalButton(title: "Import…") {
+                    NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
+                }
+                NormalButton(title: "From clipboard") {
+                    NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
+                }
+                NormalButton(title: "Export…") {
+                    NotificationCenter.default.post(name: fx ? .eqxExportFx : .eqxExportEq, object: nil)
                 }
                 NormalButton(title: "+ Save current as…") {
                     ui.overlay = .save(kind)
@@ -434,8 +452,31 @@ struct NormalCommandPalette: View {
             let n = store.copyParametricToClipboard()
             ui.showToast("Copied \(n) filters as ParametricEQ.txt")
         })
-        out.append(ActionItem(category: "EQ preset", label: "Import EQ preset from a file…", shortcut: "⌘ I") {
+        out.append(ActionItem(category: "Preset", label: "Import preset from a file…", shortcut: "⌘ I") {
             NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
+        })
+        out.append(ActionItem(category: "Preset", label: "Import preset from clipboard…", shortcut: "") {
+            NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
+        })
+        out.append(ActionItem(category: "Export", label: "Export EQ preset to a file…", shortcut: "") {
+            NotificationCenter.default.post(name: .eqxExportEq, object: nil)
+        })
+        out.append(ActionItem(category: "Export", label: "Export EQ as FIR impulse (.wav)…", shortcut: "") {
+            NotificationCenter.default.post(name: .eqxExportFir, object: nil)
+        })
+        out.append(ActionItem(category: "Export", label: "Export effects preset to a file…", shortcut: "") {
+            NotificationCenter.default.post(name: .eqxExportFx, object: nil)
+        })
+        if store.settings.correction != nil {
+            out.append(ActionItem(category: "Export", label: "Export headphone correction…", shortcut: "") {
+                NotificationCenter.default.post(name: .eqxExportCorrection, object: nil)
+            })
+        }
+        out.append(ActionItem(category: "Backup", label: "Export configuration backup…", shortcut: "") {
+            NotificationCenter.default.post(name: .eqxExportBackup, object: nil)
+        })
+        out.append(ActionItem(category: "Backup", label: "Import configuration backup…", shortcut: "") {
+            NotificationCenter.default.post(name: .eqxImportBackup, object: nil)
         })
         out.append(ActionItem(category: "EQ preset", label: "Manage EQ presets", shortcut: "") {
             setPage(.sound); ui.manageKind = .eq
@@ -819,16 +860,20 @@ struct NormalImportPresetSheet: View {
 
     var body: some View {
         let preview = ui.importPreview
+        let kind = preview?.kind ?? .eq
+        let isFx = kind == .fx
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        let list = store.eqPresets
+        let list = store.presetsList(for: kind)
         let collision = !trimmed.isEmpty && list.contains(trimmed)
-        let collisionOwn = collision && store.isUserPreset(trimmed, kind: .eq)
+        let collisionOwn = collision && store.isUserPreset(trimmed, kind: kind)
 
         VStack(alignment: .leading, spacing: 0) {
-            Text("Import EQ preset").font(NormalFont.big).foregroundStyle(NormalColor.text)
+            Text(isFx ? "Import effect preset" : "Import EQ preset").font(NormalFont.big).foregroundStyle(NormalColor.text)
 
             if let preview {
-                Text("\(preview.fileName). Creates an EQ preset from an EqualizerAPO or ParametricEQ.txt file. Its filters become Parametric bands.")
+                Text(isFx
+                     ? "\(preview.fileName). Creates an effect preset from an eqx JSON export."
+                     : "\(preview.fileName). Creates an EQ preset from Equalizer APO, ParametricEQ.txt, Peace, or REW.")
                     .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     .padding(.top, 6)
 
@@ -845,7 +890,9 @@ struct NormalImportPresetSheet: View {
                     .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
                     .padding(.top, 4)
 
-                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(NormalFormat.db(preview.preampDb))")
+                Text(isFx
+                     ? "\(preview.effectCount) effect\(preview.effectCount == 1 ? "" : "s")"
+                     : "\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(NormalFormat.db(preview.preampDb))")
                     .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                     .padding(.top, 8)
 
@@ -861,8 +908,8 @@ struct NormalImportPresetSheet: View {
 
             if collision {
                 Text(collisionOwn
-                     ? "You already have an EQ preset called \(trimmed). Replace it, or keep both?"
-                     : "\(trimmed) is a built-in EQ preset and can't be replaced. Keep both?")
+                     ? "You already have a preset called \(trimmed). Replace it, or keep both?"
+                     : "\(trimmed) is a built-in preset and can't be replaced. Keep both?")
                     .font(NormalFont.body).foregroundStyle(NormalColor.text)
                     .padding(.top, 12)
             }
@@ -873,14 +920,14 @@ struct NormalImportPresetSheet: View {
                 if let preview {
                     if collision {
                         if collisionOwn {
-                            NormalButton(title: "Replace") { performImport(name: trimmed, text: preview.text, overwrite: true) }
+                            NormalButton(title: "Replace") { performImport(name: trimmed, text: preview.text, kind: kind, overwrite: true) }
                         }
                         NormalButton(title: "Keep both", isOn: true) {
-                            performImport(name: store.uniquePresetName(base: trimmed, kind: .eq), text: preview.text, overwrite: false)
+                            performImport(name: store.uniquePresetName(base: trimmed, kind: kind), text: preview.text, kind: kind, overwrite: false)
                         }
                     } else {
                         NormalButton(title: "Import", isOn: true, disabled: trimmed.isEmpty) {
-                            performImport(name: trimmed, text: preview.text, overwrite: false)
+                            performImport(name: trimmed, text: preview.text, kind: kind, overwrite: false)
                         }
                     }
                 }
@@ -899,10 +946,10 @@ struct NormalImportPresetSheet: View {
         }
     }
 
-    private func performImport(name finalName: String, text: String, overwrite: Bool) {
-        store.importPreset(name: finalName, text: text, overwrite: overwrite) { r in
+    private func performImport(name finalName: String, text: String, kind: PresetKind, overwrite: Bool) {
+        store.importPreset(name: finalName, text: text, kind: kind, overwrite: overwrite) { r in
             if let r, r.ok {
-                store.loadPreset(finalName, kind: .eq)
+                store.loadPreset(finalName, kind: kind)
                 ui.importPreview = nil
                 onClose()
                 let nw = r.warnings?.count ?? 0

@@ -293,6 +293,38 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         openWindow()
         NotificationCenter.default.post(name: .eqxSavePreset, object: nil)
     }
+    @objc private func importPresetFile(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxImportPreset, object: nil) }
+    }
+    @objc private func importPresetClipboard(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxImportClipboard, object: nil) }
+    }
+    @objc private func exportEqPreset(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxExportEq, object: nil) }
+    }
+    @objc private func exportFirWav(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxExportFir, object: nil) }
+    }
+    @objc private func exportFxPreset(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxExportFx, object: nil) }
+    }
+    @objc private func exportCorrectionFile(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxExportCorrection, object: nil) }
+    }
+    @objc private func exportBackupFile(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxExportBackup, object: nil) }
+    }
+    @objc private func importBackupFile(_ sender: Any?) {
+        openWindow()
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .eqxImportBackup, object: nil) }
+    }
     @objc private func toggleEnabled(_ sender: Any?) { store.setEnabled(store.settings.bypass) }
     @objc private func quitAll(_ sender: Any?) { store.confirmQuitAll() }
 
@@ -320,6 +352,34 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         let save = NSMenuItem(title: "Save Preset…", action: #selector(savePreset(_:)), keyEquivalent: "s")
         save.target = self
         fileMenu.addItem(save)
+        fileMenu.addItem(.separator())
+        let impFile = NSMenuItem(title: "Import Preset…", action: #selector(importPresetFile(_:)), keyEquivalent: "i")
+        impFile.target = self
+        fileMenu.addItem(impFile)
+        let impClip = NSMenuItem(title: "Import Preset from Clipboard…", action: #selector(importPresetClipboard(_:)), keyEquivalent: "")
+        impClip.target = self
+        fileMenu.addItem(impClip)
+        fileMenu.addItem(.separator())
+        let expEq = NSMenuItem(title: "Export EQ Preset…", action: #selector(exportEqPreset(_:)), keyEquivalent: "")
+        expEq.target = self
+        fileMenu.addItem(expEq)
+        let expFir = NSMenuItem(title: "Export EQ as FIR Impulse (.wav)…", action: #selector(exportFirWav(_:)), keyEquivalent: "")
+        expFir.target = self
+        fileMenu.addItem(expFir)
+        let expFx = NSMenuItem(title: "Export Effects Preset…", action: #selector(exportFxPreset(_:)), keyEquivalent: "")
+        expFx.target = self
+        fileMenu.addItem(expFx)
+        let expCorr = NSMenuItem(title: "Export Headphone Correction…", action: #selector(exportCorrectionFile(_:)), keyEquivalent: "")
+        expCorr.target = self
+        fileMenu.addItem(expCorr)
+        fileMenu.addItem(.separator())
+        let expBak = NSMenuItem(title: "Export Backup…", action: #selector(exportBackupFile(_:)), keyEquivalent: "")
+        expBak.target = self
+        fileMenu.addItem(expBak)
+        let impBak = NSMenuItem(title: "Import Backup…", action: #selector(importBackupFile(_:)), keyEquivalent: "")
+        impBak.target = self
+        fileMenu.addItem(impBak)
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
@@ -499,6 +559,13 @@ extension Notification.Name {
     static let eqxSelectPage = Notification.Name("eqxSelectPage")
     static let eqxAbout = Notification.Name("eqxAbout")
     static let eqxImportPreset = Notification.Name("eqxImportPreset")
+    static let eqxImportClipboard = Notification.Name("eqxImportClipboard")
+    static let eqxExportEq = Notification.Name("eqxExportEq")
+    static let eqxExportFir = Notification.Name("eqxExportFir")
+    static let eqxExportFx = Notification.Name("eqxExportFx")
+    static let eqxExportCorrection = Notification.Name("eqxExportCorrection")
+    static let eqxExportBackup = Notification.Name("eqxExportBackup")
+    static let eqxImportBackup = Notification.Name("eqxImportBackup")
     static let eqxCopyParametric = Notification.Name("eqxCopyParametric")
     static let eqxOpenSettings = Notification.Name("eqxOpenSettings")
     static let eqxUiStyleChanged = Notification.Name("eqxUiStyleChanged")

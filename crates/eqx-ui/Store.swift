@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
+import UniformTypeIdentifiers
 
 struct TypeSwitchFeedback: Equatable, Identifiable {
     let id = UUID()
@@ -37,9 +39,11 @@ final class EqxStore {
     var corrections: [String: Correction] = [:]
     var library: [String: Correction] = [:]
     var savedCorrections: [Correction] { library.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } }
+    var onlineSource: String = "autoeq"
     var autoEqHits: [AutoEqHit] = []
     var autoEqSearching = false
     var autoEqApplying: String? = nil
+    var autoEqDownloadingIr: String? = nil
     var suggestion: AutoEqSuggestion? = nil
     private var suggestionCheckedFor: String = ""
 
@@ -1283,8 +1287,8 @@ final class EqxStore {
         }
     }
 
-    func importPreset(name: String, text: String, overwrite: Bool = false, completion: (@MainActor (Response?) -> Void)? = nil) {
-        enqueue(["cmd": "import_preset", "name": name, "text": text, "overwrite": overwrite]) { [weak self] r in
+    func importPreset(name: String, text: String, kind: PresetKind = .eq, overwrite: Bool = false, completion: (@MainActor (Response?) -> Void)? = nil) {
+        enqueue(["cmd": "import_preset", "name": name, "text": text, "kind": kind.rawValue, "overwrite": overwrite]) { [weak self] r in
             guard let self else { return }
             if let r, !r.ok {
                 if completion == nil || r.code != "exists" {
@@ -1364,9 +1368,8 @@ final class EqxStore {
         let codeMap: [FilterType: String] = [
             .Peak: "PK", .LowShelf: "LSC", .HighShelf: "HSC",
             .LowPass: "LPQ", .HighPass: "HPQ", .Notch: "NO",
-            .BandPass: "BP", .AllPass: "AP", .TiltShelf: "PK"
+            .BandPass: "BP", .AllPass: "AP", .TiltShelf: "HSC"
         ]
-        var lines = [String(format: "Preamp: %.1f dB", settings.preamp_db)]
         let activeBands: [BandParams]
         if eqType.graphicCount != nil && settings.graphic_compensation && graphicCompensated && graphicGains.count == settings.bands.count {
             activeBands = zip(settings.bands, graphicGains).map { b, g in
@@ -1377,14 +1380,27 @@ final class EqxStore {
         } else {
             activeBands = settings.bands.filter(\.enabled)
         }
+        let tiltOffset = activeBands.filter { $0.enabled && $0.kind == .TiltShelf }.reduce(0.0) { $0 - $1.gain_db / 2.0 }
+        var lines = [String(format: "Preamp: %.1f dB", settings.preamp_db + tiltOffset)]
+        var currentChannel: ChannelMode = .Stereo
         for (i, b) in activeBands.enumerated() {
+            let ch: ChannelMode = (b.channel == .Left || b.channel == .Right) ? b.channel : .Stereo
+            if ch != currentChannel {
+                lines.append(ch == .Left ? "Channel: L" : (ch == .Right ? "Channel: R" : "Channel: all"))
+                currentChannel = ch
+            }
             let code = codeMap[b.kind] ?? "PK"
             let hz = Int(b.freq.rounded())
-            if b.kind == .LowPass || b.kind == .HighPass || b.kind == .Notch || b.kind == .BandPass || b.kind == .AllPass {
+            if b.kind == .TiltShelf {
+                lines.append(String(format: "Filter %d: ON HSC 6 dB Fc %d Hz Gain %.1f dB", i + 1, hz, b.gain_db))
+            } else if b.kind == .LowPass || b.kind == .HighPass || b.kind == .Notch || b.kind == .BandPass || b.kind == .AllPass {
                 lines.append(String(format: "Filter %d: ON %@ Fc %d Hz Q %.2f", i + 1, code, hz, b.q))
             } else {
                 lines.append(String(format: "Filter %d: ON %@ Fc %d Hz Gain %.1f dB Q %.2f", i + 1, code, hz, b.gain_db, b.q))
             }
+        }
+        if currentChannel != .Stereo {
+            lines.append("Channel: all")
         }
         return (lines.joined(separator: "\n") + "\n", activeBands.count)
     }
@@ -1404,6 +1420,8 @@ final class EqxStore {
         var preampDb: Double
         var filterCount: Int
         var warnings: [String]
+        var kind: PresetKind = .eq
+        var effectCount: Int = 0
     }
 
     func parseParametricPreview(url: URL) -> ApoImportPreview? {
@@ -1413,35 +1431,105 @@ final class EqxStore {
         if base.lowercased().hasSuffix(" parametriceq") {
             base = String(base.dropLast(" parametriceq".count))
         }
-        let supported: Set<String> = ["PK", "PEQ", "LSC", "HSC", "LS", "HS", "LP", "LPQ", "HP", "HPQ", "NO", "NOTCH", "BP", "AP"]
+        return parseParametricPreview(text: text, fileName: fileName, suggestedName: base)
+    }
+
+    func parseParametricPreview(text: String, fileName: String, suggestedName: String) -> ApoImportPreview? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let cleanName = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = cleanName.isEmpty ? "Imported preset" : cleanName
+
+        // Check FX preset JSON
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let effects = obj["effects"] as? [[String: Any]] {
+            return ApoImportPreview(
+                name: fallbackName,
+                fileName: fileName,
+                text: text,
+                preampDb: 0,
+                filterCount: 0,
+                warnings: effects.isEmpty ? ["FX preset has 0 effects."] : [],
+                kind: .fx,
+                effectCount: effects.count
+            )
+        }
+
+        // Check Peace .peace INI format
+        if trimmed.contains("[General]") || trimmed.contains("Frequency1=") {
+            var preamp = 0.0
+            var count = 0
+            for rawLine in text.components(separatedBy: .newlines) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.lowercased().hasPrefix("preamp="),
+                   let v = Double(line.dropFirst("preamp=".count).replacingOccurrences(of: ",", with: ".")) {
+                    preamp = v
+                } else if line.lowercased().hasPrefix("frequency"), line.contains("=") {
+                    count += 1
+                }
+            }
+            let warnings = count == 0 ? ["No EQ bands found in Peace preset."] : []
+            return ApoImportPreview(name: fallbackName, fileName: fileName, text: text, preampDb: preamp, filterCount: count, warnings: warnings, kind: .eq)
+        }
+
+        // Check macOS .aupreset XML plist
+        if trimmed.hasPrefix("<?xml") || trimmed.hasPrefix("<plist") {
+            var warnings: [String] = []
+            if trimmed.contains("<key>data</key>") && trimmed.contains("<data>") {
+                warnings.append("Opaque binary AudioUnit data blobs cannot be imported; only readable band dictionaries are supported.")
+            }
+            return ApoImportPreview(name: fallbackName, fileName: fileName, text: text, preampDb: 0, filterCount: 0, warnings: warnings, kind: .eq)
+        }
+
+        let supported: Set<String> = ["PK", "PEQ", "MODAL", "LSC", "HSC", "LS", "HS", "LP", "LPQ", "HP", "HPQ", "NO", "NOTCH", "BP", "AP"]
         var preamp = 0.0
         var count = 0
+        var graphicPoints = 0
+        var convolutionCount = 0
         var skipped: [String] = []
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
-            if line.lowercased().hasPrefix("preamp:") {
+            let low = line.lowercased()
+            if low.hasPrefix("preamp:") {
                 let parts = line.dropFirst("preamp:".count).trimmingCharacters(in: .whitespaces).split(separator: " ")
-                if let first = parts.first, let v = Double(first) { preamp = v }
+                if let first = parts.first, let v = Double(first.replacingOccurrences(of: ",", with: ".")) { preamp += v }
                 continue
             }
-            if line.lowercased().hasPrefix("filter"), let colon = line.firstIndex(of: ":") {
+            if low.hasPrefix("graphiceq:") {
+                let pts = line.dropFirst("graphiceq:".count).split(separator: ";").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                graphicPoints += pts.count
+                count += min(31, max(1, pts.count / 4))
+                continue
+            }
+            if low.hasPrefix("convolution:") {
+                convolutionCount += 1
+                continue
+            }
+            if low.hasPrefix("filter"), let colon = line.firstIndex(of: ":") {
                 let tokens = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                     .components(separatedBy: .whitespaces).filter { !$0.isEmpty }
                 guard tokens.count >= 2, tokens[0].uppercased() == "ON" else { continue }
                 let code = tokens[1].uppercased()
                 if supported.contains(code) { count += 1 }
-                else if !skipped.contains(code) { skipped.append(code) }
+                else if code != "NONE" && !skipped.contains(code) { skipped.append(code) }
             }
         }
         var warnings: [String] = []
+        if graphicPoints > 0 {
+            warnings.append("GraphicEQ (\(graphicPoints) points) will be fitted with peak filters.")
+        }
+        if convolutionCount > 0 {
+            warnings.append("Convolution IR is an effect and is not stored in EQ-only presets.")
+        }
         if !skipped.isEmpty {
             warnings.append("Unsupported filter type ignored: \(skipped.joined(separator: ", "))")
         }
-        if count == 0 {
+        if count == 0 && convolutionCount == 0 {
             warnings.append("No supported filters found, so the preset would be flat.")
         }
-        return ApoImportPreview(name: base.isEmpty ? "Imported preset" : base, fileName: fileName, text: text, preampDb: preamp, filterCount: count, warnings: warnings)
+        return ApoImportPreview(name: fallbackName, fileName: fileName, text: text, preampDb: preamp, filterCount: count, warnings: warnings, kind: .eq)
     }
 
     // MARK: Outputs and corrections
@@ -1514,12 +1602,17 @@ final class EqxStore {
         if let lib = r.library { library = lib }
     }
 
-    func searchAutoEq(_ query: String) {
+    func searchAutoEq(_ query: String, refresh: Bool = false) {
+        searchOnline(source: "autoeq", query: query, refresh: refresh)
+    }
+
+    func searchOnline(source: String, query: String, refresh: Bool = false) {
+        onlineSource = source
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { autoEqHits = []; return }
         autoEqSearching = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "auto_eq_search", "query": q], timeoutMs: 15000)
+            let r = SocketClient.call(["cmd": "online_search", "source": source, "query": q, "refresh": refresh], timeoutMs: 15000)
             Task { @MainActor [weak self] in
                 self?.autoEqSearching = false
                 if let r, !r.ok { self?.message = r.error ?? "Search failed" }
@@ -1529,14 +1622,244 @@ final class EqxStore {
     }
 
     func applyAutoEq(_ hit: AutoEqHit) {
+        applyOnline(source: hit.source.caseInsensitiveCompare("Spinorama") == .orderedSame ? "spinorama" : "autoeq", hit: hit)
+    }
+
+    func applyOnline(source: String, hit: AutoEqHit) {
         autoEqApplying = hit.path
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = SocketClient.call(["cmd": "auto_eq_apply", "path": hit.path, "name": hit.name, "source": hit.source], timeoutMs: 15000)
+            let r = SocketClient.call(["cmd": "online_apply", "source": source, "path": hit.path, "name": hit.name, "kind": "correction"], timeoutMs: 15000)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.autoEqApplying = nil
                 self.handleCorrectionResponse(r, failure: "Could not download that profile")
                 if r?.ok == true { self.suggestion = nil }
+            }
+        }
+    }
+
+    func downloadAutoEqIr(_ hit: AutoEqHit, linearPhase: Bool = false, apply: Bool = true, completion: (@MainActor (Response?) -> Void)? = nil) {
+        autoEqDownloadingIr = hit.path
+        let sr = Int(sampleRate.rounded())
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call([
+                "cmd": "auto_eq_download_ir",
+                "path": hit.path,
+                "name": hit.name,
+                "linear_phase": linearPhase,
+                "sample_rate": sr == 44100 ? 44100 : 48000,
+                "apply": apply,
+            ], timeoutMs: 20000)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.autoEqDownloadingIr = nil
+                if let r, !r.ok {
+                    self.message = r.error ?? "Could not download IR"
+                } else if let r {
+                    if let list = r.irs { self.irFiles = list }
+                    if let st = r.settings { self.settings = st }
+                }
+                completion?(r)
+            }
+        }
+    }
+
+    func exportPreset(name: String? = nil, kind: PresetKind = .eq, format: String = "parametric", completion: @escaping @MainActor (String?) -> Void) {
+        var req: [String: Any] = ["cmd": "export_preset", "kind": kind.rawValue, "format": format]
+        if let name, !name.isEmpty { req["name"] = name }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(req, timeoutMs: 8000)
+            Task { @MainActor [weak self] in
+                if let text = r?.exported_text {
+                    completion(text)
+                } else if kind == .eq && (name == nil || name?.isEmpty == true) {
+                    completion(self?.exportParametricText().text)
+                } else {
+                    self?.message = r?.error ?? "Export failed"
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    func exportCorrection(output: String? = nil, completion: @escaping @MainActor (String?) -> Void) {
+        var req: [String: Any] = ["cmd": "export_correction"]
+        if let output, !output.isEmpty { req["output"] = output }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(req, timeoutMs: 8000)
+            Task { @MainActor [weak self] in
+                if let text = r?.exported_text {
+                    completion(text)
+                } else {
+                    self?.message = r?.error ?? "Export failed"
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    func exportIrWav(to url: URL, includeCorrection: Bool, frames: Int = 4096, completion: @escaping @MainActor (Bool, String?) -> Void) {
+        let sr = Int(sampleRate.rounded())
+        let req: [String: Any] = [
+            "cmd": "export_ir_wav",
+            "path": url.path,
+            "include_correction": includeCorrection,
+            "sample_rate": sr > 0 ? sr : 48000,
+            "frames": frames,
+        ]
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(req, timeoutMs: 10000)
+            Task { @MainActor [weak self] in
+                let ok = r?.ok ?? false
+                if !ok { self?.message = r?.error ?? "Could not export FIR WAV" }
+                completion(ok, r?.error)
+            }
+        }
+    }
+
+    func importIr(from url: URL, overwrite: Bool = true, completion: (@MainActor (String?) -> Void)? = nil) {
+        let path = url.path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(["cmd": "import_ir", "path": path, "overwrite": overwrite], timeoutMs: 10000)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let r, r.ok, let irName = r.ir_name {
+                    if let list = r.irs { self.irFiles = list }
+                    completion?(irName)
+                } else {
+                    self.message = r?.error ?? "Could not import impulse response"
+                    completion?(nil)
+                }
+            }
+        }
+    }
+
+    func exportBackup(includeIrs: Bool = true, completion: @escaping @MainActor (String?) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = SocketClient.call(["cmd": "export_backup", "include_irs": includeIrs], timeoutMs: 15000)
+            Task { @MainActor [weak self] in
+                if let text = r?.exported_text {
+                    completion(text)
+                } else {
+                    self?.message = r?.error ?? "Could not export backup"
+                    completion(nil)
+                }
+            }
+        }
+    }
+
+    func importBackup(from url: URL, overwrite: Bool = false, completion: @escaping @MainActor (Bool, String) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let data = try? String(contentsOf: url, encoding: .utf8) else {
+                Task { @MainActor in completion(false, "Could not read \(url.lastPathComponent)") }
+                return
+            }
+            let r = SocketClient.call(["cmd": "import_backup", "data": data, "overwrite": overwrite], timeoutMs: 15000)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let r, r.ok {
+                    self.adoptPresetResponse(r)
+                    if let cs = r.corrections { self.corrections = cs }
+                    if let lib = r.library { self.library = lib }
+                    if let list = r.irs { self.irFiles = list }
+                    completion(true, r.backup_summary ?? "Backup imported")
+                } else {
+                    let err = r?.error ?? "Could not import backup"
+                    self.message = err
+                    completion(false, err)
+                }
+            }
+        }
+    }
+
+    func presentSavePanel(defaultName: String, allowedExtensions: [String], title: String, text: String, completion: (@MainActor (URL) -> Void)? = nil) {
+        let p = NSSavePanel()
+        p.title = title
+        p.nameFieldStringValue = defaultName
+        p.allowedContentTypes = allowedExtensions.compactMap { UTType(filenameExtension: $0) }
+        p.begin { resp in
+            guard resp == .OK, let url = p.url else { return }
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                completion?(url)
+            } catch {
+                self.message = "Could not save \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    static var importPresetAllowedTypes: [UTType] {
+        [.plainText, .json] + ["peace", "aupreset", "apo"].compactMap { UTType(filenameExtension: $0) }
+    }
+
+    func clipboardImportPreview() -> ApoImportPreview? {
+        guard let text = NSPasteboard.general.string(forType: .string) else { return nil }
+        return parseParametricPreview(text: text, fileName: "Clipboard", suggestedName: "Clipboard preset")
+    }
+
+    func presentExportEqPanel(format: String = "parametric", onDone: @escaping @MainActor (String) -> Void) {
+        let base = (eqPreset?.isEmpty == false ? eqPreset! : "eqx-eq")
+        let ext = format == "apo" ? "txt" : "txt"
+        exportPreset(kind: .eq, format: format) { [weak self] text in
+            guard let self, let text else { return }
+            self.presentSavePanel(defaultName: "\(base).\(ext)", allowedExtensions: ["txt", "apo"], title: "Export EQ Preset", text: text) { url in
+                onDone("Exported \(url.lastPathComponent)")
+            }
+        }
+    }
+
+    func presentExportFxPanel(onDone: @escaping @MainActor (String) -> Void) {
+        let base = (fxPreset?.isEmpty == false ? fxPreset! : "eqx-effects")
+        exportPreset(kind: .fx, format: "json") { [weak self] text in
+            guard let self, let text else { return }
+            self.presentSavePanel(defaultName: "\(base).json", allowedExtensions: ["json"], title: "Export Effects Preset", text: text) { url in
+                onDone("Exported \(url.lastPathComponent)")
+            }
+        }
+    }
+
+    func presentExportFirWavPanel(includeCorrection: Bool = true, onDone: @escaping @MainActor (String) -> Void) {
+        let base = (eqPreset?.isEmpty == false ? eqPreset! : "eqx-fir")
+        let p = NSSavePanel()
+        p.title = "Export FIR Impulse Response (.wav)"
+        p.nameFieldStringValue = "\(base).wav"
+        p.allowedContentTypes = [.wav]
+        p.begin { [weak self] resp in
+            guard resp == .OK, let url = p.url else { return }
+            self?.exportIrWav(to: url, includeCorrection: includeCorrection) { ok, err in
+                onDone(ok ? "Exported \(url.lastPathComponent)" : (err ?? "Could not export FIR WAV"))
+            }
+        }
+    }
+
+    func presentExportCorrectionPanel(onDone: @escaping @MainActor (String) -> Void) {
+        let base = settings.correction?.name ?? "correction"
+        exportCorrection { [weak self] text in
+            guard let self, let text else { return }
+            self.presentSavePanel(defaultName: "\(base).txt", allowedExtensions: ["txt"], title: "Export Headphone Correction", text: text) { url in
+                onDone("Exported \(url.lastPathComponent)")
+            }
+        }
+    }
+
+    func presentExportBackupPanel(onDone: @escaping @MainActor (String) -> Void) {
+        exportBackup(includeIrs: true) { [weak self] json in
+            guard let self, let json else { return }
+            self.presentSavePanel(defaultName: "eqx-backup.json", allowedExtensions: ["json"], title: "Export eqx Backup", text: json) { url in
+                onDone("Exported \(url.lastPathComponent)")
+            }
+        }
+    }
+
+    func presentImportBackupPanel(onDone: @escaping @MainActor (String) -> Void) {
+        let p = NSOpenPanel()
+        p.title = "Import eqx Backup"
+        p.allowedContentTypes = [.json]
+        p.allowsMultipleSelection = false
+        p.begin { [weak self] resp in
+            guard resp == .OK, let url = p.url else { return }
+            self?.importBackup(from: url, overwrite: false) { _, msg in
+                onDone(msg)
             }
         }
     }
@@ -2003,5 +2326,44 @@ enum BuiltinPresets {
         case "Podcast - speech", "Late night", "Harman tilt", "De-mud", "Rumble cut", "Less boxy", "Softer highs": return "Parametric"
         default: return nil
         }
+    }
+}
+
+struct ImportExportReceivers: ViewModifier {
+    var store: EqxStore
+    var onImportFile: () -> Void
+    var onImportPreview: (EqxStore.ApoImportPreview) -> Void
+    var onFeedback: (String) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .eqxImportPreset)) { _ in
+                onImportFile()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .eqxImportClipboard)) { _ in
+                if let preview = store.clipboardImportPreview() {
+                    onImportPreview(preview)
+                } else {
+                    onFeedback("Clipboard has no readable EQ or FX preset")
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .eqxExportEq)) { _ in
+                store.presentExportEqPanel(onDone: onFeedback)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .eqxExportFir)) { _ in
+                store.presentExportFirWavPanel(includeCorrection: true, onDone: onFeedback)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .eqxExportFx)) { _ in
+                store.presentExportFxPanel(onDone: onFeedback)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .eqxExportCorrection)) { _ in
+                store.presentExportCorrectionPanel(onDone: onFeedback)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .eqxExportBackup)) { _ in
+                store.presentExportBackupPanel(onDone: onFeedback)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .eqxImportBackup)) { _ in
+                store.presentImportBackupPanel(onDone: onFeedback)
+            }
     }
 }

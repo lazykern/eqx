@@ -28,8 +28,8 @@ impl Api for Client {
 
 pub enum AsyncReq {
     ListAudioUnits,
-    AutoEqSearch(String),
-    AutoEqApply { path: String, name: String, source: String },
+    AutoEqSearch { source: String, query: String, refresh: bool },
+    AutoEqApply { source: String, path: String, name: String },
 }
 
 pub enum AsyncRes {
@@ -330,6 +330,7 @@ pub struct App {
     pub peaks: PeakHold,
     pub modal: Option<Modal>,
     pub message: String,
+    pub autoeq_source: String,
     pub autoeq_query: String,
     pub autoeq_hits: Vec<AutoEqHit>,
     pub sample_rate: f64,
@@ -437,6 +438,7 @@ impl App {
             peaks: PeakHold::default(),
             modal: None,
             message: String::new(),
+            autoeq_source: "autoeq".into(),
             autoeq_query: String::new(),
             autoeq_hits: Vec::new(),
             sample_rate: 48_000.0,

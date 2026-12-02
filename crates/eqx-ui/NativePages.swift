@@ -8,6 +8,9 @@ struct NativeEffectsPage: View {
     @Bindable var store: EqxStore
     @Bindable var ui: NativeUiState
     @State private var showAdvanced: Set<Int> = []
+    @State private var showAddEffect = false
+    @State private var addSearch = ""
+    @State private var auParamSearch: [Int: String] = [:]
 
     var body: some View {
         let chain = store.settings.effects
@@ -74,13 +77,18 @@ struct NativeEffectsPage: View {
                                         }
                                         Divider()
                                     }
-                                    Button("Choose .wav file...") {
+                                    Button("Choose IR file…") {
                                         let p = NSOpenPanel()
-                                        p.allowedContentTypes = [.wav]
+                                        p.allowedContentTypes = [.wav, .aiff] + ["aif", "irs"].compactMap { UTType(filenameExtension: $0) }
                                         p.allowsMultipleSelection = false
                                         p.canChooseDirectories = false
                                         if p.runModal() == .OK, let url = p.url {
-                                            store.setConvolverIr(at: idx, path: url.path)
+                                            store.importIr(from: url) { stored in
+                                                if let stored {
+                                                    store.setConvolverIr(at: idx, path: stored)
+                                                    ui.showHud("Imported \(stored)")
+                                                }
+                                            }
                                         }
                                     }
                                     if !conv.ir_path.isEmpty {
@@ -99,7 +107,28 @@ struct NativeEffectsPage: View {
                         let advCount = allParams.filter(\.advanced).count
                         let hasAdv = advCount > 0
                         let isAdvOpen = showAdvanced.contains(idx)
-                        let visible = allParams.enumerated().filter { !$0.element.advanced || isAdvOpen }
+                        let auQ = (auParamSearch[idx] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        let visible = allParams.enumerated().filter {
+                            let advOk = !$0.element.advanced || isAdvOpen
+                            let searchOk = fx.kind != .audioUnit || auQ.isEmpty || $0.element.label.lowercased().contains(auQ)
+                            return advOk && searchOk
+                        }
+                        if fx.kind == .audioUnit && allParams.count > 6 {
+                            NativeRowDivider()
+                            NativeRow {
+                                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                                TextField("Search \(allParams.count) parameters…", text: Binding(
+                                    get: { auParamSearch[idx] ?? "" },
+                                    set: { auParamSearch[idx] = $0 }
+                                ))
+                                .textFieldStyle(.plain)
+                                if !auQ.isEmpty {
+                                    Button("Clear") { auParamSearch[idx] = "" }
+                                        .buttonStyle(.borderless)
+                                        .controlSize(.small)
+                                }
+                            }
+                        }
                         ForEach(visible, id: \.offset) { pIdx, param in
                             NativeRowDivider()
                             NativeRow {
@@ -173,13 +202,57 @@ struct NativeEffectsPage: View {
             }
 
             HStack(spacing: 10) {
-                Menu("Add Effect") {
-                    ForEach(EffectKind.builtins) { k in
-                        Button(k.title) { store.addEffect(k) }
-                    }
+                Button("Add Effect…") {
+                    addSearch = ""
+                    showAddEffect = true
                 }
-                .fixedSize()
                 .disabled(!canAdd)
+                .popover(isPresented: $showAddEffect, arrowEdge: .bottom) {
+                    let q = addSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Search effects…", text: $addSearch)
+                                .textFieldStyle(.plain)
+                        }
+                        .padding(6)
+                        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(EffectCategory.allCases) { category in
+                                    let items = category.kinds.filter {
+                                        q.isEmpty || $0.title.lowercased().contains(q) || $0.blurb.lowercased().contains(q)
+                                    }
+                                    if !items.isEmpty {
+                                        Text(category.title)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                        ForEach(items) { k in
+                                            Button {
+                                                store.addEffect(k)
+                                                showAddEffect = false
+                                                addSearch = ""
+                                            } label: {
+                                                HStack {
+                                                    VStack(alignment: .leading, spacing: 1) {
+                                                        Text(k.title).font(.system(size: 12, weight: .medium))
+                                                        Text(k.blurb).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                                                    }
+                                                    Spacer()
+                                                }
+                                                .contentShape(Rectangle())
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .frame(width: 280, height: 300)
+                    }
+                    .padding(12)
+                }
 
                 Menu("Add Audio Unit") {
                     if store.audioUnits.isEmpty {
@@ -212,9 +285,31 @@ struct NativeHeadphonesPage: View {
     @Bindable var ui: NativeUiState
     @Environment(\.colorScheme) private var colorScheme
     @State private var dropTargeted = false
+    @State private var onlineQuery = ""
+    @State private var onlineSource = "autoeq"
+    @State private var savedFilter = ""
+    @State private var searchDebounce: Task<Void, Never>? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let sug = store.suggestion, sug.outputUid == store.currentOutputUid, store.settings.correction == nil {
+                NativeCard {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "headphones").font(.system(size: 20)).foregroundStyle(NativeColors.accent())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Correct for \(sug.hit.name)?").font(.system(size: 13, weight: .semibold))
+                            Text("AutoEq has a measurement of these headphones from \(sug.hit.source).")
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Not Now") { store.dismissSuggestion() }
+                        Button("Correct Them") { store.applyAutoEq(sug.hit) }.buttonStyle(.borderedProminent)
+                    }
+                    .padding(12)
+                }
+                .padding(.bottom, 10)
+            }
+
             NativeSectionHeader("Correction for \(store.currentOutputName)")
             if let corr = store.settings.correction {
                 NativeCard {
@@ -280,6 +375,20 @@ struct NativeHeadphonesPage: View {
                         Button("Reset") { store.resetCorrectionAdjustments() }
                             .disabled(!corr.isAdjusted)
                         Spacer()
+                        Button("Export…") {
+                            store.exportCorrection { text in
+                                guard let text else { return }
+                                store.presentSavePanel(
+                                    defaultName: "\(corr.name).txt",
+                                    allowedExtensions: ["txt"],
+                                    title: "Export Headphone Correction",
+                                    text: text
+                                ) { url in
+                                    ui.showHud("Exported \(url.lastPathComponent)")
+                                }
+                            }
+                        }
+                        .buttonStyle(.borderless)
                         Button("Remove Correction") { store.setCorrection(nil) }
                             .buttonStyle(.borderless)
                     }
@@ -294,11 +403,130 @@ struct NativeHeadphonesPage: View {
                 }
             }
 
+            NativeSectionHeader("Search Online (AutoEq & Spinorama)")
+            NativeCard {
+                NativeRow {
+                    Picker("", selection: $onlineSource) {
+                        Text("Headphones (AutoEq)").tag("autoeq")
+                        Text("Speakers (Spinorama)").tag("spinorama")
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .onChange(of: onlineSource) { _, src in
+                        let q = onlineQuery.trimmingCharacters(in: .whitespaces)
+                        if !q.isEmpty { store.searchOnline(source: src, query: q) }
+                    }
+                    Spacer()
+                    Button("Refresh") {
+                        let q = onlineQuery.trimmingCharacters(in: .whitespaces)
+                        store.searchOnline(source: onlineSource, query: q.isEmpty ? (onlineSource == "spinorama" ? "Genelec" : "HD 650") : q, refresh: true)
+                    }
+                    .controlSize(.small)
+                }
+                NativeRowDivider()
+                NativeRow {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField(
+                            onlineSource == "spinorama" ? "Search speakers (e.g. Genelec 8030C)" : "Search AutoEq by model or source",
+                            text: Binding(
+                                get: { onlineQuery },
+                                set: { q in
+                                    onlineQuery = q
+                                    searchDebounce?.cancel()
+                                    let src = onlineSource
+                                    searchDebounce = Task {
+                                        try? await Task.sleep(for: .milliseconds(200))
+                                        if !Task.isCancelled {
+                                            await MainActor.run {
+                                                store.searchOnline(source: src, query: q)
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        )
+                        .textFieldStyle(.plain)
+                        .onSubmit { store.searchOnline(source: onlineSource, query: onlineQuery) }
+                        if store.autoEqSearching {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                if !store.autoEqHits.isEmpty {
+                    ForEach(store.autoEqHits.prefix(15)) { hit in
+                        NativeRowDivider()
+                        let inUse = store.settings.correction?.path == hit.path || store.settings.correction?.name == hit.name
+                        NativeRow {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(hit.name).font(.system(size: 12))
+                                Text(hit.source).font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if onlineSource == "autoeq" {
+                                Button(store.autoEqDownloadingIr == hit.path ? "…" : "IR .wav") {
+                                    store.downloadAutoEqIr(hit, linearPhase: false, apply: true) { r in
+                                        if r?.ok == true { ui.showHud("Applied IR for \(hit.name)") }
+                                    }
+                                }
+                                .controlSize(.small)
+                                .disabled(store.autoEqDownloadingIr != nil)
+                            }
+                            if inUse {
+                                Label("In Use", systemImage: "checkmark")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Button("Use") { store.applyOnline(source: onlineSource, hit: hit) }
+                                    .controlSize(.small)
+                                    .disabled(store.autoEqApplying != nil)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !store.savedCorrections.isEmpty {
+                NativeSectionHeader("Saved Headphones")
+                NativeCard {
+                    if store.savedCorrections.count > 4 {
+                        NativeRow {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Filter saved headphones…", text: $savedFilter)
+                                .textFieldStyle(.plain)
+                        }
+                    }
+                    let fq = savedFilter.trimmingCharacters(in: .whitespaces).lowercased()
+                    let list = fq.isEmpty ? store.savedCorrections : store.savedCorrections.filter {
+                        $0.name.lowercased().contains(fq) || $0.source.lowercased().contains(fq)
+                    }
+                    ForEach(Array(list.enumerated()), id: \.element.name) { idx, item in
+                        if idx > 0 || store.savedCorrections.count > 4 { NativeRowDivider() }
+                        let isCurrent = store.settings.correction?.name == item.name
+                        NativeRow {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name).font(.system(size: 12))
+                                if !item.source.isEmpty {
+                                    Text("Measured by \(item.source)").font(.system(size: 11)).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if isCurrent {
+                                Label("In Use", systemImage: "checkmark")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                            } else {
+                                Button("Use") { store.useSavedCorrection(item.name) }.controlSize(.small)
+                            }
+                        }
+                    }
+                }
+            }
+
             NativeSectionHeader("Import a Correction")
             NativeCard {
                 HStack(spacing: 10) {
                     Image(systemName: "doc.text")
-                    Text("Or drop a ParametricEQ.txt file here, or")
+                    Text("Drop a ParametricEQ.txt, APO, Peace, or REW file here, or")
                     Button("Choose File…") { pickCorrectionFile() }.controlSize(.small)
                 }
                 .font(.system(size: 12))
@@ -452,7 +680,7 @@ struct NativeHeadphonesPage: View {
 
     private func pickCorrectionFile() {
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.plainText]
+        p.allowedContentTypes = [.plainText] + ["peace", "aupreset", "apo"].compactMap { UTType(filenameExtension: $0) }
         p.allowsMultipleSelection = false
         p.begin { resp in
             guard resp == .OK, let url = p.url else { return }
@@ -719,6 +947,42 @@ struct NativeSettingsPage: View {
                     Spacer()
                     Button("Show Again") { ui.sheet = .setup }
                     Button("About eqx") { ui.sheet = .about }
+                }
+            }
+
+            NativeSectionHeader("Backup & Restore")
+            NativeCard {
+                NativeRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Configuration backup")
+                        Text("Export or restore presets, corrections, output bindings, and IRs.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Export Backup…") {
+                        store.exportBackup(includeIrs: true) { json in
+                            guard let json else { return }
+                            store.presentSavePanel(
+                                defaultName: "eqx-backup.json",
+                                allowedExtensions: ["json"],
+                                title: "Export eqx Backup",
+                                text: json
+                            ) { url in
+                                ui.showHud("Exported \(url.lastPathComponent)")
+                            }
+                        }
+                    }
+                    Button("Import Backup…") {
+                        let p = NSOpenPanel()
+                        p.allowedContentTypes = [.json]
+                        p.allowsMultipleSelection = false
+                        p.begin { resp in
+                            guard resp == .OK, let url = p.url else { return }
+                            store.importBackup(from: url, overwrite: false) { ok, msg in
+                                ui.showHud(msg)
+                            }
+                        }
+                    }
                 }
             }
 

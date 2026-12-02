@@ -7,7 +7,7 @@ use ratatui::backend::TestBackend;
 
 use crate::presets;
 use crate::eqmodel::default_bands;
-use crate::proto::{AppInfo, AuItem, CallApp, EngineHealth, EngineState, EqType, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
+use crate::proto::{AppInfo, AuItem, AutoEqHit, CallApp, EngineHealth, EngineState, EqType, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, Slot, StateEvent, Status};
 use crate::tui::input::{apply_state, apply_status, disconnected, handle_key, handle_mouse, help_chain, palette_matches, parse_value, picker, refresh, refresh_tab_data, tab_chain};
 use crate::tui::keymap::{self, BINDINGS, Ctx, HelpLine, parse_seq};
 use crate::tui::state::{Api, App, EditKind, EqViewMode, Modal, SpectrumMode, Tab};
@@ -165,6 +165,29 @@ impl Fake {
             }
             Request::ListAudioUnits => {
                 r.audio_units = Some(vec![AuItem { name: "Apple: AUDelay".into(), subtype: "dely".into(), manufacturer: "appl".into() }]);
+            }
+            Request::AutoEqSearch { .. } | Request::OnlineSearch { .. } => {
+                let src = match req {
+                    Request::OnlineSearch { source, .. } if source == "spinorama" => "Spinorama",
+                    _ => "oratory1990",
+                };
+                let name = if src == "Spinorama" { "Genelec 8030C" } else { "Sennheiser HD 650" };
+                r.autoeq_hits = Some(vec![AutoEqHit { name: name.into(), source: src.into(), path: format!("{src}/{name}") }]);
+            }
+            Request::AutoEqApply { name, .. } | Request::OnlineApply { name, .. } => return Ok(self.set_corr(Some(corr(name, 10)))),
+            Request::ExportPreset { kind, .. } => {
+                r.exported_text = Some(if *kind == PresetKind::Fx { "{\"effects\":[]}".into() } else { "Preamp: 0.0 dB\n".into() });
+            }
+            Request::ExportCorrection { .. } => {
+                r.exported_text = Some("Preamp: -3.0 dB\nFilter 1: ON PK Fc 1000 Hz Gain -2 dB Q 1\n".into());
+            }
+            Request::ImportPreset { name, .. } => {
+                r.eq_presets = Some(vec!["Flat".into(), name.clone()]);
+            }
+            Request::ImportIr { path, .. } => {
+                let fname = std::path::Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or("ir.wav").to_string();
+                r.ir_name = Some(fname.clone());
+                r.irs = Some(vec![fname]);
             }
             Request::SetEqType { eq_type } => r.settings = Some(EqSettings { bands: crate::eqmodel::default_bands(*eq_type), ..presets::graphic_10_flat() }),
             Request::SetCorrection { correction } => return Ok(self.set_corr(correction.clone())),
@@ -617,7 +640,16 @@ fn devices_tab_toggles_picks_clears_and_imports_corrections() {
     key(&mut app, &mut c, KeyCode::Char(' '));
     assert!(app.message.contains("no correction"), "{}", app.message);
 
-    app.library.insert("Sennheiser HD 650".into(), corr("Sennheiser HD 650", 10));
+    key(&mut app, &mut c, KeyCode::Char('/'));
+    assert!(matches!(app.modal, Some(Modal::AutoEq { .. })));
+    keys(&mut app, &mut c, "hd 650");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert_eq!(app.autoeq_hits.len(), 1);
+    assert!(app.modal.is_some(), "first Enter searches");
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(app.modal.is_none());
+    assert_eq!(app.settings.correction.as_ref().map(|c| c.name.as_str()), Some("Sennheiser HD 650"));
+    assert!(app.library.contains_key("Sennheiser HD 650"));
     assert_eq!(app.undo.len(), 0, "corrections are not part of sound undo");
 
     key(&mut app, &mut c, KeyCode::Char(' '));
@@ -1260,4 +1292,49 @@ fn undo_after_preset_load_restores_preamps_and_preset_names() {
     assert_eq!(settings["eq_preset"], "Vocal");
     assert_eq!(settings["fx_preset"], "Late night");
     assert_eq!(settings["eq_preamps"]["graphic10"]["preamp_db"], -1.5);
+}
+
+#[test]
+fn palette_speaker_autoeq_refresh_import_and_export_commands() {
+    let mut app = App::new(presets::graphic_10_flat());
+    app.settings.correction = Some(corr("HD 650", 2));
+    let mut c = Fake::new();
+
+    palette(&mut app, &mut c, "speaker genelec");
+    assert_eq!(app.autoeq_source, "spinorama");
+    assert!(matches!(c.sent.last(), Some(Request::OnlineSearch { source, refresh: false, .. }) if source == "spinorama"));
+    key(&mut app, &mut c, KeyCode::Enter);
+    assert!(matches!(c.sent.last(), Some(Request::OnlineApply { source, .. }) if source == "spinorama"));
+
+    palette(&mut app, &mut c, "autoeq-refresh hd 650");
+    assert!(matches!(c.sent.last(), Some(Request::OnlineSearch { source, refresh: true, .. }) if source == "autoeq"));
+    key(&mut app, &mut c, KeyCode::Esc);
+
+    let dir = std::env::temp_dir().join(format!("eqx-tui-impexp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let eq_in = dir.join("MyRoom.txt");
+    let fx_in = dir.join("MyFx.json");
+    let eq_out = dir.join("out.txt");
+    let fx_out = dir.join("out.json");
+    let corr_out = dir.join("corr.txt");
+    std::fs::write(&eq_in, "Preamp: -1 dB\nFilter 1: ON PK Fc 100 Hz Gain 2 dB Q 1\n").unwrap();
+    std::fs::write(&fx_in, "{\"effects\":[]}").unwrap();
+
+    palette(&mut app, &mut c, &format!("import-preset {}", eq_in.display()));
+    assert!(matches!(c.sent.last(), Some(Request::ImportPreset { kind: PresetKind::Eq, .. })));
+    palette(&mut app, &mut c, &format!("import-preset {}", fx_in.display()));
+    assert!(matches!(c.sent.last(), Some(Request::ImportPreset { kind: PresetKind::Fx, .. })));
+
+    palette(&mut app, &mut c, &format!("export {}", eq_out.display()));
+    assert!(eq_out.exists());
+    palette(&mut app, &mut c, &format!("export-fx {}", fx_out.display()));
+    assert!(fx_out.exists());
+    palette(&mut app, &mut c, &format!("export-correction {}", corr_out.display()));
+    assert!(corr_out.exists());
+
+    palette(&mut app, &mut c, "import-ir /tmp/room.wav");
+    assert!(matches!(c.sent.last(), Some(Request::ImportIr { .. })));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

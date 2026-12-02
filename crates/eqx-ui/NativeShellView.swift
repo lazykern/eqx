@@ -99,9 +99,15 @@ struct NativeRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .eqxAbout)) { _ in
             ui.sheet = .about
         }
-        .onReceive(NotificationCenter.default.publisher(for: .eqxImportPreset)) { _ in
-            openImportPicker()
-        }
+        .modifier(ImportExportReceivers(
+            store: store,
+            onImportFile: { openImportPicker() },
+            onImportPreview: { preview in
+                ui.importPreview = preview
+                ui.sheet = .import
+            },
+            onFeedback: { msg in ui.showHud(msg) }
+        ))
         .onReceive(NotificationCenter.default.publisher(for: .eqxCopyParametric)) { _ in
             let n = store.copyParametricToClipboard()
             ui.showHud("Copied \(n) filters as ParametricEQ.txt", icon: "doc.on.doc")
@@ -511,12 +517,31 @@ struct NativeRootView: View {
                             ui.showHud("\(store.eqType.label) reset")
                         }
                         Divider()
-                        Button("Import EQ Preset…") { openImportPicker() }
+                        Button("Import Preset…") { openImportPicker() }
+                        Button("Import from Clipboard…") {
+                            NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
+                        }
                         Button("Copy as ParametricEQ.txt") {
                             let n = store.copyParametricToClipboard()
                             ui.showHud("Copied \(n) filters as ParametricEQ.txt", icon: "doc.on.doc")
                         }
-                        Button("Manage EQ Presets…") { ui.sheet = .manage(.eq) }
+                        Menu("Export…") {
+                            Button("Export EQ Preset (.txt)…") {
+                                NotificationCenter.default.post(name: .eqxExportEq, object: nil)
+                            }
+                            Button("Export EQ as FIR (.wav)…") {
+                                NotificationCenter.default.post(name: .eqxExportFir, object: nil)
+                            }
+                            Button("Export Effects Preset (.json)…") {
+                                NotificationCenter.default.post(name: .eqxExportFx, object: nil)
+                            }
+                            if store.settings.correction != nil {
+                                Button("Export Headphone Correction…") {
+                                    NotificationCenter.default.post(name: .eqxExportCorrection, object: nil)
+                                }
+                            }
+                        }
+                        Button("Manage Presets…") { ui.sheet = .manage(page == .effects ? .fx : .eq) }
                         Divider()
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -583,7 +608,7 @@ struct NativeRootView: View {
 
     private func openImportPicker() {
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.plainText]
+        p.allowedContentTypes = EqxStore.importPresetAllowedTypes
         p.allowsMultipleSelection = false
         p.begin { resp in
             guard resp == .OK, let url = p.url else { return }
@@ -930,20 +955,26 @@ private struct NativeImportPresetSheet: View {
 
     var body: some View {
         let preview = ui.importPreview
+        let kind = preview?.kind ?? .eq
+        let isFx = kind == .fx
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        let collision = !trimmed.isEmpty && store.eqPresets.contains(trimmed)
-        let collisionOwn = collision && store.isUserPreset(trimmed, kind: .eq)
+        let collision = !trimmed.isEmpty && store.presetsList(for: kind).contains(trimmed)
+        let collisionOwn = collision && store.isUserPreset(trimmed, kind: kind)
 
         VStack(alignment: .leading, spacing: 12) {
-            Text("Import EQ Preset").font(.headline)
+            Text(isFx ? "Import Effect Preset" : "Import EQ Preset").font(.headline)
             if let preview {
-                Text("\(preview.fileName) — creates a Parametric EQ preset from an EqualizerAPO file.")
+                Text(isFx
+                     ? "\(preview.fileName) — creates an effect preset from an eqx JSON export."
+                     : "\(preview.fileName) — creates an EQ preset from Equalizer APO, ParametricEQ.txt, Peace, or REW.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
                     Text("Name:").frame(width: 50, alignment: .trailing)
                     TextField("Preset name", text: $name).textFieldStyle(.roundedBorder)
                 }
-                Text("\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(NormalFormat.db(preview.preampDb))")
+                Text(isFx
+                     ? "\(preview.effectCount) effect\(preview.effectCount == 1 ? "" : "s")"
+                     : "\(preview.filterCount) filter\(preview.filterCount == 1 ? "" : "s"), preamp \(NormalFormat.db(preview.preampDb))")
                     .font(.callout).foregroundStyle(.secondary)
                 ForEach(preview.warnings, id: \.self) { w in
                     Label(w, systemImage: "exclamationmark.triangle.fill")
@@ -955,12 +986,12 @@ private struct NativeImportPresetSheet: View {
                 Button("Cancel", action: onClose)
                 if let preview {
                     if collision {
-                        Button("Keep Both") { doImport(name: store.uniquePresetName(base: trimmed, kind: .eq), text: preview.text, overwrite: false) }
+                        Button("Keep Both") { doImport(name: store.uniquePresetName(base: trimmed, kind: kind), text: preview.text, kind: kind, overwrite: false) }
                         if collisionOwn {
-                            Button("Replace") { doImport(name: trimmed, text: preview.text, overwrite: true) }.buttonStyle(.borderedProminent)
+                            Button("Replace") { doImport(name: trimmed, text: preview.text, kind: kind, overwrite: true) }.buttonStyle(.borderedProminent)
                         }
                     } else {
-                        Button("Import") { doImport(name: trimmed, text: preview.text, overwrite: false) }
+                        Button("Import") { doImport(name: trimmed, text: preview.text, kind: kind, overwrite: false) }
                             .buttonStyle(.borderedProminent)
                             .disabled(trimmed.isEmpty)
                     }
@@ -972,10 +1003,10 @@ private struct NativeImportPresetSheet: View {
         .onAppear { name = ui.importPreview?.name ?? "" }
     }
 
-    private func doImport(name finalName: String, text: String, overwrite: Bool) {
-        store.importPreset(name: finalName, text: text, overwrite: overwrite) { r in
+    private func doImport(name finalName: String, text: String, kind: PresetKind, overwrite: Bool) {
+        store.importPreset(name: finalName, text: text, kind: kind, overwrite: overwrite) { r in
             if let r, r.ok {
-                store.loadPreset(finalName, kind: .eq)
+                store.loadPreset(finalName, kind: kind)
                 ui.importPreview = nil
                 onClose()
                 ui.showHud("Imported \(finalName)")
@@ -992,18 +1023,24 @@ private struct NativeManagePresetsSheet: View {
 
     @State private var focusedRowId: String? = nil
     @State private var keyMonitor: Any? = nil
+    @State private var filterText = ""
 
     var body: some View {
         let cur = store.currentPresetName(for: kind)
-        let menubar = store.menubarPresets(for: kind)
-        let yours = store.userPresetsList(for: kind)
-        let builtins = store.builtinPresetsList(for: kind)
+        let fq = filterText.trimmingCharacters(in: .whitespaces).lowercased()
+        let matchesFilter: (String) -> Bool = { fq.isEmpty || $0.lowercased().contains(fq) }
+        let menubar = store.menubarPresets(for: kind).filter(matchesFilter)
+        let yours = store.userPresetsList(for: kind).filter(matchesFilter)
+        let builtins = store.builtinPresetsList(for: kind).filter(matchesFilter)
         let _ = store.pinRevision
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(kind == .fx ? "Effect Presets" : "EQ Presets").font(.headline)
                 Spacer()
+                TextField("Filter presets…", text: $filterText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 160)
                 Picker("", selection: $kind) {
                     Text("EQ").tag(PresetKind.eq)
                     Text("Effects").tag(PresetKind.fx)
@@ -1066,11 +1103,17 @@ private struct NativeManagePresetsSheet: View {
             .frame(height: 360)
 
             HStack {
-                if kind == .eq {
-                    Button("Import…") {
-                        onClose()
-                        NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
-                    }
+                Button("Import…") {
+                    onClose()
+                    NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
+                }
+                Button("From Clipboard…") {
+                    onClose()
+                    NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
+                }
+                Button("Export…") {
+                    onClose()
+                    NotificationCenter.default.post(name: kind == .fx ? .eqxExportFx : .eqxExportEq, object: nil)
                 }
                 Spacer()
                 Button("Done", action: onClose).buttonStyle(.borderedProminent)
@@ -1215,6 +1258,32 @@ private struct NativeCommandPalette: View {
             })
         }
         items.append(Item(cat: "eqx", label: store.settings.bypass ? "Turn eqx on" : "Turn eqx off") { store.toggleEnabled() })
+        items.append(Item(cat: "Preset", label: "Import preset from file…") {
+            NotificationCenter.default.post(name: .eqxImportPreset, object: nil)
+        })
+        items.append(Item(cat: "Preset", label: "Import preset from clipboard…") {
+            NotificationCenter.default.post(name: .eqxImportClipboard, object: nil)
+        })
+        items.append(Item(cat: "Export", label: "Export EQ preset (.txt)…") {
+            NotificationCenter.default.post(name: .eqxExportEq, object: nil)
+        })
+        items.append(Item(cat: "Export", label: "Export EQ as FIR impulse (.wav)…") {
+            NotificationCenter.default.post(name: .eqxExportFir, object: nil)
+        })
+        items.append(Item(cat: "Export", label: "Export effects preset (.json)…") {
+            NotificationCenter.default.post(name: .eqxExportFx, object: nil)
+        })
+        if store.settings.correction != nil {
+            items.append(Item(cat: "Export", label: "Export headphone correction…") {
+                NotificationCenter.default.post(name: .eqxExportCorrection, object: nil)
+            })
+        }
+        items.append(Item(cat: "Backup", label: "Export configuration backup…") {
+            NotificationCenter.default.post(name: .eqxExportBackup, object: nil)
+        })
+        items.append(Item(cat: "Backup", label: "Import configuration backup…") {
+            NotificationCenter.default.post(name: .eqxImportBackup, object: nil)
+        })
         for p in (store.userPresetsList(for: .eq) + store.builtinPresetsList(for: .eq)) {
             items.append(Item(cat: "EQ preset", label: "Load EQ preset \(p)") { store.loadPreset(p, kind: .eq) })
             let inMb = store.isInMenubar(p, kind: .eq)

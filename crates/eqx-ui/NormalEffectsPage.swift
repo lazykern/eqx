@@ -634,7 +634,7 @@ struct NormalEffectsPage: View {
                     }
                     Divider()
                 }
-                Button("Choose .wav file...") { pickIrFile(index: index) }
+                Button("Choose IR file (.wav, .aiff, .irs)…") { pickIrFile(index: index) }
                 if !conv.ir_path.isEmpty {
                     Divider()
                     Button("Clear", role: .destructive) { store.setConvolverIr(at: index, path: "") }
@@ -823,11 +823,16 @@ struct NormalEffectsPage: View {
 
     private func pickIrFile(index: Int) {
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.wav]
+        p.allowedContentTypes = [.wav, .aiff] + ["aif", "irs"].compactMap { UTType(filenameExtension: $0) }
         p.allowsMultipleSelection = false
         p.canChooseDirectories = false
         if p.runModal() == .OK, let url = p.url {
-            store.setConvolverIr(at: index, path: url.path)
+            store.importIr(from: url) { stored in
+                if let stored {
+                    store.setConvolverIr(at: index, path: stored)
+                    ui.showToast("Imported \(stored)")
+                }
+            }
         }
     }
 

@@ -192,6 +192,20 @@ struct NormalSettingsPage: View {
                 NormalButton(title: "Show again") { ui.overlay = .setup }
                 NormalButton(title: "About eqx") { ui.overlay = .about }
             }
+
+            NormalSectionHeader("Backup & restore")
+                .padding(.top, 6)
+            HStack(spacing: 10) {
+                Text("Export or restore presets, corrections, output bindings, and IRs.")
+                    .font(NormalFont.body).foregroundStyle(NormalColor.mid)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                NormalButton(title: "Export backup…") {
+                    store.presentExportBackupPanel { msg in ui.showToast(msg) }
+                }
+                NormalButton(title: "Import backup…") {
+                    store.presentImportBackupPanel { msg in ui.showToast(msg) }
+                }
+            }
         }
     }
 

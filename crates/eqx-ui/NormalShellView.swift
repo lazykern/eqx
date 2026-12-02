@@ -151,6 +151,15 @@ struct NormalRootView: View {
             installKeyMonitor()
         }
         .onDisappear { removeKeyMonitor() }
+        .modifier(ImportExportReceivers(
+            store: store,
+            onImportFile: { openImportPresetPicker() },
+            onImportPreview: { preview in
+                ui.importPreview = preview
+                ui.overlay = .import
+            },
+            onFeedback: { msg in ui.showToast(msg) }
+        ))
         .onReceive(NotificationCenter.default.publisher(for: .eqxSavePreset)) { _ in
             guard engineReady else { return }
             ui.overlay = .save(page == .effects ? .fx : .eq)
@@ -163,9 +172,6 @@ struct NormalRootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .eqxAbout)) { _ in
             ui.overlay = .about
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .eqxImportPreset)) { _ in
-            openImportPresetPicker()
         }
         .onReceive(NotificationCenter.default.publisher(for: .eqxCopyParametric)) { _ in
             let count = store.copyParametricToClipboard()
@@ -905,9 +911,9 @@ struct NormalRootView: View {
 
     func openImportPresetPicker() {
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.plainText]
+        p.allowedContentTypes = EqxStore.importPresetAllowedTypes
         p.allowsMultipleSelection = false
-        p.message = "Choose an EqualizerAPO or ParametricEQ.txt file"
+        p.message = "Choose an Equalizer APO, ParametricEQ.txt, Peace, REW, or FX .json file"
         p.begin { response in
             guard response == .OK, let url = p.url else { return }
             if let preview = store.parseParametricPreview(url: url) {

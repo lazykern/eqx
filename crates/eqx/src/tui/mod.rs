@@ -87,7 +87,7 @@ fn spawn_async_worker() -> (mpsc::Sender<AsyncReq>, mpsc::Receiver<AsyncRes>) {
                 let err = "daemon not reachable".to_string();
                 let res = match req {
                     AsyncReq::ListAudioUnits => AsyncRes::AudioUnits(Err(err)),
-                    AsyncReq::AutoEqSearch(_) => AsyncRes::AutoEqSearch(Err(err)),
+                    AsyncReq::AutoEqSearch { .. } => AsyncRes::AutoEqSearch(Err(err)),
                     AsyncReq::AutoEqApply { name, .. } => AsyncRes::AutoEqApply { name, res: Err(err) },
                 };
                 if res_tx.send(res).is_err() {
@@ -101,16 +101,20 @@ fn spawn_async_worker() -> (mpsc::Sender<AsyncReq>, mpsc::Receiver<AsyncRes>) {
                     Ok(r) => AsyncRes::AudioUnits(Err(r.error.unwrap_or_else(|| "failed".into()))),
                     Err(e) => AsyncRes::AudioUnits(Err(e)),
                 },
-                AsyncReq::AutoEqSearch(query) => match c.call_with_timeout(&Request::AutoEqSearch { query }, Duration::from_secs(10)) {
-                    Ok(r) if r.ok => AsyncRes::AutoEqSearch(Ok(r.autoeq_hits.unwrap_or_default())),
-                    Ok(r) => AsyncRes::AutoEqSearch(Err(r.error.unwrap_or_else(|| "search failed".into()))),
-                    Err(e) => AsyncRes::AutoEqSearch(Err(e)),
-                },
-                AsyncReq::AutoEqApply { path, name, source } => match c.call_with_timeout(&Request::AutoEqApply { path, name: name.clone(), source }, Duration::from_secs(10)) {
-                    Ok(r) if r.ok => AsyncRes::AutoEqApply { name, res: Ok(Box::new(r)) },
-                    Ok(r) => AsyncRes::AutoEqApply { name, res: Err(r.error.unwrap_or_else(|| "apply failed".into())) },
-                    Err(e) => AsyncRes::AutoEqApply { name, res: Err(e) },
-                },
+                AsyncReq::AutoEqSearch { source, query, refresh } => {
+                    match c.call_with_timeout(&Request::OnlineSearch { source, query, refresh }, Duration::from_secs(12)) {
+                        Ok(r) if r.ok => AsyncRes::AutoEqSearch(Ok(r.autoeq_hits.unwrap_or_default())),
+                        Ok(r) => AsyncRes::AutoEqSearch(Err(r.error.unwrap_or_else(|| "search failed".into()))),
+                        Err(e) => AsyncRes::AutoEqSearch(Err(e)),
+                    }
+                }
+                AsyncReq::AutoEqApply { source, path, name, .. } => {
+                    match c.call_with_timeout(&Request::OnlineApply { source, path, name: name.clone(), kind: "correction".into() }, Duration::from_secs(12)) {
+                        Ok(r) if r.ok => AsyncRes::AutoEqApply { name, res: Ok(Box::new(r)) },
+                        Ok(r) => AsyncRes::AutoEqApply { name, res: Err(r.error.unwrap_or_else(|| "apply failed".into())) },
+                        Err(e) => AsyncRes::AutoEqApply { name, res: Err(e) },
+                    }
+                }
             };
             if res_tx.send(res).is_err() {
                 return;

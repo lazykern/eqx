@@ -9,6 +9,10 @@ struct NormalHeadphonesPage: View {
     var wide: Bool
 
     @State private var dropTargeted = false
+    @State private var savedFilter = ""
+    @State private var onlineQuery = ""
+    @State private var onlineSource = "autoeq"
+    @State private var searchDebounce: Task<Void, Never>? = nil
 
     var body: some View {
         let inset: CGFloat = narrow ? 18 : 24
@@ -38,6 +42,10 @@ struct NormalHeadphonesPage: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let sug = store.suggestion, sug.outputUid == store.currentOutputUid, store.settings.correction == nil {
+                        suggestionBanner(sug)
+                    }
+
                     topCorrectionArea
                         .frame(minHeight: store.settings.correction != nil ? 250 : 180, alignment: .topLeading)
 
@@ -87,6 +95,19 @@ struct NormalHeadphonesPage: View {
                             store.setCorrectionEnabled(!corr.enabled)
                         }
                         NormalButton(title: "Change") { ui.hpFindView = true }
+                        NormalButton(title: "Export…") {
+                            store.exportCorrection { text in
+                                guard let text else { return }
+                                store.presentSavePanel(
+                                    defaultName: "\(corr.name).txt",
+                                    allowedExtensions: ["txt"],
+                                    title: "Export Headphone Correction",
+                                    text: text
+                                ) { url in
+                                    ui.showToast("Exported \(url.lastPathComponent)")
+                                }
+                            }
+                        }
                         NormalButton(title: "Remove") {
                             let outName = store.currentOutputName
                             store.setCorrection(nil)
@@ -465,7 +486,23 @@ struct NormalHeadphonesPage: View {
                                 .font(NormalFont.body).foregroundStyle(NormalColor.dim)
                                 .padding(.vertical, 8)
                         } else {
-                            ForEach(store.savedCorrections, id: \.name) { item in
+                            let fq = savedFilter.trimmingCharacters(in: .whitespaces).lowercased()
+                            let filteredSaved = fq.isEmpty
+                                ? store.savedCorrections
+                                : store.savedCorrections.filter {
+                                    $0.name.lowercased().contains(fq) || $0.source.lowercased().contains(fq)
+                                }
+                            TextField("Filter saved corrections…", text: $savedFilter)
+                                .textFieldStyle(.plain)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.text)
+                                .padding(.horizontal, 10)
+                                .frame(height: 30)
+                                .background(NormalColor.canvas)
+                                .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
+                                .padding(.bottom, 4)
+
+                            ForEach(filteredSaved, id: \.name) { item in
                                 let isCurrent = store.settings.correction?.name == item.name
                                 Button {
                                     store.useSavedCorrection(item.name)
@@ -497,7 +534,7 @@ struct NormalHeadphonesPage: View {
                         } label: {
                             HStack(spacing: 12) {
                                 NormalPictogram(kind: .doc, color: NormalColor.mid)
-                                Text("Drop a ParametricEQ.txt file here, or click to choose one.")
+                                Text("Drop a ParametricEQ.txt, APO, Peace, or REW file here, or click to choose one.")
                                     .font(NormalFont.body).foregroundStyle(NormalColor.mid)
                                     .multilineTextAlignment(.leading)
                                 Spacer()
@@ -520,6 +557,109 @@ struct NormalHeadphonesPage: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
 
+                    // Right: Online search (AutoEq & Spinorama)
+                    VStack(alignment: .leading, spacing: 8) {
+                        NormalSectionHeader("Search online")
+                        HStack(spacing: 8) {
+                            NormalButton(title: "Headphones (AutoEq)", isOn: onlineSource == "autoeq", hasLed: true, ledOn: onlineSource == "autoeq") {
+                                onlineSource = "autoeq"
+                                if !onlineQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    store.searchOnline(source: "autoeq", query: onlineQuery)
+                                }
+                            }
+                            NormalButton(title: "Speakers (Spinorama)", isOn: onlineSource == "spinorama", hasLed: true, ledOn: onlineSource == "spinorama") {
+                                onlineSource = "spinorama"
+                                if !onlineQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    store.searchOnline(source: "spinorama", query: onlineQuery)
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                NormalPictogram(kind: .search, color: NormalColor.dim)
+                                TextField(onlineSource == "spinorama" ? "Search speakers (e.g. Genelec 8030C)" : "Search headphones (e.g. HD 650 oratory)", text: Binding(
+                                    get: { onlineQuery },
+                                    set: { q in
+                                        onlineQuery = q
+                                        searchDebounce?.cancel()
+                                        let src = onlineSource
+                                        searchDebounce = Task {
+                                            try? await Task.sleep(for: .milliseconds(220))
+                                            if !Task.isCancelled {
+                                                await MainActor.run {
+                                                    store.searchOnline(source: src, query: q)
+                                                }
+                                            }
+                                        }
+                                    }
+                                ))
+                                .textFieldStyle(.plain)
+                                .font(NormalFont.body)
+                                .foregroundStyle(NormalColor.text)
+                                .onSubmit { store.searchOnline(source: onlineSource, query: onlineQuery) }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(NormalColor.canvas)
+                            .overlay(Rectangle().strokeBorder(NormalColor.faint, lineWidth: 1))
+
+                            NormalButton(title: "Refresh", small: true) {
+                                let q = onlineQuery.trimmingCharacters(in: .whitespaces)
+                                store.searchOnline(source: onlineSource, query: q.isEmpty ? (onlineSource == "spinorama" ? "Genelec" : "HD 650") : q, refresh: true)
+                                ui.showToast("Refreshing \(onlineSource == "spinorama" ? "Spinorama" : "AutoEq") index…")
+                            }
+                        }
+
+                        if store.autoEqSearching {
+                            Text("Searching…")
+                                .font(NormalFont.body).foregroundStyle(NormalColor.mid)
+                                .padding(.vertical, 6)
+                        } else if store.autoEqHits.isEmpty {
+                            Text(onlineQuery.trimmingCharacters(in: .whitespaces).isEmpty
+                                 ? (onlineSource == "spinorama" ? "Search ~1,400 speaker measurements from Spinorama." : "Search ~5,000 headphone profiles from AutoEq.")
+                                 : "No matching profiles.")
+                                .font(NormalFont.body).foregroundStyle(NormalColor.dim)
+                                .padding(.vertical, 6)
+                        } else {
+                            VStack(spacing: 2) {
+                                ForEach(store.autoEqHits.prefix(25)) { hit in
+                                    let inUse = store.settings.correction?.path == hit.path || store.settings.correction?.name == hit.name
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            NormalMarquee(text: hit.name, font: NormalFont.body, color: inUse ? NormalColor.text : NormalColor.mid)
+                                            Text(hit.source)
+                                                .font(NormalFont.body).foregroundStyle(NormalColor.dim)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                                        if onlineSource == "autoeq" {
+                                            NormalButton(title: store.autoEqDownloadingIr == hit.path ? "…" : "IR .wav", small: true, disabled: store.autoEqDownloadingIr != nil) {
+                                                store.downloadAutoEqIr(hit, linearPhase: false, apply: true) { r in
+                                                    if r?.ok == true {
+                                                        ui.showToast("Downloaded & applied IR for \(hit.name)")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if inUse {
+                                            Text("In use").font(NormalFont.body).foregroundStyle(NormalColor.accent())
+                                        } else {
+                                            NormalButton(title: store.autoEqApplying == hit.path ? "…" : "Apply", isOn: true, small: true, disabled: store.autoEqApplying != nil) {
+                                                store.applyOnline(source: onlineSource, hit: hit)
+                                                ui.hpFindView = false
+                                                ui.showToast("Applying \(hit.name)…")
+                                            }
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 44)
+                                    .background(inUse ? NormalColor.sel : Color.clear)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .padding(.horizontal, inset)
                 .padding(.vertical, 18)
@@ -527,11 +667,33 @@ struct NormalHeadphonesPage: View {
         }
     }
 
+    private func suggestionBanner(_ sug: AutoEqSuggestion) -> some View {
+        HStack(spacing: 14) {
+            NormalPictogram(kind: .phone, color: NormalColor.accent())
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Correct for \(sug.hit.name)?")
+                    .font(NormalFont.body).foregroundStyle(NormalColor.text)
+                Text("AutoEq has a measurement from \(sug.hit.source).")
+                    .font(NormalFont.body).foregroundStyle(NormalColor.mid)
+            }
+            Spacer()
+            NormalButton(title: "Not now", small: true) { store.dismissSuggestion() }
+            NormalButton(title: store.autoEqApplying == sug.hit.path ? "…" : "Correct them", isOn: true, small: true, disabled: store.autoEqApplying != nil) {
+                store.applyAutoEq(sug.hit)
+                ui.showToast("Applying \(sug.hit.name)…")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(NormalColor.canvas)
+        .overlay(Rectangle().strokeBorder(NormalColor.line, lineWidth: 1))
+    }
+
     private func pickCorrectionFile() {
         let p = NSOpenPanel()
-        p.allowedContentTypes = [.plainText]
+        p.allowedContentTypes = [.plainText] + ["peace", "aupreset", "apo"].compactMap { UTType(filenameExtension: $0) }
         p.allowsMultipleSelection = false
-        p.message = "Choose a ParametricEQ.txt headphone correction file"
+        p.message = "Choose a ParametricEQ.txt, APO, Peace, or REW correction file"
         p.begin { resp in
             guard resp == .OK, let url = p.url else { return }
             importCorrectionFile(url)

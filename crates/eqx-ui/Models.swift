@@ -1267,6 +1267,9 @@ struct Response: Codable, Sendable {
     var calls: [CallApp]?
     var irs: [String]?
     var audio_units: [AuItem]?
+    var exported_text: String?
+    var ir_name: String?
+    var backup_summary: String?
     var warnings: [String]?
 }
 

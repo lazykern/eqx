@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eqx_dsp::loudness::LoudnessMeter;
 use eqx_dsp::spectrum::Analyzer;
-use eqx_dsp::{AuParamValue, AuSpec, Coeffs, Correction, CorrectionAdjust, EffectSpec, EqSettings, MAX_AUS, MAX_EFFECTS, db_to_lin};
+use eqx_dsp::{AuParamValue, AuSpec, Coeffs, ConvolverParams, Correction, CorrectionAdjust, EffectSpec, EqSettings, MAX_AUS, MAX_EFFECTS, db_to_lin};
 use serde::{Deserialize, Serialize};
 use eqx_engine::au::{AuHandle, create_au, list_effect_units};
 use eqx_engine::{
@@ -16,9 +16,8 @@ use eqx_engine::{
     set_default_output, watch_power,
 };
 
-use crate::autoeq;
+use crate::{apo, autoeq, backup, presets, spinorama};
 use crate::eqmodel::{EqModel, EqPresetSlots, EqType};
-use crate::presets;
 use crate::proto::EqPresetInfo;
 use crate::proto::{
     AppInfo, AppRule, AuItem, AutoEqHit, CallApp, EngineHealth, EngineState, NO_PERMISSION_HINT, OutputItem, PROTO_VERSION, PresetKind, Request, ResetScope, Response, RuleTrigger, Slot, StateEvent, Status, config_dir,
@@ -83,12 +82,24 @@ fn write_resp(writer: &mut UnixStream, resp: &Response) -> bool {
     writer.write_all(out.as_bytes()).is_ok()
 }
 
+fn sanitize_ir_stem(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+        .collect();
+    let trimmed = s.trim();
+    if trimmed.is_empty() { "autoeq".into() } else { trimmed.chars().take(80).collect() }
+}
+
 fn run_network_part(req: Request) -> Result<Request, Box<Response>> {
     match req {
-        Request::AutoEqSearch { query } => Err(Box::new(match autoeq::fetch_index_cached() {
+        Request::AutoEqSearch { query, refresh } => Err(Box::new(match autoeq::fetch_index(refresh) {
             Ok(entries) => {
-                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query).into_iter().take(50)
-                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() }).collect();
+                let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query)
+                    .into_iter()
+                    .take(50)
+                    .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
+                    .collect();
                 Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
             }
             Err(e) => Response::err(e),
@@ -96,6 +107,59 @@ fn run_network_part(req: Request) -> Result<Request, Box<Response>> {
         Request::AutoEqApply { path, name, source } => autoeq::fetch_entry_by_path(&path)
             .map(|(preamp_db, bands)| apply_request(name, source, path, preamp_db, bands))
             .map_err(|e| Box::new(Response::err(e))),
+        Request::AutoEqDownloadIr { path, name, linear_phase, sample_rate, apply } => {
+            let sr = sample_rate.unwrap_or(48_000);
+            let bytes = autoeq::fetch_ir_wav(&path, linear_phase, sr).map_err(|e| Box::new(Response::err(e)))?;
+            let phase = if linear_phase { "linear" } else { "minphase" };
+            let filename = format!("{}-{phase}-{sr}.wav", sanitize_ir_stem(&name));
+            let stored = presets::import_ir_bytes(&filename, &bytes, true).map_err(|e| Box::new(Response::err(e)))?;
+            if !apply {
+                return Err(Box::new(Response {
+                    ok: true,
+                    ir_name: Some(stored),
+                    irs: Some(presets::list_irs()),
+                    ..Default::default()
+                }));
+            }
+            Ok(Request::AutoEqDownloadIr { path, name: stored, linear_phase, sample_rate: Some(sr), apply: true })
+        }
+        Request::OnlineSearch { source, query, refresh } => Err(Box::new(if source.eq_ignore_ascii_case("spinorama") {
+            match spinorama::fetch_index(refresh) {
+                Ok(entries) => {
+                    let hits: Vec<AutoEqHit> = spinorama::search(&entries, &query)
+                        .into_iter()
+                        .take(50)
+                        .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
+                        .collect();
+                    Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
+                }
+                Err(e) => Response::err(e),
+            }
+        } else {
+            match autoeq::fetch_index(refresh) {
+                Ok(entries) => {
+                    let hits: Vec<AutoEqHit> = autoeq::search(&entries, &query)
+                        .into_iter()
+                        .take(50)
+                        .map(|e| AutoEqHit { name: e.name.clone(), source: e.source.clone(), path: e.path.clone() })
+                        .collect();
+                    Response { ok: true, autoeq_hits: Some(hits), ..Default::default() }
+                }
+                Err(e) => Response::err(e),
+            }
+        })),
+        Request::OnlineApply { source, path, name, .. } => {
+            if source.eq_ignore_ascii_case("spinorama") {
+                let target = if path.is_empty() { name.clone() } else { path.clone() };
+                spinorama::fetch_eq(&target)
+                    .map(|(preamp_db, bands)| apply_request(name, "Spinorama".into(), target, preamp_db, bands))
+                    .map_err(|e| Box::new(Response::err(e)))
+            } else {
+                autoeq::fetch_entry_by_path(&path)
+                    .map(|(preamp_db, bands)| apply_request(name, "AutoEq".into(), path, preamp_db, bands))
+                    .map_err(|e| Box::new(Response::err(e)))
+            }
+        }
         req => Ok(req),
     }
 }
@@ -2303,15 +2367,15 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             if rule.bundle_id.trim().is_empty() {
                 return Response::err("bundle_id cannot be empty");
             }
-            if let Some(p) = &rule.preset {
-                if presets::load_eq_preset(p).is_err() {
-                    return Response::err(format!("unknown EQ preset '{p}'"));
-                }
+            if let Some(p) = &rule.preset
+                && presets::load_eq_preset(p).is_err()
+            {
+                return Response::err(format!("unknown EQ preset '{p}'"));
             }
-            if let Some(p) = &rule.fx_preset {
-                if presets::load_fx_preset(p).is_err() {
-                    return Response::err(format!("unknown FX preset '{p}'"));
-                }
+            if let Some(p) = &rule.fx_preset
+                && presets::load_fx_preset(p).is_err()
+            {
+                return Response::err(format!("unknown FX preset '{p}'"));
             }
             if rule.preset.is_none() && rule.fx_preset.is_none() {
                 return Response::err("rule must specify at least one preset");
@@ -2623,7 +2687,130 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
             }
             Response { ok: true, calls_bypass: Some(state.prefs.calls_bypass), calls: Some(state.status.calls.clone()), ..Default::default() }
         }
-        Request::AutoEqSearch { .. } | Request::AutoEqApply { .. } => Response::err("AutoEq requests are fetched on the connection thread"),
+        Request::AutoEqDownloadIr { name, apply: true, .. } => {
+            let mut s = state.persisted.clone();
+            if let Some(EffectSpec::Convolver(c)) = s.effects.iter_mut().find(|e| matches!(e, EffectSpec::Convolver(_))) {
+                c.ir_path = name.clone();
+                c.enabled = true;
+            } else {
+                if s.effects.len() >= MAX_EFFECTS {
+                    return Response::err(format!("effect chain is full ({MAX_EFFECTS} max)"));
+                }
+                s.effects.push(EffectSpec::Convolver(ConvolverParams { ir_path: name.clone(), ..Default::default() }));
+            }
+            let eq_preset = state.eq_preset.clone();
+            let mut resp = apply_settings_eq(state, s, eq_preset, None, true, None);
+            resp.ir_name = Some(name);
+            resp.irs = Some(presets::list_irs());
+            resp
+        }
+        Request::ExportPreset { name, kind, format } => match kind {
+            PresetKind::Fx => {
+                let fx = match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                    Some(n) => match presets::load_fx_preset(n) {
+                        Ok(p) => p,
+                        Err(e) => return Response::err(e),
+                    },
+                    None => presets::FxPreset { effects: state.persisted.effects.clone() },
+                };
+                match presets::export_fx_json(&fx) {
+                    Ok(text) => Response { ok: true, exported_text: Some(text), ..Default::default() },
+                    Err(e) => Response::err(e),
+                }
+            }
+            PresetKind::Eq => {
+                let s = match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                    Some(n) => match presets::load_eq_preset(n) {
+                        Ok(p) => p.to_settings(),
+                        Err(e) => return Response::err(e),
+                    },
+                    None => state.persisted.clone(),
+                };
+                let text = if format.eq_ignore_ascii_case("apo") {
+                    apo::export_settings(&s)
+                } else {
+                    autoeq::export_parametric(&s)
+                };
+                Response { ok: true, exported_text: Some(text), ..Default::default() }
+            }
+        },
+        Request::ExportCorrection { output } => {
+            let target_uid = match output.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(q) => {
+                    let ql = q.to_lowercase();
+                    if state.corrections.contains_key(q) {
+                        Some(q.to_string())
+                    } else {
+                        list_output_devices()
+                            .into_iter()
+                            .find(|d| d.uid == q || d.name.to_lowercase().contains(&ql))
+                            .map(|d| d.uid)
+                    }
+                }
+                None => current_output_uid(state),
+            };
+            let corr = target_uid
+                .as_deref()
+                .and_then(|u| state.corrections.get(u))
+                .or(state.persisted.correction.as_ref());
+            let Some(c) = corr else {
+                return Response::err("this output has no correction");
+            };
+            Response { ok: true, exported_text: Some(apo::export_correction(c)), ..Default::default() }
+        }
+        Request::ExportIrWav { path, include_correction, sample_rate, frames } => {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                return Response::err("output path cannot be empty");
+            }
+            let sr = sample_rate.unwrap_or_else(|| state.engine.as_ref().map(|e| e.sample_rate.round() as u32).unwrap_or(48_000));
+            let samples = eqx_dsp::convolver::render_eq_ir(&state.persisted, include_correction, sr as f64, frames.unwrap_or(4096));
+            let bytes = eqx_dsp::convolver::encode_wav_f32(&samples, sr);
+            match std::fs::write(trimmed, bytes) {
+                Ok(()) => Response::ok(),
+                Err(e) => Response::err(format!("write {trimmed}: {e}")),
+            }
+        }
+        Request::ImportIr { path, name, overwrite } => match presets::import_ir(std::path::Path::new(&path), name.as_deref(), overwrite) {
+            Ok(stored) => Response { ok: true, ir_name: Some(stored), irs: Some(presets::list_irs()), ..Default::default() },
+            Err(e) => Response::err(e),
+        },
+        Request::DeleteIr { name } => match presets::delete_ir(&name) {
+            Ok(()) => Response { ok: true, irs: Some(presets::list_irs()), ..Default::default() },
+            Err(e) => Response::err(e),
+        },
+        Request::ExportBackup { include_irs } => match backup::export_backup(include_irs) {
+            Ok(json) => Response { ok: true, exported_text: Some(json), ..Default::default() },
+            Err(e) => Response::err(e),
+        },
+        Request::ImportBackup { data, overwrite } => match backup::import_backup(&data, overwrite) {
+            Ok(sum) => {
+                state.corrections = presets::load_corrections();
+                state.library = presets::load_library();
+                state.device_profiles = presets::load_device_profiles();
+                state.device_fx_profiles = presets::load_device_fx_profiles();
+                state.volumes = presets::load_apps();
+                if let Some(p) = &state.prefs_path {
+                    state.prefs = load_prefs(p);
+                }
+                bump(state, Section::Presets);
+                bump(state, Section::Corrections);
+                bump(state, Section::DeviceProfiles);
+                bump(state, Section::AppVolumes);
+                let mut resp = presets_response(state, Vec::new());
+                resp.backup_summary = Some(sum.to_string());
+                resp.irs = Some(presets::list_irs());
+                resp.corrections = Some(state.corrections.clone());
+                resp.library = Some(state.library.clone());
+                resp
+            }
+            Err(e) => Response::err(e),
+        },
+        Request::AutoEqSearch { .. }
+        | Request::AutoEqApply { .. }
+        | Request::AutoEqDownloadIr { apply: false, .. }
+        | Request::OnlineSearch { .. }
+        | Request::OnlineApply { .. } => Response::err("Online requests are fetched on the connection thread"),
         Request::Quit => {
             println!("quit requested");
             flush_current(state);
