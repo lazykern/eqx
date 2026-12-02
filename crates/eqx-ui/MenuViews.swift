@@ -109,30 +109,35 @@ struct MenuAppRow: View {
     var app: AppInfo
 
     var body: some View {
-        let muted = app.controlled && app.gain == 0
+        let inCall = store.callsBypass && store.calls.contains { $0.key == app.key }
+        let muted = !inCall && app.controlled && app.gain == 0
         HStack(spacing: 8) {
             Image(nsImage: store.icon(for: app))
                 .resizable()
                 .frame(width: 18, height: 18)
-                .opacity(muted ? 0.4 : 1)
-                .onTapGesture { store.toggleAppMute(app) }
-                .help(muted ? "Click to unmute" : "Click to mute")
+                .opacity(muted || inCall ? 0.4 : 1)
+                .onTapGesture {
+                    if !inCall { store.toggleAppMute(app) }
+                }
+                .help(inCall ? "In a call, unprocessed" : (muted ? "Click to unmute" : "Click to mute"))
             Text(app.display_name).lineLimit(1).frame(width: 78, alignment: .leading)
             Slider(value: Binding(get: { app.gain }, set: { v in
                 store.setAppVolume(key: app.key, gain: abs(v - 1) < 0.04 ? 1 : (v * 100).rounded() / 100)
             }), in: 0...2)
             .controlSize(.mini)
+            .disabled(inCall)
             .accessibilityLabel("\(app.display_name) volume")
             Text("\(Int((app.gain * 100).rounded()))%")
                 .font(.pixel(11))
-                .foregroundStyle(app.gain > 1 ? Palette.warning : .secondary)
+                .foregroundStyle(!inCall && app.gain > 1 ? Palette.warning : .secondary)
+                .opacity(inCall ? 0.5 : 1)
                 .frame(width: 36, alignment: .trailing)
         }
         .padding(.leading, 24).padding(.trailing, 16)
         .frame(minHeight: 26)
         .contextMenu {
-            Button(muted ? "Unmute" : "Mute") { store.toggleAppMute(app) }
-            Button("Reset to 100%") { store.clearApp(key: app.key) }.disabled(!app.controlled)
+            Button(muted ? "Unmute" : "Mute") { store.toggleAppMute(app) }.disabled(inCall)
+            Button("Reset to 100%") { store.clearApp(key: app.key) }.disabled(inCall || !app.controlled)
         }
     }
 }

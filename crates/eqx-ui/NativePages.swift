@@ -501,18 +501,18 @@ struct NativeAppsPage: View {
                     ForEach(Array(store.apps.enumerated()), id: \.element.id) { idx, app in
                         if idx > 0 { NativeRowDivider() }
                         let pct = Int((app.gain * 100).rounded())
-                        let muted = app.controlled && pct == 0
                         let inCall = store.callsBypass && callKeys.contains(app.key)
+                        let muted = !inCall && app.controlled && pct == 0
 
                         NativeRow {
                             Image(nsImage: store.icon(for: app))
                                 .resizable()
                                 .frame(width: 26, height: 26)
-                                .opacity(muted ? 0.45 : 1)
+                                .opacity(muted || inCall ? 0.45 : 1)
 
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(app.label).lineLimit(1)
-                                Text(muted ? "Muted" : (inCall ? "In a call, unprocessed" : (app.running ? "Playing" : "Not playing")))
+                                Text(inCall ? "In a call, unprocessed" : (muted ? "Muted" : (app.running ? "Playing" : "Not playing")))
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
                             }
                             .frame(width: 150, alignment: .leading)
@@ -522,17 +522,18 @@ struct NativeAppsPage: View {
                                     .frame(width: 24, height: 24)
                             }
                             .buttonStyle(.borderless)
-                            .help(muted ? "Unmute" : "Mute")
+                            .disabled(inCall)
+                            .help(inCall ? "Unavailable while in a call (unprocessed)" : (muted ? "Unmute" : "Mute"))
 
                             Slider(value: Binding(get: { app.gain }, set: { v in
                                 let stepped = (v * 20).rounded() / 20
                                 store.setAppVolume(key: app.key, gain: abs(stepped - 1) < 0.04 ? 1 : stepped)
                             }), in: 0...2)
                             .tint(pct > 100 ? NativeColors.amberFill : NativeColors.accent())
-                            .disabled(muted)
+                            .disabled(muted || inCall)
 
                             HStack(spacing: 4) {
-                                if pct > 100 {
+                                if !inCall && pct > 100 {
                                     Text("BOOST")
                                         .font(.system(size: 10, weight: .semibold))
                                         .foregroundStyle(NativeColors.amberText(for: colorScheme))
@@ -541,6 +542,7 @@ struct NativeAppsPage: View {
                                     displayText: "\(pct)%",
                                     editInitialText: "\(pct)",
                                     width: 48,
+                                    disabled: inCall,
                                     onCommitNumber: { v in store.setAppVolume(key: app.key, gain: v.clamped(to: 0...200) / 100) },
                                     onReset: { store.clearApp(key: app.key) }
                                 )
@@ -551,8 +553,8 @@ struct NativeAppsPage: View {
                                 Image(systemName: "arrow.counterclockwise").frame(width: 24, height: 24)
                             }
                             .buttonStyle(.borderless)
-                            .opacity(pct == 100 ? 0 : 1)
-                            .disabled(pct == 100)
+                            .opacity(pct == 100 || inCall ? 0 : 1)
+                            .disabled(pct == 100 || inCall)
                             .help("Reset to 100%")
                         }
                     }

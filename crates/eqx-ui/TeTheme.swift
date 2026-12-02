@@ -912,7 +912,7 @@ struct TeSegmentedSlider: View {
                     let isLit = i < lit
                     let segColor: Color = {
                         if !isLit { return TeColor.meterOff }
-                        if muted { return TeColor.faint }
+                        if muted || disabled { return TeColor.faint }
                         if let amberFromIndex, i >= amberFromIndex { return TeColor.over }
                         return color
                     }()

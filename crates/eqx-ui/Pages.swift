@@ -304,15 +304,17 @@ struct AppVolumeRow: View {
     var compact: Bool
 
     var body: some View {
-        let muted = app.controlled && app.gain == 0
+        let inCall = store.callsBypass && store.calls.contains { $0.key == app.key }
+        let muted = !inCall && app.controlled && app.gain == 0
         HStack(spacing: 10) {
             Image(nsImage: store.icon(for: app))
                 .resizable()
                 .frame(width: compact ? 18 : 24, height: compact ? 18 : 24)
+                .opacity(muted || inCall ? 0.45 : 1)
             VStack(alignment: .leading, spacing: 0) {
                 Text(app.display_name).lineLimit(1)
                 if !compact {
-                    Text(app.running ? "Playing" : "Not playing").font(.caption).foregroundStyle(.secondary)
+                    Text(inCall ? "In a call, unprocessed" : (app.running ? "Playing" : "Not playing")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             .frame(width: compact ? 90 : 150, alignment: .leading)
@@ -322,19 +324,22 @@ struct AppVolumeRow: View {
                 Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").frame(width: 18)
             }
             .buttonStyle(.borderless)
-            .help(muted ? "Unmute" : "Mute")
+            .disabled(inCall)
+            .help(inCall ? "Unavailable while in a call (unprocessed)" : (muted ? "Unmute" : "Mute"))
             .accessibilityLabel(muted ? "Unmute \(app.display_name)" : "Mute \(app.display_name)")
             Slider(value: Binding(get: { app.gain }, set: { v in
                 store.setAppVolume(key: app.key, gain: abs(v - 1) < 0.04 ? 1 : (v * 100).rounded() / 100)
             }), in: 0...2)
+            .disabled(inCall)
             .accessibilityLabel("\(app.display_name) volume")
             Text("\(Int((app.gain * 100).rounded()))%")
                 .font(.pixel(11))
-                .foregroundStyle(app.gain > 1 ? Palette.warning : .secondary)
+                .foregroundStyle(!inCall && app.gain > 1 ? Palette.warning : .secondary)
+                .opacity(inCall ? 0.5 : 1)
                 .frame(width: 44, alignment: .trailing)
         }
         .contextMenu {
-            Button("Reset to 100%") { store.clearApp(key: app.key) }.disabled(!app.controlled)
+            Button("Reset to 100%") { store.clearApp(key: app.key) }.disabled(inCall || !app.controlled)
         }
     }
 }

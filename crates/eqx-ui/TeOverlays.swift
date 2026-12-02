@@ -482,7 +482,9 @@ struct TeCommandPalette: View {
         for o in store.outputs {
             out.append(ActionItem(category: "Output", label: "Play through \(o.name)", shortcut: "") { store.setOutput(o.uid) })
         }
+        let callKeys = Set(store.calls.map(\.key))
         for app in store.apps {
+            if store.callsBypass && callKeys.contains(app.key) { continue }
             let muted = app.controlled && app.gain == 0
             out.append(ActionItem(category: "App", label: "\(muted ? "Unmute" : "Mute") \(app.label)", shortcut: "") { store.toggleAppMute(app) })
             if app.controlled || abs(app.gain - 1.0) > 0.01 {

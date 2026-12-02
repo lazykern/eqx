@@ -498,16 +498,9 @@ struct TeEffectsPage: View {
 
                     Spacer(minLength: 8)
 
-                    HStack(spacing: 6) {
-                        if effect.kind != .audioUnit {
-                            TeButton(title: "Reset", small: true, helpText: "Reset \(effect.title) parameters to defaults") {
-                                resetEffect(at: index)
-                            }
-                        }
-                        if hasAdv {
-                            TeButton(title: isAdvOpen ? "Hide advanced" : "Advanced (\(advCount))", isOn: isAdvOpen, small: true) {
-                                if isAdvOpen { showAdvanced.remove(index) } else { showAdvanced.insert(index) }
-                            }
+                    if effect.kind != .audioUnit {
+                        TeButton(title: "Reset", small: true, helpText: "Reset \(effect.title) parameters to defaults") {
+                            resetEffect(at: index)
                         }
                     }
                 }

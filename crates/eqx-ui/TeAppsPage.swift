@@ -73,23 +73,23 @@ struct TeAppsPage: View {
     private func appRow(_ app: AppInfo, inCall: Bool) -> some View {
         let sel = ui.selectedAppKey == app.key
         let pct = Int((app.gain * 100.0).rounded())
-        let muted = app.controlled && pct == 0
-        let boost = pct > 100
-        let lvlFrac: Double = app.running && !muted ? min(max((store.peakOutL + 60.0) / 60.0 * min(app.gain, 1.5), 0), 1) : 0
+        let muted = !inCall && app.controlled && pct == 0
+        let boost = !inCall && pct > 100
+        let lvlFrac: Double = app.running && !muted && !inCall ? min(max((store.peakOutL + 60.0) / 60.0 * min(app.gain, 1.5), 0), 1) : 0
 
         return HStack(spacing: 16) {
             Image(nsImage: store.icon(for: app))
                 .resizable()
                 .frame(width: 34, height: 34)
-                .opacity(muted ? 0.4 : 1)
+                .opacity(muted || inCall ? 0.4 : 1)
 
             VStack(alignment: .leading, spacing: 2) {
                 TeMarquee(text: app.label, font: TeFont.body, color: sel ? TeColor.param(.blue) : TeColor.text)
                 HStack(spacing: 8) {
-                    if muted {
-                        Text("Muted").font(TeFont.body).foregroundStyle(TeColor.mid)
-                    } else if inCall {
+                    if inCall {
                         Text("In a call, unprocessed").font(TeFont.body).foregroundStyle(TeColor.mid)
+                    } else if muted {
+                        Text("Muted").font(TeFont.body).foregroundStyle(TeColor.mid)
                     } else if app.running {
                         TeLed(on: true)
                         Text("Playing").font(TeFont.body).foregroundStyle(TeColor.mid)
@@ -121,6 +121,7 @@ struct TeAppsPage: View {
                 tickAtIndex: 19,
                 amberFromIndex: 20,
                 muted: muted,
+                disabled: inCall,
                 onBeginUndo: { ui.selectedAppKey = app.key },
                 onChangeFraction: { t in
                     let stepped = (t * 40.0).rounded() * 5.0 / 100.0
@@ -137,6 +138,7 @@ struct TeAppsPage: View {
                     displayText: "\(pct)%",
                     editInitialText: "\(pct)",
                     color: sel ? TeColor.param(.orange) : (muted ? TeColor.dim : TeColor.text),
+                    disabled: inCall,
                     onBeginUndo: { ui.selectedAppKey = app.key },
                     onDeltaSteps: { steps in
                         let next = (Double(pct) + steps * 5.0).clamped(to: 0...200) / 100.0
@@ -157,12 +159,23 @@ struct TeAppsPage: View {
             }
             .frame(width: 52, alignment: .leading)
 
-            TeButton(title: "Mute", isOn: muted, hasLed: true, ledOn: muted) {
+            TeButton(
+                title: "Mute",
+                isOn: muted,
+                hasLed: true,
+                ledOn: muted,
+                disabled: inCall,
+                helpText: inCall ? "Unavailable while in a call (unprocessed)" : ""
+            ) {
                 ui.selectedAppKey = app.key
                 store.toggleAppMute(app)
             }
 
-            TeButton(title: narrow ? "100%" : "Reset to 100%", disabled: pct == 100 && !app.controlled) {
+            TeButton(
+                title: narrow ? "100%" : "Reset to 100%",
+                disabled: inCall || (pct == 100 && !app.controlled),
+                helpText: inCall ? "Unavailable while in a call (unprocessed)" : ""
+            ) {
                 ui.selectedAppKey = app.key
                 store.clearApp(key: app.key)
             }

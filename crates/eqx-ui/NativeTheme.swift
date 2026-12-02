@@ -166,6 +166,7 @@ struct NativeEditableValue: View {
     var editInitialText: String
     var color: Color = .secondary
     var width: CGFloat = 72
+    var disabled: Bool = false
     var onCommitNumber: (Double) -> Void
     var onReset: () -> Void
 
@@ -189,15 +190,19 @@ struct NativeEditableValue: View {
             } else {
                 Text(displayText)
                     .font(.system(size: 13).monospacedDigit())
-                    .foregroundStyle(hovering ? Color.primary : color)
+                    .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : (hovering ? Color.primary : color))
                     .padding(.horizontal, 6)
                     .frame(minWidth: width, minHeight: 24, alignment: .trailing)
-                    .background(hovering ? Color.primary.opacity(0.06) : Color.clear)
+                    .background(hovering && !disabled ? Color.primary.opacity(0.06) : Color.clear)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .contentShape(Rectangle())
                     .onHover { hovering = $0 }
-                    .onTapGesture(count: 2) { onReset() }
+                    .onTapGesture(count: 2) {
+                        guard !disabled else { return }
+                        onReset()
+                    }
                     .onTapGesture(count: 1) {
+                        guard !disabled else { return }
                         draft = editInitialText
                         editing = true
                         Task { focused = true }
