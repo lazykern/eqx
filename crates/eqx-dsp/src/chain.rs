@@ -230,12 +230,7 @@ impl EqSettings {
         if self.eq_bypass || !self.auto_preamp {
             return self.manual_preamp_db();
         }
-        let grid = response_grid(sample_rate);
-        let mut acc = [0.0; GRID];
-        for b in self.processing_bands(sample_rate) {
-            add_response(&mut acc, &Coeffs::design(&b, sample_rate), &grid);
-        }
-        headroom_db(&acc)
+        auto_headroom_db(self.processing_bands(sample_rate), sample_rate, &response_grid(sample_rate))
     }
 }
 
@@ -244,6 +239,18 @@ fn response_grid(sample_rate: f64) -> [ResponsePoint; GRID] {
         let t = i as f64 / (GRID - 1) as f64;
         ResponsePoint::new(20.0 * (20_000.0f64 / 20.0).powf(t), sample_rate)
     })
+}
+
+const MAX_RESPONSE_BANDS: usize = MAX_BANDS + MAX_CORRECTION_BANDS + CORRECTION_EXTRA_BANDS;
+const AUDIBLE_LO: f64 = 20.0;
+const AUDIBLE_HI: f64 = 20_000.0;
+
+fn channel_mask(mode: ChannelMode) -> u8 {
+    match mode {
+        ChannelMode::Left => 0b01,
+        ChannelMode::Right => 0b10,
+        ChannelMode::Stereo | ChannelMode::Mid | ChannelMode::Side => 0b11,
+    }
 }
 
 fn add_response(acc: &mut [f64; GRID], c: &Coeffs, grid: &[ResponsePoint; GRID]) {
@@ -255,6 +262,40 @@ fn add_response(acc: &mut [f64; GRID], c: &Coeffs, grid: &[ResponsePoint; GRID])
 fn headroom_db(acc: &[f64; GRID]) -> f64 {
     let max_boost = acc.iter().copied().filter(|m| m.is_finite()).fold(0.0f64, f64::max);
     (-max_boost).clamp(-24.0, 0.0)
+}
+
+/// Headroom for the worst of the left and right channel responses, checked on the log grid
+/// and again at every enabled band's centre so narrow peaks are not missed. Mid and side
+/// bands count for both channels.
+fn auto_headroom_db(bands: impl Iterator<Item = BandParams>, sample_rate: f64, grid: &[ResponsePoint; GRID]) -> f64 {
+    let mut coeffs = [(Coeffs::IDENTITY, 0u8, 0.0f64); MAX_RESPONSE_BANDS];
+    let mut n = 0;
+    for b in bands.filter(|b| b.enabled).take(MAX_RESPONSE_BANDS) {
+        coeffs[n] = (Coeffs::design(&b, sample_rate), channel_mask(b.channel), b.freq);
+        n += 1;
+    }
+    let coeffs = &coeffs[..n];
+    let (mut left, mut right) = ([0.0; GRID], [0.0; GRID]);
+    for (c, mask, _) in coeffs {
+        if mask & 0b01 != 0 {
+            add_response(&mut left, c, grid);
+        }
+        if mask & 0b10 != 0 {
+            add_response(&mut right, c, grid);
+        }
+    }
+    let worst: [f64; GRID] = std::array::from_fn(|i| left[i].max(right[i]));
+    let mut headroom = headroom_db(&worst);
+    for &(_, _, freq) in coeffs.iter().filter(|(_, _, f)| (AUDIBLE_LO..=AUDIBLE_HI).contains(f)) {
+        let p = ResponsePoint::new(freq, sample_rate);
+        for bit in [0b01, 0b10] {
+            let total: f64 = coeffs.iter().filter(|(_, m, _)| m & bit != 0).map(|(c, _, _)| c.magnitude_db_at(&p)).sum();
+            if total.is_finite() {
+                headroom = headroom.min((-total).clamp(-24.0, 0.0));
+            }
+        }
+    }
+    headroom
 }
 
 #[inline]
@@ -573,22 +614,15 @@ impl Chain {
         let sound = if s.eq_bypass { &[] } else { s.sound_bands() };
         let solo = s.solo_band.filter(|&i| i < sound.len());
         let auto_preamp = !s.eq_bypass && s.auto_preamp;
-        let mut response = [0.0; GRID];
         let mut corr_len = 0;
         for (i, b) in s.correction_bands().enumerate() {
             corr_len = i + 1;
             let c = Coeffs::design(&b, sr);
-            if auto_preamp {
-                add_response(&mut response, &c, &self.grid);
-            }
             self.corr.set(i, if solo.is_some() { thru(&c) } else { c }, b.channel, fresh);
         }
         self.corr.retire_from(corr_len, fresh);
         for (i, b) in sound.iter().enumerate() {
             let c = Coeffs::design(b, sr);
-            if auto_preamp {
-                add_response(&mut response, &c, &self.grid);
-            }
             self.sound.set(i, if solo.is_some_and(|k| k != i) { thru(&c) } else { c }, b.channel, fresh);
         }
         self.sound.retire_from(sound.len(), fresh);
@@ -661,7 +695,7 @@ impl Chain {
             }
         }
 
-        let preamp_db = if auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
+        let preamp_db = if auto_preamp { auto_headroom_db(s.correction_bands().chain(sound.iter().copied()), sr, &self.grid) } else { s.manual_preamp_db() };
         self.target_preamp = db_to_lin(preamp_db) as f32;
         (self.target_gain_l, self.target_gain_r) = balance_gains(s.balance);
         if fresh {
@@ -894,10 +928,10 @@ impl Chain {
             if !self.bypass {
                 let kda = self.ab_dry_hp[0].process(&self.ab_c_hp, self.ab_dry_hs[0].process(&self.ab_c_hs, da)) as f64;
                 let kdb = self.ab_dry_hp[1].process(&self.ab_c_hp, self.ab_dry_hs[1].process(&self.ab_c_hs, db)) as f64;
+                let koa = self.ab_wet_hp[0].process(&self.ab_c_hp, self.ab_wet_hs[0].process(&self.ab_c_hs, oa)) as f64;
+                let kob = self.ab_wet_hp[1].process(&self.ab_c_hp, self.ab_wet_hs[1].process(&self.ab_c_hs, ob)) as f64;
                 let dp = 0.5 * (kda * kda + kdb * kdb);
                 if dp > 1e-8 {
-                    let koa = self.ab_wet_hp[0].process(&self.ab_c_hp, self.ab_wet_hs[0].process(&self.ab_c_hs, oa)) as f64;
-                    let kob = self.ab_wet_hp[1].process(&self.ab_c_hp, self.ab_wet_hs[1].process(&self.ab_c_hs, ob)) as f64;
                     let wp = 0.5 * (koa * koa + kob * kob);
                     self.dry_power += (dp - self.dry_power) * self.rms_alpha;
                     self.wet_power += (wp - self.wet_power) * self.rms_alpha;
@@ -905,7 +939,8 @@ impl Chain {
             }
             self.ab_gain += (target_ab_gain - self.ab_gain) * alpha;
             let (da, db) = if self.ab_loudness_match {
-                ((da * self.ab_gain).clamp(-1.0, 1.0), (db * self.ab_gain).clamp(-1.0, 1.0))
+                let c = self.limiter.ceiling();
+                ((da * self.ab_gain).clamp(-c, c), (db * self.ab_gain).clamp(-c, c))
             } else {
                 (da, db)
             };
@@ -967,25 +1002,65 @@ pub struct Limiter {
     delay_r: Vec<f32>,
     dry_l: Vec<f32>,
     dry_r: Vec<f32>,
-    hist_l: [f32; 3],
-    hist_r: [f32; 3],
+    tp_l: TruePeak,
+    tp_r: TruePeak,
     cursor: usize,
     lookahead: usize,
+    window: usize,
     hold_gain: f32,
     hold_rem: usize,
     min_gain: f32,
 }
 
-#[inline]
-fn catmull_rom_mid(a: f32, b: f32, c: f32, d: f32) -> f32 {
-    0.5625 * (b + c) - 0.0625 * (a + d)
+const TP_PHASES: usize = 4;
+const TP_TAPS: usize = 12;
+const TP_DELAY: usize = TP_TAPS / 2;
+
+/// 4x polyphase FIR true-peak detector: a 48-tap windowed-sinc interpolator split into four
+/// 12-tap phases, as in ITU-R BS.1770-4 Annex 2. Its output reflects the input `TP_DELAY`
+/// samples ago.
+struct TruePeak {
+    phases: [[f32; TP_TAPS]; TP_PHASES],
+    hist: [f32; TP_TAPS],
+}
+
+impl TruePeak {
+    fn new() -> Self {
+        let n = TP_PHASES * TP_TAPS;
+        let c = (n / 2) as f64;
+        let sinc = |x: f64| if x == 0.0 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+        let mut phases = [[0.0f32; TP_TAPS]; TP_PHASES];
+        for k in 0..n {
+            let x = k as f64 - c;
+            let window = 0.54 + 0.46 * (std::f64::consts::PI * x / c).cos();
+            phases[k % TP_PHASES][k / TP_PHASES] = (sinc(x / TP_PHASES as f64) * window) as f32;
+        }
+        Self { phases, hist: [0.0; TP_TAPS] }
+    }
+
+    #[inline]
+    fn push(&mut self, x: f32) -> f32 {
+        self.hist.copy_within(0..TP_TAPS - 1, 1);
+        self.hist[0] = x;
+        let mut peak = 0.0f32;
+        for phase in &self.phases {
+            let y: f32 = phase.iter().zip(&self.hist).map(|(h, v)| h * v).sum();
+            peak = peak.max(y.abs());
+        }
+        peak
+    }
+
+    fn reset(&mut self) {
+        self.hist = [0.0; TP_TAPS];
+    }
 }
 
 impl Limiter {
     pub fn new(sample_rate: f64, ceiling_db: f64) -> Self {
         let sr = sample_rate.max(1000.0);
-        let lookahead = ((0.003 * sr).round() as usize).clamp(1, 256);
-        let attack = (1.0 - (-6.9 / lookahead as f64).exp()) as f32;
+        let window = ((0.003 * sr).round() as usize).clamp(1, 256);
+        let lookahead = window + TP_DELAY;
+        let attack = (1.0 - (-6.9 / window as f64).exp()) as f32;
         let release_s = 0.040;
         Self {
             ceiling: db_to_lin(ceiling_db) as f32,
@@ -996,10 +1071,11 @@ impl Limiter {
             delay_r: vec![0.0; lookahead],
             dry_l: vec![0.0; lookahead],
             dry_r: vec![0.0; lookahead],
-            hist_l: [0.0; 3],
-            hist_r: [0.0; 3],
+            tp_l: TruePeak::new(),
+            tp_r: TruePeak::new(),
             cursor: 0,
             lookahead,
+            window,
             hold_gain: 1.0,
             hold_rem: 0,
             min_gain: 1.0,
@@ -1008,6 +1084,10 @@ impl Limiter {
 
     pub fn lookahead_frames(&self) -> usize {
         self.lookahead
+    }
+
+    pub fn ceiling(&self) -> f32 {
+        self.ceiling
     }
 
     pub fn set_ceiling_db(&mut self, db: f64) {
@@ -1026,15 +1106,12 @@ impl Limiter {
         let dr = std::mem::replace(&mut self.dry_r[self.cursor], if dry_r.is_finite() { dry_r } else { 0.0 });
         let in_l = if l.is_finite() { l } else { 0.0 };
         let in_r = if r.is_finite() { r } else { 0.0 };
-        let mid_l = catmull_rom_mid(self.hist_l[0], self.hist_l[1], self.hist_l[2], in_l).abs();
-        let mid_r = catmull_rom_mid(self.hist_r[0], self.hist_r[1], self.hist_r[2], in_r).abs();
-        self.hist_l = [self.hist_l[1], self.hist_l[2], in_l];
-        self.hist_r = [self.hist_r[1], self.hist_r[2], in_r];
-        let in_peak = in_l.abs().max(in_r.abs()).max(mid_l).max(mid_r);
+        let tp = self.tp_l.push(in_l).max(self.tp_r.push(in_r));
+        let in_peak = in_l.abs().max(in_r.abs()).max(tp);
         let needed_in = if in_peak > self.ceiling { self.ceiling / in_peak } else { 1.0 };
         if needed_in <= self.hold_gain || self.hold_rem == 0 {
             self.hold_gain = needed_in;
-            self.hold_rem = self.lookahead;
+            self.hold_rem = self.window;
         } else {
             self.hold_rem -= 1;
         }
@@ -1074,8 +1151,8 @@ impl Limiter {
         self.hold_rem = 0;
         self.min_gain = 1.0;
         self.cursor = 0;
-        self.hist_l = [0.0; 3];
-        self.hist_r = [0.0; 3];
+        self.tp_l.reset();
+        self.tp_r.reset();
         self.delay_l.fill(0.0);
         self.delay_r.fill(0.0);
         self.dry_l.fill(0.0);
