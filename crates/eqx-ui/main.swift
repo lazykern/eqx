@@ -181,10 +181,18 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item === undoMenuItem {
+            if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+                item.title = "Undo"
+                return tv.undoManager?.canUndo ?? false
+            }
             item.title = store.undoActionName.map { "Undo \($0)" } ?? "Undo"
             return store.canUndo
         }
         if item === redoMenuItem {
+            if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+                item.title = "Redo"
+                return tv.undoManager?.canRedo ?? false
+            }
             item.title = store.redoActionName.map { "Redo \($0)" } ?? "Redo"
             return store.canRedo
         }
@@ -194,8 +202,20 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         return true
     }
 
-    @objc private func performUndo(_ sender: Any?) { store.undo() }
-    @objc private func performRedo(_ sender: Any?) { store.redo() }
+    @objc private func performUndo(_ sender: Any?) {
+        if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+            tv.undoManager?.undo()
+            return
+        }
+        store.undo()
+    }
+    @objc private func performRedo(_ sender: Any?) {
+        if let tv = NSApp.keyWindow?.firstResponder as? NSTextView {
+            tv.undoManager?.redo()
+            return
+        }
+        store.redo()
+    }
     @objc private func changeEqType(_ sender: Any?) {
         openWindow()
         DispatchQueue.main.async {

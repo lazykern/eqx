@@ -581,25 +581,25 @@ struct NativeRootView: View {
                 }
                 return ev
             }
-            if typing && !ev.modifierFlags.contains(.command) && ev.keyCode != 53 { return ev }
             let cmd = ev.modifierFlags.contains(.command)
             let opt = ev.modifierFlags.contains(.option)
             let shift = ev.modifierFlags.contains(.shift)
             let chars = ev.charactersIgnoringModifiers?.lowercased() ?? ""
 
             if ev.keyCode == 53 && ui.sheet != nil { ui.sheet = nil; return nil }
-            if cmd && opt && chars == "i" { ui.inspectorOpen.toggle(); return nil }
             if cmd && !opt && chars == "k" { ui.sheet = ui.sheet == .palette ? nil : .palette; return nil }
+            if typing { return ev }
+            if cmd && opt && chars == "i" { ui.inspectorOpen.toggle(); return nil }
             if cmd && chars == "b" { setPage(.sound); store.toggleCompareSlot(); return nil }
             if cmd && chars == "," { setPage(.settings); return nil }
             if cmd && shift && chars == "c" { NotificationCenter.default.post(name: .eqxCopyParametric, object: nil); return nil }
             if cmd && !shift && !opt && chars == "i" { openImportPicker(); return nil }
-            if cmd && ev.keyCode == 51 { store.resetActiveEq(); ui.showHud("\(store.eqType.label) reset", icon: "arrow.counterclockwise"); return nil }
+            if cmd && ev.keyCode == 51 && ui.sheet == nil { store.resetActiveEq(); ui.showHud("\(store.eqType.label) reset", icon: "arrow.counterclockwise"); return nil }
             if cmd && ["1", "2", "3", "4", "5"].contains(chars), let i = Int(chars), i <= Page.allCases.count {
                 setPage(Page.allCases[i - 1])
                 return nil
             }
-            if ev.keyCode == 49 && !cmd && ui.sheet == nil && !typing {
+            if ev.keyCode == 49 && !cmd && ui.sheet == nil {
                 if !ev.isARepeat && store.connected && !store.settings.bypass {
                     spaceKeyDown = true
                     store.setHoldBypass(true)
@@ -1122,6 +1122,7 @@ private struct NativeManagePresetsSheet: View {
     private func installKeyboardMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            if NSApp.keyWindow?.firstResponder is NSTextView { return ev }
             guard ev.modifierFlags.contains(.option),
                   let key = focusedRowId else { return ev }
             let parts = key.split(separator: "|", maxSplits: 1).map(String.init)

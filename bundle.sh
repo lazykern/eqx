@@ -34,4 +34,7 @@ if [ "$1" = "install" ]; then
   rm -f "$HOME/.local/bin/eqx"
   cp "$A/Contents/MacOS/eqx" "$HOME/.local/bin/eqx"
   echo "installed ~/Applications/eqx.app and ~/.local/bin/eqx"
+  if "$HOME/Applications/eqx.app/Contents/MacOS/eqx" daemon status >/dev/null 2>&1; then
+    "$HOME/Applications/eqx.app/Contents/MacOS/eqx" daemon restart >/dev/null && echo "restarted running eqx daemon"
+  fi
 fi

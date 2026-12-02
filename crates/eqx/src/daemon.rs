@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -420,40 +421,86 @@ pub fn run(no_menubar: bool) -> i32 {
     run_impl(no_menubar, open_window)
 }
 
+fn spawn_daemon_process(no_menubar: bool, open_window: bool) -> Result<std::process::Child, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("failed to resolve eqx binary: {e}"))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("run");
+    if no_menubar {
+        cmd.arg("--no-menubar");
+    }
+    if open_window {
+        cmd.env("EQX_OPEN_WINDOW", "1");
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("failed to start eqx daemon: {e}"))
+}
+
 /// Starts from `eqx.app` (Finder / Spotlight): detaches the daemon if needed, or asks the running UI to open its window, then exits so LaunchServices can re-deliver future opens.
 pub fn run_bundle() -> i32 {
     if UnixStream::connect(socket_path()).is_ok() && !replace_outdated_daemon() {
         return crate::launch_ui(&[]);
     }
-    let Ok(exe) = std::env::current_exe() else { return run_impl(false, true) };
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("run")
-        .env("EQX_OPEN_WINDOW", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    match cmd.spawn() {
+    match spawn_daemon_process(false, true) {
         Ok(_) => 0,
         Err(_) => run_impl(false, true),
     }
 }
 
+/// Starts the daemon detached in the background and waits until its socket accepts connections.
+/// Returns `Ok(true)` if started, or `Ok(false)` if a current daemon was already running.
+pub fn start_background(no_menubar: bool) -> Result<bool, String> {
+    if UnixStream::connect(socket_path()).is_ok() && !replace_outdated_daemon() {
+        return Ok(false);
+    }
+    let mut child = spawn_daemon_process(no_menubar, false)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if UnixStream::connect(socket_path()).is_ok() {
+            return Ok(true);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Err(format!("daemon exited immediately ({status})")),
+            Ok(None) => {}
+            Err(e) => return Err(format!("failed checking daemon process: {e}")),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("timed out waiting for daemon to start".into())
+}
+
+/// Sends a quit request to the running daemon and waits until its socket closes.
+/// Returns `Ok(true)` if stopped, or `Ok(false)` if no daemon was running.
+pub fn stop_and_wait() -> Result<bool, String> {
+    if UnixStream::connect(socket_path()).is_err() {
+        return Ok(false);
+    }
+    let mut client = crate::proto::Client::connect()?;
+    let resp = client.call_with_timeout(&Request::Quit, Duration::from_secs(2))?;
+    if !resp.ok {
+        return Err(resp.error.unwrap_or_else(|| "daemon refused quit".into()));
+    }
+    drop(client);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if UnixStream::connect(socket_path()).is_err() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("timed out waiting for daemon to stop".into())
+}
+
 fn run_impl(no_menubar: bool, open_window: bool) -> i32 {
     if UnixStream::connect(socket_path()).is_ok() && !replace_outdated_daemon() {
-        if no_menubar {
-            eprintln!("another eqx daemon is already running");
-            return 1;
-        }
-        if open_window {
+        if !no_menubar && open_window {
             return crate::launch_ui(&[]);
         }
-        return match crate::ui_binary() {
-            Some(bin) => {
-                supervise_menubar_ui(&bin, false);
-                0
-            }
-            None => 1,
-        };
+        eprintln!("another eqx daemon is already running");
+        return 1;
     }
     let worker = std::thread::spawn(|| std::process::exit(run_loop()));
     if !no_menubar {

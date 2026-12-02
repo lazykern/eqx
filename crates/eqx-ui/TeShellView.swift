@@ -783,9 +783,6 @@ struct TeRootView: View {
                 }
                 return ev
             }
-            if typing && !ev.modifierFlags.contains(.command) && ev.keyCode != 53 {
-                return ev
-            }
             let cmd = ev.modifierFlags.contains(.command)
             let shift = ev.modifierFlags.contains(.shift)
             let opt = ev.modifierFlags.contains(.option)
@@ -800,6 +797,9 @@ struct TeRootView: View {
             if cmd && !opt && chars == "k" {
                 ui.overlay = ui.overlay == .palette ? nil : .palette
                 return nil
+            }
+            if typing {
+                return ev
             }
             if cmd && chars == "b" {
                 setPage(.sound)
@@ -819,7 +819,7 @@ struct TeRootView: View {
                 openImportPresetPicker()
                 return nil
             }
-            if cmd && ev.keyCode == 51 { // ⌘⌫ Reset active EQ
+            if cmd && ev.keyCode == 51 && ui.overlay == nil && ui.manageKind == nil { // ⌘⌫ Reset active EQ
                 store.resetActiveEq()
                 ui.showToast("\(store.eqType.label) reset. ⌘Z undoes it.")
                 return nil
@@ -828,7 +828,7 @@ struct TeRootView: View {
                 setPage(Page.allCases[idx - 1])
                 return nil
             }
-            if ev.keyCode == 49 && !cmd && ui.overlay == nil && !typing { // Space hold-for-original
+            if ev.keyCode == 49 && !cmd && ui.overlay == nil { // Space hold-for-original
                 if !ev.isARepeat && engineReady && !store.settings.bypass {
                     spaceKeyDown = true
                     store.setHoldBypass(true)

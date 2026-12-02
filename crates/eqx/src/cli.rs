@@ -68,7 +68,7 @@ pub enum Cmd {
         #[arg(value_enum, default_value = "status")]
         action: CallsAction,
     },
-    /// Run, stop and check the daemon
+    /// Start, stop, restart and check the daemon
     #[command(subcommand)]
     Daemon(DaemonCmd),
     /// Terminal UI
@@ -465,14 +465,29 @@ pub enum AppCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum DaemonCmd {
+    /// Start the daemon in the background
+    Start {
+        /// Don't start the menu bar app
+        #[arg(long)]
+        no_menubar: bool,
+    },
+    /// Stop the daemon
+    #[command(alias = "quit")]
+    Stop,
+    /// Restart the daemon in the background
+    Restart {
+        /// Don't start the menu bar app
+        #[arg(long)]
+        no_menubar: bool,
+    },
+    /// Show what the daemon is doing
+    Status,
     /// Run the daemon in the foreground
     Run {
         /// Don't start the menu bar app
         #[arg(long)]
         no_menubar: bool,
     },
-    /// Stop the daemon
-    Quit,
     /// Check that system audio capture works
     Doctor,
     /// Play a tone and measure EQ gain (daemon must be stopped)
@@ -552,7 +567,7 @@ pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
                 Some("apps") => v(&["app", "list"]),
                 Some("outputs") => v(&["output", "list"]),
                 Some("corrections") => v(&["correction", "list"]),
-                Some("quit") => v(&["daemon", "quit"]),
+                Some("quit") => v(&["daemon", "stop"]),
                 Some("output") => [v(&["output", "use"]), tail].concat(),
                 Some("appvol") => [v(&["app", "vol"]), tail].concat(),
                 Some("appclear") => [v(&["app", "reset"]), tail].concat(),
@@ -733,7 +748,7 @@ struct Ctx {
     daemon_current: Option<bool>,
 }
 
-const OLD_DAEMON: &str = "the running eqx daemon is older than this eqx; quit it (eqx daemon quit) and open eqx again";
+const OLD_DAEMON: &str = "the running eqx daemon is older than this eqx; quit it (eqx daemon stop) and open eqx again";
 
 const SLOW: Duration = Duration::from_secs(20);
 
@@ -864,7 +879,19 @@ pub fn run(cli: Cli) -> i32 {
             clap_complete::generate(shell, &mut Cli::command(), "eqx", &mut std::io::stdout());
             return 0;
         }
-        Cmd::Daemon(DaemonCmd::Quit) => ctx.call(&Request::Quit).map(|r| ctx.show(&r, |_| println!("daemon stopped"))),
+        Cmd::Daemon(DaemonCmd::Start { no_menubar }) => {
+            local(crate::daemon::start_background(no_menubar)).map(|started| {
+                let label = if started { "daemon started" } else { "daemon already running" };
+                if ctx.json { print_json(&json!({"ok": true, "started": started})) } else { println!("{label}") }
+            })
+        }
+        Cmd::Daemon(DaemonCmd::Stop) => ctx.call(&Request::Quit).map(|r| ctx.show(&r, |_| println!("daemon stopped"))),
+        Cmd::Daemon(DaemonCmd::Restart { no_menubar }) => {
+            local(crate::daemon::stop_and_wait()).and_then(|_| local(crate::daemon::start_background(no_menubar))).map(|_| {
+                if ctx.json { print_json(&json!({"ok": true, "restarted": true})) } else { println!("daemon restarted") }
+            })
+        }
+        Cmd::Daemon(DaemonCmd::Status) => status(&mut ctx),
         Cmd::Raw { request } => raw(&mut ctx, &request),
         Cmd::On => ctx.patch(json!({"bypass": false}), false, |_| println!("eqx on")).and_then(|_| off_here_note(&mut ctx)),
         Cmd::Off => ctx.patch(json!({"bypass": true}), false, |_| println!("eqx off")),
@@ -1698,6 +1725,13 @@ mod tests {
         assert!(matches!(cmd(&["run"]), Cmd::Run { no_menubar: false }));
         assert!(matches!(cmd(&["run", "--no-menubar"]), Cmd::Run { no_menubar: true }));
         assert!(matches!(cmd(&["daemon", "run", "--no-menubar"]), Cmd::Daemon(DaemonCmd::Run { no_menubar: true })));
+        assert!(matches!(cmd(&["daemon", "start"]), Cmd::Daemon(DaemonCmd::Start { no_menubar: false })));
+        assert!(matches!(cmd(&["daemon", "start", "--no-menubar"]), Cmd::Daemon(DaemonCmd::Start { no_menubar: true })));
+        assert!(matches!(cmd(&["daemon", "stop"]), Cmd::Daemon(DaemonCmd::Stop)));
+        assert!(matches!(cmd(&["daemon", "quit"]), Cmd::Daemon(DaemonCmd::Stop)));
+        assert!(matches!(cmd(&["daemon", "restart"]), Cmd::Daemon(DaemonCmd::Restart { no_menubar: false })));
+        assert!(matches!(cmd(&["daemon", "restart", "--no-menubar"]), Cmd::Daemon(DaemonCmd::Restart { no_menubar: true })));
+        assert!(matches!(cmd(&["daemon", "status"]), Cmd::Daemon(DaemonCmd::Status)));
         assert!(matches!(cmd(&["doctor"]), Cmd::Doctor));
         assert!(matches!(cmd(&["selftest"]), Cmd::Selftest));
         assert!(parse(&["menubar-test"]).is_err());
@@ -1819,7 +1853,7 @@ mod tests {
         assert!(p.json && matches!(p.cmd, Cmd::Status));
         assert!(matches!(cmd(&["ctl", "get"]), Cmd::Eq(EqCmd::Get)));
         assert!(matches!(cmd(&["ctl", "presets"]), Cmd::Preset(PresetCmd::List { kind: None })));
-        assert!(matches!(cmd(&["ctl", "quit"]), Cmd::Daemon(DaemonCmd::Quit)));
+        assert!(matches!(cmd(&["ctl", "quit"]), Cmd::Daemon(DaemonCmd::Stop)));
         assert!(parse(&["ctl", "au-add", "abcd", "appl"]).is_err());
         assert!(matches!(cmd(&["ctl", "appvol", "com.spotify.client", "0.5"]), Cmd::App(AppCmd::Vol { volume, .. }) if volume == 0.5));
         assert!(matches!(cmd(&["ctl", "appclear", "com.spotify.client"]), Cmd::App(AppCmd::Reset { .. })));

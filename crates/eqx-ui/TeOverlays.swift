@@ -208,6 +208,7 @@ struct TePresetsManagePage: View {
     private func installKeyboardReorderMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            if NSApp.keyWindow?.firstResponder is NSTextView { return ev }
             guard let key = focusedRowId else { return ev }
             let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { return ev }

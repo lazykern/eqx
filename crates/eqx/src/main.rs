@@ -55,7 +55,7 @@ fn daemon_running() -> bool {
 
 fn refuse_if_daemon(cmd: &str) -> bool {
     if daemon_running() {
-        eprintln!("eqx {cmd} starts its own audio engine, which would capture the running daemon's output (feedback). Stop the daemon first: eqx autostart off && eqx daemon quit");
+        eprintln!("eqx {cmd} starts its own audio engine, which would capture the running daemon's output (feedback). Stop the daemon first: eqx autostart off && eqx daemon stop");
         return true;
     }
     false

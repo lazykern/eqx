@@ -443,7 +443,7 @@ pub struct Client {
 }
 
 fn open(path: &std::path::Path) -> Result<(BufReader<UnixStream>, UnixStream), String> {
-    let s = UnixStream::connect(path).map_err(|e| format!("daemon not running ({e}); start it with: open -n target/eqx.app --args run"))?;
+    let s = UnixStream::connect(path).map_err(|e| format!("daemon not running ({e}); start it with: eqx daemon start"))?;
     s.set_read_timeout(Some(Duration::from_millis(1500))).ok();
     s.set_write_timeout(Some(Duration::from_millis(1500))).ok();
     let writer = s.try_clone().map_err(|e| e.to_string())?;
