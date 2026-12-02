@@ -2,6 +2,7 @@ use crate::biquad::{BandParams, BiquadState, ChannelMode, Coeffs, FilterType, Re
 use crate::denormal::FlushDenormals;
 use crate::effects::{BlockProcessor, EffectSpec, EffectState, FX_LATENCY, MAX_AUS, MAX_EFFECTS};
 use crate::oversample::Factor;
+use crate::update::ChainUpdate;
 
 pub const MAX_BANDS: usize = 64;
 pub const MAX_CORRECTION_BANDS: usize = 32;
@@ -355,6 +356,13 @@ impl Bank {
         }
     }
 
+    fn clear(&mut self) {
+        for b in self.0.iter_mut() {
+            b.l.reset();
+            b.r.reset();
+        }
+    }
+
     #[inline]
     fn process(&mut self, mut a: f32, mut b: f32) -> (f32, f32) {
         for band in self.0.iter_mut() {
@@ -396,6 +404,31 @@ const _: () = assert!(FX_LATENCY < DELAY);
 const OS_LATENCY: usize = Factor::X4.latency();
 const FX_CAP: usize = 2 * MAX_EFFECTS;
 const FX_OPS: usize = FX_CAP + MAX_EFFECTS;
+/// Upper bound on effect states retired between two updates: every state alive after one
+/// update (a current and a pending one per slot) plus one new state per effect of the next.
+pub(crate) const GRAVEYARD: usize = 2 * FX_CAP + MAX_EFFECTS;
+const RECOVER_HOLDOFF_S: f64 = 0.1;
+
+/// Keeps a retired state alive until an update carries it off the audio thread.
+fn bury(graveyard: &mut Vec<EffectState>, st: EffectState) {
+    debug_assert!(graveyard.len() < graveyard.capacity(), "effect graveyard full");
+    if graveyard.len() < graveyard.capacity() {
+        graveyard.push(st);
+    }
+}
+
+fn reap(fx: &mut Vec<FxSlot>, graveyard: &mut Vec<EffectState>, keep: impl Fn(&FxSlot) -> bool) {
+    for slot in fx.extract_if(.., |f| !keep(f)) {
+        bury(graveyard, slot.st);
+        if let Some(next) = slot.next {
+            bury(graveyard, next);
+        }
+    }
+}
+
+fn take_prebuilt(prebuilt: &mut [(usize, Option<EffectState>)], i: usize, budget: usize) -> Option<EffectState> {
+    prebuilt.iter_mut().find(|(j, st)| *j == i && st.as_ref().is_some_and(|st| st.latency_samples() <= budget))?.1.take()
+}
 
 #[derive(Clone, Copy)]
 enum FxOp {
@@ -494,6 +527,9 @@ pub struct Chain {
     tick: usize,
     processed_samples: u64,
     limiter: Limiter,
+    graveyard: Vec<EffectState>,
+    recover_holdoff: u64,
+    recovered_at: Option<u64>,
 }
 
 impl Chain {
@@ -543,6 +579,9 @@ impl Chain {
             tick: 0,
             processed_samples: 0,
             limiter: Limiter::new(sample_rate, -0.3),
+            graveyard: Vec::with_capacity(GRAVEYARD),
+            recover_holdoff: (RECOVER_HOLDOFF_S * sr) as u64,
+            recovered_at: None,
         };
         c.apply(&EqSettings::default());
         c
@@ -567,7 +606,27 @@ impl Chain {
         self.limiter.take_block_gr_db()
     }
 
+    /// Applies `s` directly; may allocate and free, so not for the audio thread.
     pub fn apply(&mut self, s: &EqSettings) {
+        self.graveyard.clear();
+        self.apply_with(s, None, &mut []);
+    }
+
+    /// Applies an update built off the audio thread: new effect states come prebuilt inside it
+    /// and every state this chain retired since the last update leaves with it.
+    pub fn apply_update(&mut self, u: &mut ChainUpdate) {
+        self.apply_with(&u.settings, Some(u.preamp_db), &mut u.prebuilt);
+        if u.retired.is_empty() && u.retired.capacity() >= GRAVEYARD {
+            std::mem::swap(&mut self.graveyard, &mut u.retired);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn target_preamp(&self) -> f32 {
+        self.target_preamp
+    }
+
+    fn apply_with(&mut self, s: &EqSettings, preamp: Option<f64>, prebuilt: &mut [(usize, Option<EffectState>)]) {
         let fresh = self.processed_samples == 0;
         let sr = self.sample_rate;
         self.bypass = s.bypass;
@@ -576,12 +635,13 @@ impl Chain {
         let sound = if s.eq_bypass { &[] } else { s.sound_bands() };
         let solo = s.solo_band.filter(|&i| i < sound.len());
         let auto_preamp = !s.eq_bypass && s.auto_preamp;
+        let sweep = auto_preamp && preamp.is_none();
         let mut response = [0.0; GRID];
         let mut corr_len = 0;
         for (i, b) in s.correction_bands().enumerate() {
             corr_len = i + 1;
             let c = Coeffs::design(&b, sr);
-            if auto_preamp {
+            if sweep {
                 add_response(&mut response, &c, &self.grid);
             }
             self.corr.set(i, if solo.is_some() { thru(&c) } else { c }, b.channel, fresh);
@@ -589,7 +649,7 @@ impl Chain {
         self.corr.retire_from(corr_len, fresh);
         for (i, b) in sound.iter().enumerate() {
             let c = Coeffs::design(b, sr);
-            if auto_preamp {
+            if sweep {
                 add_response(&mut response, &c, &self.grid);
             }
             self.sound.set(i, if solo.is_some_and(|k| k != i) { thru(&c) } else { c }, b.channel, fresh);
@@ -601,55 +661,61 @@ impl Chain {
         let mut k = 0;
         for op in &ops[..n] {
             let mut others: usize = self.fx.iter().map(FxSlot::reserved).sum();
-            let spec = match *op {
+            let i = match *op {
                 FxOp::Keep(i) => {
                     others -= self.fx[k].reserved();
-                    &effects[i]
+                    i
                 }
                 FxOp::Drop => {
                     self.fx[k].live = false;
-                    self.fx[k].next = None;
+                    if let Some(next) = self.fx[k].next.take() {
+                        bury(&mut self.graveyard, next);
+                    }
                     k += 1;
                     continue;
                 }
                 FxOp::Insert(i) => {
                     let want_on = !s.effects_bypass && effects[i].enabled();
                     let on = if fresh && want_on { 1.0 } else { 0.0 };
-                    let st = EffectState::within(&effects[i], sr, FX_LATENCY.saturating_sub(others));
+                    let budget = FX_LATENCY.saturating_sub(others);
+                    let st = take_prebuilt(prebuilt, i, budget).unwrap_or_else(|| EffectState::within(&effects[i], sr, budget));
                     self.fx.insert(k, FxSlot { st, next: None, on, want_on, live: true, armed: fresh, dry: Delay::new() });
                     k += 1;
                     continue;
                 }
             };
+            let spec = &effects[i];
             let want_on = !s.effects_bypass && spec.enabled();
-            let make = || EffectState::within(spec, sr, FX_LATENCY.saturating_sub(others));
+            let budget = FX_LATENCY.saturating_sub(others);
+            let mut make = || take_prebuilt(prebuilt, i, budget).unwrap_or_else(|| EffectState::within(spec, sr, budget));
             let slot = &mut self.fx[k];
+            let graveyard = &mut self.graveyard;
             k += 1;
             let silent = slot.on == 0.0;
             slot.live = true;
             slot.want_on = want_on;
             if let Some(next) = slot.next.as_mut() {
                 if !next.update(spec, sr) {
-                    *next = make();
+                    bury(graveyard, std::mem::replace(next, make()));
                 }
             } else if !slot.st.update(spec, sr) || (silent && want_on) {
                 let new = make();
                 if fresh || (silent && new.latency_samples() == slot.st.latency_samples()) {
-                    slot.st = new;
+                    bury(graveyard, std::mem::replace(&mut slot.st, new));
                 } else {
                     slot.next = Some(new);
                 }
             }
             if fresh {
                 if let Some(next) = slot.next.take() {
-                    slot.st = next;
+                    bury(graveyard, std::mem::replace(&mut slot.st, next));
                 }
                 slot.on = if want_on { 1.0 } else { 0.0 };
             }
         }
         debug_assert!(self.fx.len() <= FX_CAP);
         if fresh {
-            self.fx.retain(|f| f.live);
+            reap(&mut self.fx, &mut self.graveyard, |f| f.live);
             self.commit_fx();
         }
 
@@ -664,7 +730,11 @@ impl Chain {
             }
         }
 
-        let preamp_db = if auto_preamp { headroom_db(&response) } else { s.manual_preamp_db() };
+        let preamp_db = match preamp {
+            Some(db) => db,
+            None if auto_preamp => headroom_db(&response),
+            None => s.manual_preamp_db(),
+        };
         self.target_preamp = db_to_lin(preamp_db) as f32;
         (self.target_gain_l, self.target_gain_r) = balance_gains(s.balance);
         let trim = db_to_lin(s.trim_db.clamp(-24.0, 0.0)) as f32;
@@ -736,11 +806,11 @@ impl Chain {
             if slot.on == 0.0
                 && let Some(next) = slot.next.take()
             {
-                slot.st = next;
+                bury(&mut self.graveyard, std::mem::replace(&mut slot.st, next));
             }
             slot.armed = true;
         }
-        self.fx.retain(|f| f.live || f.on != 0.0);
+        reap(&mut self.fx, &mut self.graveyard, |f| f.live || f.on != 0.0);
         let mut reserved = self.fx.iter().map(FxSlot::reserved).sum::<usize>();
         for slot in self.fx.iter_mut() {
             if slot.live && slot.next.is_none() && reserved + OS_LATENCY <= FX_LATENCY && slot.st.promote() {
@@ -833,7 +903,7 @@ impl Chain {
                 if slot.on == 0.0
                     && let Some(next) = slot.next.take_if(|n| n.latency_samples() == lat)
                 {
-                    slot.st = next;
+                    bury(&mut self.graveyard, std::mem::replace(&mut slot.st, next));
                 }
                 let (da, db) = slot.dry.process(a, b, lat);
                 let target = slot.target();
@@ -863,7 +933,7 @@ impl Chain {
                 (da + (pa - da) * g, db + (pb - db) * g)
             };
         }
-        self.fx.retain(|f| f.live || f.on != 0.0 || f.st.latency_samples() != 0);
+        reap(&mut self.fx, &mut self.graveyard, |f| f.live || f.on != 0.0 || f.st.latency_samples() != 0);
         for k in 0..MAX_AUS {
             let target = if self.au_want[k] { 1.0 } else { 0.0 };
             let Some(p) = self.aus[k].as_mut() else {
@@ -892,7 +962,9 @@ impl Chain {
         } else {
             1.0
         };
+        let mut finite = true;
         for (f, d) in buf.as_chunks_mut::<2>().0.iter_mut().zip(dry.as_chunks::<2>().0) {
+            finite &= f[0].is_finite() & f[1].is_finite();
             self.gain_l += (self.target_gain_l - self.gain_l) * alpha;
             self.gain_r += (self.target_gain_r - self.gain_r) * alpha;
             let (d0, d1) = self.bypass_dry.process(d[0], d[1], FX_LATENCY);
@@ -926,6 +998,35 @@ impl Chain {
             };
         }
         self.processed_samples += frames as u64;
+        if !finite {
+            self.recover();
+        }
+    }
+
+    /// Clears filter and effect state after the signal went non-finite, at most once per
+    /// holdoff so a source that keeps producing NaN cannot make every chunk pay for it.
+    fn recover(&mut self) {
+        let now = self.processed_samples;
+        if self.recovered_at.is_some_and(|t| now.saturating_sub(t) < self.recover_holdoff) {
+            return;
+        }
+        self.recovered_at = Some(now);
+        self.corr.clear();
+        self.sound.clear();
+        for slot in self.fx.iter_mut() {
+            slot.st.reset(self.sample_rate);
+            if let Some(next) = slot.next.as_mut() {
+                next.reset(self.sample_rate);
+            }
+            slot.dry = Delay::new();
+        }
+        self.fx_pad = Delay::new();
+        self.fx_dry = Delay::new();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recoveries(&self) -> Option<u64> {
+        self.recovered_at
     }
 
     pub fn reset(&mut self) {
@@ -933,12 +1034,12 @@ impl Chain {
         self.sound.snap();
         for slot in self.fx.iter_mut() {
             if let Some(next) = slot.next.take() {
-                slot.st = next;
+                bury(&mut self.graveyard, std::mem::replace(&mut slot.st, next));
             }
             slot.on = slot.target();
             slot.dry = Delay::new();
         }
-        self.fx.retain(|f| f.live);
+        reap(&mut self.fx, &mut self.graveyard, |f| f.live);
         self.snap_levels();
         self.processed_samples = 0;
         self.commit_fx();

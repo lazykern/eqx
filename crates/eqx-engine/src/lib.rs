@@ -2,8 +2,9 @@ use std::ffi::{CStr, c_void};
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use eqx_dsp::{BlockProcessor, Chain, EqSettings};
+use eqx_dsp::{BlockProcessor, Chain, ChainUpdate, EqSettings, UpdateBuilder};
 
 pub mod au;
 use objc2::AnyThread;
@@ -11,7 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_audio::*;
-use objc2_core_audio_types::{AudioBufferList, AudioTimeStamp};
+use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
 use objc2_core_foundation::CFDictionary;
 use objc2_foundation::{NSArray, NSCopying, NSDictionary, NSMutableDictionary, NSNumber, NSString, NSUUID};
 
@@ -30,6 +31,9 @@ pub use watch::{HalEvent, HalWatcher, device_for_uid, nominal_sample_rate};
 pub const MAX_APPS: usize = 8;
 
 pub const FADE_IN_SECS: f64 = 0.03;
+pub const FADE_OUT_SECS: f64 = 0.015;
+const FADE_OUT_TIMEOUT: Duration = Duration::from_millis(100);
+const QUIET_CALLBACKS: u32 = 2;
 
 pub struct Fade {
     len: u32,
@@ -58,6 +62,98 @@ impl Fade {
             pair[0] *= g;
             pair[1] *= g;
             self.pos += 1;
+        }
+    }
+}
+
+pub struct FadeOut {
+    gain: f32,
+    step: f32,
+}
+
+impl FadeOut {
+    pub fn new(len_frames: u32) -> Self {
+        Self { gain: 1.0, step: 1.0 / len_frames.max(1) as f32 }
+    }
+
+    /// Ramps to silence once `closing` is set; true when the ramp has reached zero.
+    pub fn apply(&mut self, closing: bool, stereo: &mut [f32]) -> bool {
+        if !closing {
+            return false;
+        }
+        for pair in stereo.as_chunks_mut::<2>().0.iter_mut() {
+            pair[0] *= self.gain;
+            pair[1] *= self.gain;
+            self.gain = (self.gain - self.step).max(0.0);
+        }
+        self.gain == 0.0
+    }
+}
+
+/// One output channel: a base pointer and the interleave stride of its buffer.
+#[derive(Clone, Copy)]
+struct OutChan {
+    ptr: *mut f32,
+    stride: usize,
+}
+
+impl OutChan {
+    fn of(b: &AudioBuffer) -> Option<(OutChan, usize)> {
+        let ch = b.mNumberChannels as usize;
+        if b.mData.is_null() || ch == 0 {
+            return None;
+        }
+        Some((OutChan { ptr: b.mData.cast(), stride: ch }, b.mDataByteSize as usize / 4 / ch))
+    }
+
+    #[inline]
+    unsafe fn write(self, frame: usize, v: f32) {
+        unsafe { *self.ptr.add(frame * self.stride) = v };
+    }
+}
+
+/// Where L and R go: the first two channels of an interleaved buffer, the first channel of
+/// two separate buffers, or a single mono channel (`r` is `None`, gets the downmix).
+struct OutLayout {
+    l: OutChan,
+    r: Option<OutChan>,
+    frames: usize,
+}
+
+impl OutLayout {
+    fn new(bufs: &[AudioBuffer]) -> Option<OutLayout> {
+        let first = bufs.first()?;
+        let (l, frames) = OutChan::of(first)?;
+        if l.stride >= 2 {
+            let r = OutChan { ptr: unsafe { l.ptr.add(1) }, stride: l.stride };
+            return Some(OutLayout { l, r: Some(r), frames });
+        }
+        match bufs.get(1).and_then(OutChan::of) {
+            Some((r, rf)) => Some(OutLayout { l, r: Some(r), frames: frames.min(rf) }),
+            None => Some(OutLayout { l, r: None, frames }),
+        }
+    }
+
+    /// # Safety
+    /// The buffers behind this layout must hold at least `stereo.len() / 2` frames.
+    #[inline]
+    unsafe fn write(&self, frame: usize, l: f32, r: f32) {
+        unsafe {
+            match self.r {
+                Some(rc) => {
+                    self.l.write(frame, l);
+                    rc.write(frame, r);
+                }
+                None => self.l.write(frame, (l + r) * 0.5),
+            }
+        }
+    }
+}
+
+fn zero_buffers(bufs: &[AudioBuffer]) {
+    for b in bufs {
+        if !b.mData.is_null() {
+            unsafe { std::slice::from_raw_parts_mut(b.mData as *mut f32, b.mDataByteSize as usize / 4) }.fill(0.0);
         }
     }
 }
@@ -319,8 +415,8 @@ impl MeterSnapshot {
 
 struct Rt {
     chain: Chain,
-    rx: rtrb::Consumer<Box<EqSettings>>,
-    ret: rtrb::Producer<Box<EqSettings>>,
+    rx: rtrb::Consumer<Box<ChainUpdate>>,
+    ret: rtrb::Producer<Box<ChainUpdate>>,
     proc_rx: rtrb::Consumer<(usize, Option<Box<dyn BlockProcessor>>)>,
     proc_ret: rtrb::Producer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
@@ -336,6 +432,9 @@ struct Rt {
     gains: Arc<AppGains>,
     open: Arc<AtomicBool>,
     fade: Fade,
+    closing: Arc<AtomicBool>,
+    quiet: Arc<AtomicU32>,
+    fade_out: FadeOut,
     ntaps: usize,
     tap_acc: [f64; MAX_APPS + 1],
     in_sumsq: f64,
@@ -354,8 +453,9 @@ pub struct Engine {
     agg_id: u32,
     proc_id: AudioDeviceIOProcID,
     rt: *mut Rt,
-    tx: rtrb::Producer<Box<EqSettings>>,
-    reclaim: rtrb::Consumer<Box<EqSettings>>,
+    tx: rtrb::Producer<Box<ChainUpdate>>,
+    reclaim: rtrb::Consumer<Box<ChainUpdate>>,
+    builder: UpdateBuilder,
     proc_tx: rtrb::Producer<(usize, Option<Box<dyn BlockProcessor>>)>,
     proc_reclaim: rtrb::Consumer<Option<Box<dyn BlockProcessor>>>,
     meters: Arc<Meters>,
@@ -367,6 +467,8 @@ pub struct Engine {
     lufs_enabled: Arc<AtomicBool>,
     master_gain_target: Arc<AtomicU32>,
     open: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
+    quiet: Arc<AtomicU32>,
     pub output_uid: String,
     pub output_device: Option<u32>,
     pub device_rate: Option<f64>,
@@ -576,38 +678,38 @@ unsafe extern "C-unwind" fn io_proc(
         let old = rt.chain.install_processor(slot, p);
         let _ = rt.proc_ret.push(old);
     }
-    while let Ok(s) = rt.rx.pop() {
-        rt.chain.apply(&s);
-        let _ = rt.ret.push(s);
+    let mut latest = None;
+    while let Ok(u) = rt.rx.pop() {
+        if let Some(skipped) = latest.replace(u) {
+            let _ = rt.ret.push(skipped);
+        }
+    }
+    if let Some(mut u) = latest {
+        rt.chain.apply_update(&mut u);
+        let _ = rt.ret.push(u);
     }
     let inp = unsafe { input.as_ref() };
     let out = unsafe { output.as_ref() };
-    if out.mNumberBuffers == 0 {
+    let out_bufs = unsafe { std::slice::from_raw_parts(out.mBuffers.as_ptr(), out.mNumberBuffers as usize) };
+    zero_buffers(out_bufs);
+    let Some(layout) = OutLayout::new(out_bufs) else {
         return 0;
-    }
-    let ob = unsafe { &*out.mBuffers.as_ptr() };
-    if ob.mData.is_null() {
-        return 0;
-    }
-    let out_ch = ob.mNumberChannels as usize;
-    let out_len = ob.mDataByteSize as usize / 4;
-    let dst_all = unsafe { std::slice::from_raw_parts_mut(ob.mData as *mut f32, out_len) };
-    dst_all.fill(0.0);
+    };
     let ntaps = rt.ntaps;
-    if (inp.mNumberBuffers as usize) < ntaps || out_ch < 2 {
+    if (inp.mNumberBuffers as usize) < ntaps {
         rt.meters.unsupported.fetch_add(1, Ordering::Relaxed);
         return 0;
     }
     rt.meters.input_buffers.store(inp.mNumberBuffers as u64, Ordering::Relaxed);
     let first = inp.mNumberBuffers as usize - ntaps;
-    let mut frames = out_len / out_ch;
+    let mut frames = layout.frames;
     for t in 0..ntaps {
         let ib = unsafe { &*inp.mBuffers.as_ptr().add(first + t) };
-        if ib.mData.is_null() || ib.mNumberChannels != 2 {
+        if ib.mData.is_null() || ib.mNumberChannels == 0 {
             rt.meters.unsupported.fetch_add(1, Ordering::Relaxed);
             return 0;
         }
-        frames = frames.min(ib.mDataByteSize as usize / 8);
+        frames = frames.min(ib.mDataByteSize as usize / 4 / ib.mNumberChannels as usize);
     }
     let len = frames * 2;
     if rt.scratch.len() < len {
@@ -618,19 +720,23 @@ unsafe extern "C-unwind" fn io_proc(
     dst.fill(0.0);
     for t in 0..ntaps {
         let ib = unsafe { &*inp.mBuffers.as_ptr().add(first + t) };
-        let src = unsafe { std::slice::from_raw_parts(ib.mData as *const f32, len) };
+        let ch = ib.mNumberChannels as usize;
+        let src = unsafe { std::slice::from_raw_parts(ib.mData as *const f32, frames * ch) };
         let g = rt.gains.get(t);
         let mut tsq = 0f64;
-        for v in src.iter() {
-            tsq += (*v as f64) * (*v as f64);
+        for (k, d) in dst.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let (l, r) = if ch == 1 { (src[k], src[k]) } else { (src[k * ch], src[k * ch + 1]) };
+            if l.is_finite() {
+                tsq += (l as f64) * (l as f64);
+                d[0] += l * g;
+            }
+            if r.is_finite() {
+                tsq += (r as f64) * (r as f64);
+                d[1] += r * g;
+            }
         }
         rt.tap_acc[t] += tsq;
         rt.meters.tap_sumsq[t].store(rt.tap_acc[t].to_bits(), Ordering::Relaxed);
-        for (d, s) in dst.iter_mut().zip(src) {
-            if s.is_finite() {
-                *d += *s * g;
-            }
-        }
     }
     let spec_pre_on = rt.spectrum_pre_enabled.load(Ordering::Relaxed);
     let mut sin_l = 0f64;
@@ -650,6 +756,9 @@ unsafe extern "C-unwind" fn io_proc(
     }
     rt.chain.process_interleaved(dst);
     rt.fade.apply(rt.open.load(Ordering::Acquire), dst);
+    if rt.fade_out.apply(rt.closing.load(Ordering::Acquire), dst) {
+        rt.quiet.fetch_add(1, Ordering::Release);
+    }
     let gr_db = rt.chain.take_limiter_gr_db();
     let target_master = f32::from_bits(rt.master_gain_target.load(Ordering::Relaxed));
     if (rt.master_gain_cur - target_master).abs() > 1e-6 || (target_master - 1.0).abs() > 1e-6 {
@@ -669,11 +778,9 @@ unsafe extern "C-unwind" fn io_proc(
     let mut out_lp = 0f32;
     let mut out_rp = 0f32;
     for (f, pair) in dst.as_chunks::<2>().0.iter().enumerate() {
-        let base = f * out_ch;
         let l = pair[0];
         let r = pair[1];
-        dst_all[base] = l;
-        dst_all[base + 1] = r;
+        unsafe { layout.write(f, l, r) };
         if spec_on {
             let _ = rt.spec.push((l + r) * 0.5);
         }
@@ -713,13 +820,14 @@ unsafe extern "C-unwind" fn io_proc(
 
 impl Engine {
     pub fn start(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>]) -> Result<Engine, String> {
-        Self::start_with(output_uid, settings, apps, &[], true)
+        Self::start_with(output_uid, &|_| settings.clone(), apps, &[], true)
     }
 
     /// Starts fully (taps muting their sources, IO running) but outputs silence until
     /// `activate`, so a replacement can be built while the previous engine still plays.
     /// Processes in `bypass` are left out of every tap and play straight to the device.
-    pub fn start_gated(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>], bypass: &[u32]) -> Result<Engine, String> {
+    /// `settings` is called with the device sample rate once it is known.
+    pub fn start_gated(output_uid: Option<String>, settings: &dyn Fn(f64) -> EqSettings, apps: &[Vec<u32>], bypass: &[u32]) -> Result<Engine, String> {
         Self::start_with(output_uid, settings, apps, bypass, false)
     }
 
@@ -727,7 +835,7 @@ impl Engine {
         self.open.store(true, Ordering::Release);
     }
 
-    fn start_with(output_uid: Option<String>, settings: &EqSettings, apps: &[Vec<u32>], bypass: &[u32], open: bool) -> Result<Engine, String> {
+    fn start_with(output_uid: Option<String>, settings: &dyn Fn(f64) -> EqSettings, apps: &[Vec<u32>], bypass: &[u32], open: bool) -> Result<Engine, String> {
         let apps = &apps[..apps.len().min(MAX_APPS)];
         let output_uid = match output_uid {
             Some(u) => u,
@@ -801,10 +909,10 @@ impl Engine {
             let sample_rate = get_prop::<f64>(agg_id, kAudioDevicePropertyNominalSampleRate).unwrap_or(48_000.0);
             let device_rate = output_device.and_then(nominal_sample_rate);
             let mut chain = Chain::new(sample_rate);
-            chain.apply(settings);
+            chain.apply(&settings(sample_rate));
 
-            let (tx, rx) = rtrb::RingBuffer::<Box<EqSettings>>::new(64);
-            let (ret, reclaim) = rtrb::RingBuffer::<Box<EqSettings>>::new(64);
+            let (tx, rx) = rtrb::RingBuffer::<Box<ChainUpdate>>::new(64);
+            let (ret, reclaim) = rtrb::RingBuffer::<Box<ChainUpdate>>::new(128);
             let (proc_tx, proc_rx) = rtrb::RingBuffer::<(usize, Option<Box<dyn BlockProcessor>>)>::new(16);
             let (proc_ret, proc_reclaim) = rtrb::RingBuffer::<Option<Box<dyn BlockProcessor>>>::new(16);
             let meters = Arc::new(Meters::default());
@@ -818,6 +926,8 @@ impl Engine {
             let master_gain_target = Arc::new(AtomicU32::new(1.0f32.to_bits()));
             let master_gain_coeff = (1.0 - (-1.0 / (sample_rate * 0.015)).exp()) as f32;
             let open = Arc::new(AtomicBool::new(open));
+            let closing = Arc::new(AtomicBool::new(false));
+            let quiet = Arc::new(AtomicU32::new(0));
             let rt = Box::into_raw(Box::new(Rt {
                 chain,
                 rx,
@@ -837,6 +947,9 @@ impl Engine {
                 gains: gains.clone(),
                 open: open.clone(),
                 fade: Fade::new((sample_rate * FADE_IN_SECS) as u32),
+                closing: closing.clone(),
+                quiet: quiet.clone(),
+                fade_out: FadeOut::new((sample_rate * FADE_OUT_SECS) as u32),
                 ntaps: tap_ids.len(),
                 tap_acc: [0.0; MAX_APPS + 1],
                 in_sumsq: 0.0,
@@ -871,6 +984,7 @@ impl Engine {
                 rt,
                 tx,
                 reclaim,
+                builder: UpdateBuilder::new(sample_rate),
                 proc_tx,
                 proc_reclaim,
                 meters,
@@ -882,6 +996,8 @@ impl Engine {
                 lufs_enabled,
                 master_gain_target,
                 open,
+                closing,
+                quiet,
                 output_uid,
                 output_device,
                 device_rate,
@@ -896,8 +1012,26 @@ impl Engine {
     }
 
     pub fn set_settings(&mut self, s: EqSettings) -> Result<(), String> {
-        while self.reclaim.pop().is_ok() {}
-        self.tx.push(Box::new(s)).map_err(|_| "settings queue full".to_string())
+        while let Ok(u) = self.reclaim.pop() {
+            self.builder.recycle(u);
+        }
+        let u = self.builder.build(s);
+        self.tx.push(u).map_err(|rtrb::PushError::Full(u)| {
+            self.builder.recycle(u);
+            "settings queue full".to_string()
+        })
+    }
+
+    /// Ramps the output to silence and waits a couple of callbacks for it to reach the device.
+    fn fade_out(&self) {
+        if !self.open.load(Ordering::Acquire) {
+            return;
+        }
+        self.closing.store(true, Ordering::Release);
+        let deadline = Instant::now() + FADE_OUT_TIMEOUT;
+        while self.quiet.load(Ordering::Acquire) < QUIET_CALLBACKS && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub fn set_slot_gain(&self, slot: usize, gain: f32) {
@@ -958,6 +1092,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        self.fade_out();
         unsafe {
             AudioDeviceStop(self.agg_id, self.proc_id);
             AudioDeviceDestroyIOProcID(self.agg_id, self.proc_id);
@@ -1005,6 +1140,48 @@ mod tests {
         let mut buf = [1.0f32; 2];
         f.apply(true, &mut buf);
         assert_eq!(buf, [0.0, 0.0], "closing the gate restarts the ramp");
+    }
+
+    #[test]
+    fn fade_out_ramps_to_silence_only_when_closing() {
+        let mut f = FadeOut::new(2);
+        let mut buf = [1.0f32; 4];
+        assert!(!f.apply(false, &mut buf));
+        assert_eq!(buf, [1.0; 4]);
+        assert!(f.apply(true, &mut buf));
+        assert_eq!(buf, [1.0, 1.0, 0.5, 0.5]);
+        let mut buf = [1.0f32; 4];
+        assert!(f.apply(true, &mut buf));
+        assert_eq!(buf, [0.0; 4]);
+    }
+
+    fn buffer(data: &mut [f32], channels: u32) -> AudioBuffer {
+        AudioBuffer { mNumberChannels: channels, mDataByteSize: (data.len() * 4) as u32, mData: data.as_mut_ptr().cast() }
+    }
+
+    fn write_all(bufs: &[AudioBuffer], frames: &[(f32, f32)]) -> usize {
+        zero_buffers(bufs);
+        let layout = OutLayout::new(bufs).unwrap();
+        for (i, &(l, r)) in frames.iter().enumerate().take(layout.frames) {
+            unsafe { layout.write(i, l, r) };
+        }
+        layout.frames
+    }
+
+    #[test]
+    fn output_layouts_get_left_and_right_or_a_downmix() {
+        let frames = [(1.0, 0.5), (-1.0, 0.25)];
+        let mut quad = [9.0f32; 8];
+        assert_eq!(write_all(&[buffer(&mut quad, 4)], &frames), 2);
+        assert_eq!(quad, [1.0, 0.5, 0.0, 0.0, -1.0, 0.25, 0.0, 0.0]);
+        let (mut l, mut r) = ([9.0f32; 2], [9.0f32; 3]);
+        assert_eq!(write_all(&[buffer(&mut l, 1), buffer(&mut r, 1)], &frames), 2);
+        assert_eq!((l, r), ([1.0, -1.0], [0.5, 0.25, 0.0]));
+        let mut mono = [9.0f32; 2];
+        assert_eq!(write_all(&[buffer(&mut mono, 1)], &frames), 2);
+        assert_eq!(mono, [0.75, -0.375]);
+        assert!(OutLayout::new(&[buffer(&mut [], 0)]).is_none());
+        assert!(OutLayout::new(&[]).is_none());
     }
 
     #[test]

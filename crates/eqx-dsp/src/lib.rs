@@ -7,6 +7,7 @@ mod denormal;
 mod oversample;
 pub mod effects;
 pub mod spectrum;
+pub mod update;
 
 pub use biquad::{BandParams, BandRole, BiquadState, ChannelMode, Coeffs, FilterType};
 pub use effects::{
@@ -15,6 +16,9 @@ pub use effects::{
     WidenerParams,
 };
 pub use chain::{balance_gains, db_to_lin, Chain, Correction, CorrectionAdjust, EqSettings, Limiter, BASS_RANGE, MAX_BANDS, MAX_CORRECTION_BANDS, STRENGTH_RANGE, TILT_RANGE};
+pub use update::{ChainUpdate, UpdateBuilder};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod rt_tests;

@@ -160,6 +160,7 @@ fn bypass_is_transparent_and_settings_roundtrip_json() {
         solo_band: None,
         correction: None,
         graphic_compensation: false,
+        trim_db: 0.0,
     };
     let mut chain = Chain::new(SR);
     chain.apply(&s);
@@ -1141,6 +1142,16 @@ struct CountingAlloc;
 thread_local! {
     static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ALLOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FREES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Heap allocations, frees and reallocations made by this thread while `f` runs.
+pub(crate) fn heap_events(f: impl FnOnce()) -> usize {
+    let before = ALLOCS.with(|c| c.get()) + FREES.with(|c| c.get());
+    ARMED.with(|a| a.set(true));
+    f();
+    ARMED.with(|a| a.set(false));
+    ALLOCS.with(|c| c.get()) + FREES.with(|c| c.get()) - before
 }
 
 unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
@@ -1152,7 +1163,17 @@ unsafe impl std::alloc::GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        if ARMED.try_with(|a| a.get()).unwrap_or(false) {
+            let _ = FREES.try_with(|c| c.set(c.get() + 1));
+        }
         unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        if ARMED.try_with(|a| a.get()).unwrap_or(false) {
+            let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+        }
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
     }
 }
 

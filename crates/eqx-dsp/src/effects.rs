@@ -1308,7 +1308,10 @@ impl EffectState {
                 if !ir_same {
                     return false;
                 }
-                s.p = c.clone();
+                let ConvolverParams { enabled, mix, gain_db, ir_path: _, prepared: _ } = *c;
+                s.p.enabled = enabled;
+                s.p.mix = mix;
+                s.p.gain_db = gain_db;
                 true
             }
             (EffectState::Au, EffectSpec::AudioUnit(_)) => true,
@@ -1364,6 +1367,51 @@ impl EffectState {
             }
             _ => false,
         }
+    }
+
+    /// Clears all signal state in place without allocating or freeing: heap-backed states
+    /// zero their buffers, the rest are rebuilt from their parameters.
+    pub(crate) fn reset(&mut self, sr: f64) {
+        let spec = match self {
+            EffectState::Au => return,
+            EffectState::Reverb(s) => {
+                for c in s.combs_l.iter_mut().chain(s.combs_r.iter_mut()) {
+                    c.buf.fill(0.0);
+                    c.store = 0.0;
+                }
+                for a in s.allpass_l.iter_mut().chain(s.allpass_r.iter_mut()) {
+                    a.buf.fill(0.0);
+                }
+                s.pre_l.fill(0.0);
+                s.pre_r.fill(0.0);
+                s.wet_hp = Default::default();
+                s.wet_lp = Default::default();
+                return;
+            }
+            EffectState::StereoUtil(s) => {
+                s.dl.fill(0.0);
+                s.dr.fill(0.0);
+                return;
+            }
+            EffectState::Convolver(s) => {
+                if let Some(c) = s.conv.as_mut() {
+                    c.reset();
+                }
+                return;
+            }
+            EffectState::Compressor(s) => EffectSpec::Compressor(s.p),
+            EffectState::Bass(s) => EffectSpec::BassEnhancer(s.p),
+            EffectState::Crossfeed(s) => EffectSpec::Crossfeed(s.p),
+            EffectState::Widener(s) => EffectSpec::Widener(s.p),
+            EffectState::Exciter(s) => EffectSpec::Exciter(s.p),
+            EffectState::Tube(s) => EffectSpec::Tube(s.p),
+            EffectState::Loudness(s) => EffectSpec::Loudness(s.p),
+            EffectState::MagicBoost(s) => EffectSpec::MagicBoost(s.p),
+            EffectState::DeEsser(s) => EffectSpec::DeEsser(s.p),
+            EffectState::AutoGain(s) => EffectSpec::AutoGain(s.p),
+        };
+        let factor = if self.latency_samples() > 0 { Factor::X4 } else { Factor::X1 };
+        *self = Self::with_factor(&spec, sr, factor);
     }
 
     /// Delay of this effect's output relative to its input, in samples.
