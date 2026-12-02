@@ -30,12 +30,16 @@ pub enum Cmd {
     Status,
     /// Hear the original sound until turned off (not saved)
     Hold { state: Switch },
-    /// A/B compare: `a`/`b` plays a slot, `off` ends compare, `store a|b` saves the current sound into a slot
+    /// A/B compare: `a`/`b` plays a slot, `off` ends compare, `copy a|b` copies the current sound into a slot,
+    /// `with <preset>` loads a preset into the other slot and plays it
     Compare {
         #[arg(value_enum)]
         action: CompareAction,
-        #[arg(value_enum)]
-        slot: Option<SlotArg>,
+        /// Slot for `copy`, preset name for `with`
+        target: Vec<String>,
+        /// Preset kind for `with`: eq or fx
+        #[arg(long, value_enum, default_value_t = PresetKindArg::Eq)]
+        kind: PresetKindArg,
         /// Level-match: turn the louder slot down to the quieter one
         #[arg(long = "match", conflicts_with = "no_match")]
         match_loudness: bool,
@@ -313,7 +317,9 @@ pub enum CompareAction {
     A,
     B,
     Off,
-    Store,
+    #[value(alias = "store")]
+    Copy,
+    With,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -985,7 +991,7 @@ pub fn run(cli: Cli) -> i32 {
             let on = state == Switch::On;
             ctx.call(&Request::Hold { on }).map(|r| ctx.show(&r, |_| println!("{}", if on { "holding: playing the original sound" } else { "hold off" })))
         }
-        Cmd::Compare { action, slot, match_loudness, no_match } => compare(&mut ctx, action, slot, (match_loudness || no_match).then_some(match_loudness)),
+        Cmd::Compare { action, target, kind, match_loudness, no_match } => compare(&mut ctx, action, &target, kind.into(), (match_loudness || no_match).then_some(match_loudness)),
         Cmd::Watch => watch(ctx.json),
         Cmd::Preset(c) => preset(&mut ctx, c),
         Cmd::Eq(c) => eq(&mut ctx, c),
@@ -1389,19 +1395,37 @@ fn eq(ctx: &mut Ctx, c: EqCmd) -> Res {
     }
 }
 
-fn compare(ctx: &mut Ctx, action: CompareAction, slot: Option<SlotArg>, match_loudness: Option<bool>) -> Res {
-    let req = match (action, slot) {
-        (CompareAction::Store, Some(s)) => Request::CompareStore { slot: s.into() },
-        (CompareAction::Store, None) => return Err(Fail::Usage("compare store needs a slot: a or b".into())),
-        (_, Some(_)) => return Err(Fail::Usage("a slot is only taken by `compare store`".into())),
-        (CompareAction::A, None) => Request::Compare { slot: Some(Slot::A), match_loudness },
-        (CompareAction::B, None) => Request::Compare { slot: Some(Slot::B), match_loudness },
-        (CompareAction::Off, None) => Request::Compare { slot: None, match_loudness },
+fn compare(ctx: &mut Ctx, action: CompareAction, target: &[String], kind: PresetKind, match_loudness: Option<bool>) -> Res {
+    let slot = match (action, target) {
+        (CompareAction::Copy, [t]) => Some(match t.to_ascii_lowercase().as_str() {
+            "a" => Slot::A,
+            "b" => Slot::B,
+            _ => return Err(Fail::Usage("compare copy needs a slot: a or b".into())),
+        }),
+        (CompareAction::Copy, _) => return Err(Fail::Usage("compare copy needs a slot: a or b".into())),
+        (CompareAction::With, []) => return Err(Fail::Usage("compare with needs a preset name".into())),
+        (CompareAction::With, _) => None,
+        (_, []) => None,
+        _ => return Err(Fail::Usage("only `compare copy` and `compare with` take an argument".into())),
+    };
+    let req = match action {
+        CompareAction::Copy => Request::CompareStore { slot: slot.unwrap_or(Slot::A) },
+        CompareAction::With => {
+            let name = ctx.resolve_preset(&target.join(" "), kind)?;
+            match kind {
+                PresetKind::Eq => Request::CompareWith { eq: Some(name), fx: None },
+                PresetKind::Fx => Request::CompareWith { eq: None, fx: Some(name) },
+            }
+        }
+        CompareAction::A => Request::Compare { slot: Some(Slot::A), match_loudness },
+        CompareAction::B => Request::Compare { slot: Some(Slot::B), match_loudness },
+        CompareAction::Off => Request::Compare { slot: None, match_loudness },
     };
     let r = ctx.call(&req)?;
-    ctx.show(&r, |_| match (action, slot) {
-        (CompareAction::Store, Some(s)) => println!("stored the current sound in slot {}", slot_name(s.into())),
-        (CompareAction::Off, _) => println!("compare off"),
+    ctx.show(&r, |_| match action {
+        CompareAction::Copy => println!("copied the current sound to slot {}", slot_name(slot.unwrap_or(Slot::A))),
+        CompareAction::With => println!("playing {} in the other slot", target.join(" ")),
+        CompareAction::Off => println!("compare off"),
         _ => println!("playing slot {}", if action == CompareAction::A { "A" } else { "B" }),
     });
     Ok(())
@@ -2358,9 +2382,11 @@ mod tests {
     #[test]
     fn hold_compare_reset_and_watch_parse() {
         assert!(matches!(cmd(&["hold", "on"]), Cmd::Hold { state: Switch::On }));
-        assert!(matches!(cmd(&["compare", "a", "--match"]), Cmd::Compare { action: CompareAction::A, slot: None, match_loudness: true, no_match: false }));
+        assert!(matches!(cmd(&["compare", "a", "--match"]), Cmd::Compare { action: CompareAction::A, match_loudness: true, no_match: false, .. }));
         assert!(matches!(cmd(&["compare", "off"]), Cmd::Compare { action: CompareAction::Off, .. }));
-        assert!(matches!(cmd(&["compare", "store", "b"]), Cmd::Compare { action: CompareAction::Store, slot: Some(SlotArg::B), .. }));
+        assert!(matches!(cmd(&["compare", "copy", "b"]), Cmd::Compare { action: CompareAction::Copy, ref target, .. } if target == &["b"]));
+        assert!(matches!(cmd(&["compare", "store", "b"]), Cmd::Compare { action: CompareAction::Copy, .. }), "store stays an alias");
+        assert!(matches!(cmd(&["compare", "with", "Bass", "boost", "--kind", "fx"]), Cmd::Compare { action: CompareAction::With, kind: PresetKindArg::Fx, ref target, .. } if target.len() == 2));
         assert!(matches!(cmd(&["eq", "reset"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::Eq })));
         assert!(matches!(cmd(&["eq", "reset", "--scope", "all"]), Cmd::Eq(EqCmd::Reset { scope: ScopeArg::All })));
         assert!(matches!(cmd(&["watch", "--json"]), Cmd::Watch));

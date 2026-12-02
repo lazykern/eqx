@@ -1026,13 +1026,7 @@ fn compare(state: &mut DaemonState, slot: Option<Slot>, match_loudness: Option<b
     if let Some(m) = match_loudness {
         state.sync.match_loudness = m;
     }
-    let snapshot = CompareSnap {
-        settings: state.persisted.clone(),
-        eq_preset: state.eq_preset.clone(),
-        fx_preset: state.fx_preset.clone(),
-        eq: state.eq.clone(),
-        eq_preset_slots: state.eq_preset_slots.clone(),
-    };
+    let snapshot = compare_snap(state);
     let mut load = None;
     match (state.sync.compare, slot) {
         (_, None) => {
@@ -1064,18 +1058,51 @@ fn compare(state: &mut DaemonState, slot: Option<Slot>, match_loudness: Option<b
     finish_mode_change(state, b)
 }
 
-fn compare_store(state: &mut DaemonState, slot: Slot) -> Response {
-    if state.sync.compare == Some(slot) {
-        return Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() };
-    }
-    let b = before(state);
-    state.sync.slots[slot.index()] = Some(CompareSnap {
+fn compare_snap(state: &DaemonState) -> CompareSnap {
+    CompareSnap {
         settings: state.persisted.clone(),
         eq_preset: state.eq_preset.clone(),
         fx_preset: state.fx_preset.clone(),
         eq: state.eq.clone(),
         eq_preset_slots: state.eq_preset_slots.clone(),
-    });
+    }
+}
+
+/// Keeps the current sound in its slot (A when compare is off), switches to the other slot as a
+/// copy of it and loads the given presets there, so the preset is heard right away.
+fn compare_with(state: &mut DaemonState, eq: Option<String>, fx: Option<String>) -> Response {
+    if eq.is_none() && fx.is_none() {
+        return Response::err("compare with: name an EQ or effect preset");
+    }
+    if let Some(Err(e)) = eq.as_deref().map(presets::load_eq_preset) {
+        return Response::err(e);
+    }
+    if let Some(Err(e)) = fx.as_deref().map(presets::load_fx_preset) {
+        return Response::err(e);
+    }
+    let b = before(state);
+    let cur = state.sync.compare.unwrap_or(Slot::A);
+    state.sync.slots[cur.index()] = Some(compare_snap(state));
+    state.sync.slots[cur.other().index()] = None;
+    state.sync.compare = Some(cur.other());
+    commit(state, b);
+    let loads = eq.map(|name| (name, PresetKind::Eq)).into_iter().chain(fx.map(|name| (name, PresetKind::Fx)));
+    let mut r = Response::ok();
+    for (name, kind) in loads {
+        r = handle(Request::LoadPreset { name, kind }, state);
+        if !r.ok {
+            break;
+        }
+    }
+    r
+}
+
+fn compare_store(state: &mut DaemonState, slot: Slot) -> Response {
+    if state.sync.compare == Some(slot) {
+        return Response { ok: true, settings: Some(state.persisted.clone()), ..Default::default() };
+    }
+    let b = before(state);
+    state.sync.slots[slot.index()] = Some(compare_snap(state));
     finish_mode_change(state, b)
 }
 
@@ -2425,6 +2452,7 @@ fn handle_request(req: Request, state: &mut DaemonState) -> Response {
         Request::Hold { on } => set_hold(state, on),
         Request::Compare { slot, match_loudness } => compare(state, slot, match_loudness),
         Request::CompareStore { slot } => compare_store(state, slot),
+        Request::CompareWith { eq, fx } => compare_with(state, eq, fx),
         Request::Reset { scope } => reset(state, scope),
         Request::Status => {
             state.last_ui_activity = Instant::now();
@@ -3298,6 +3326,26 @@ mod tests {
         assert!(state.sync.slots.iter().all(Option::is_none));
         assert_eq!(state.persisted.bands, presets::sanitize(boosted()).bands, "ending compare keeps what was playing");
         assert_eq!(json(&state.settings), json(&state.persisted));
+    }
+
+    #[test]
+    fn compare_with_loads_the_preset_into_the_other_slot_and_plays_it() {
+        let flat = presets::graphic_10_flat();
+        let mut state = state_with(flat.clone());
+        assert!(!call(&mut state, serde_json::json!({"cmd":"compare_with"})).ok);
+        assert!(!call(&mut state, serde_json::json!({"cmd":"compare_with","eq":"No such preset"})).ok);
+        assert_eq!(state.sync.compare, None, "a bad name changes nothing");
+
+        assert!(call(&mut state, serde_json::json!({"cmd":"compare_with","eq":"Bass boost"})).ok);
+        assert_eq!(state.sync.compare, Some(Slot::B));
+        assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"));
+        assert_eq!(state.sync.slots[0].as_ref().unwrap().settings.bands, flat.bands, "the old sound waits in A");
+
+        assert!(call(&mut state, serde_json::json!({"cmd":"compare_with","fx":"Warm analog"})).ok);
+        assert_eq!(state.sync.compare, Some(Slot::A));
+        assert_eq!(state.fx_preset.as_deref(), Some("Warm analog"));
+        assert_eq!(state.eq_preset.as_deref(), Some("Bass boost"), "the copy keeps the slot's EQ");
+        assert_eq!(state.sync.slots[1].as_ref().unwrap().eq_preset.as_deref(), Some("Bass boost"));
     }
 
     #[test]

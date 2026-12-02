@@ -460,6 +460,17 @@ struct NormalRootView: View {
                                     }
                                 }
                                 Divider()
+                                Menu("Compare with") {
+                                    ForEach(store.presetLoadGroups(for: kind)) { group in
+                                        Section(group.id) {
+                                            ForEach(group.names, id: \.self) { name in
+                                                Button(name) {
+                                                    store.compareWith(eq: kind == .eq ? name : nil, fx: kind == .fx ? name : nil)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if kind == .eq {
                                     Button(store.resetActiveEqLabel) {
                                         store.resetActiveEq()

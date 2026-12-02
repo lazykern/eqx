@@ -90,6 +90,7 @@ final class EqxStore {
     var comparing = false
     var compareIsB = false
     var levelMatch = true
+    var compareTrimDb: Double?
     var holdBypass = false
     private var holdPressed = false
     private var activePresetName = ""
@@ -609,6 +610,7 @@ final class EqxStore {
         comparing = ev.compare != nil
         compareIsB = ev.compare == "b"
         levelMatch = ev.match_loudness
+        compareTrimDb = ev.compare != nil ? ev.compare_trim_db : nil
         applyHealth(engine: ev.engine, callsBypass: ev.calls_bypass, calls: ev.calls, deviceBypass: ev.device_bypass)
         if let d = ev.device_off { deviceOff = Set(d) }
         fallbackPreset = ev.fallback_preset
@@ -1123,6 +1125,18 @@ final class EqxStore {
     func copyCurrentToOtherSlot() {
         guard comparing else { return }
         sendCompare(["cmd": "compare_store", "slot": compareIsB ? "a" : "b"])
+    }
+
+    func compareWith(eq: String?, fx: String?) {
+        guard eq != nil || fx != nil else { return }
+        comparing = true
+        compareIsB = !compareIsB
+        sendCompare(["cmd": "compare_with", "eq": eq ?? NSNull(), "fx": fx ?? NSNull()])
+    }
+
+    var compareTrimLabel: String? {
+        guard comparing, levelMatch, let t = compareTrimDb, abs(t) >= 0.05 else { return nil }
+        return String(format: "%@%.1f dB matched", t < 0 ? "−" : "+", abs(t))
     }
 
     func setLevelMatch(_ on: Bool) {

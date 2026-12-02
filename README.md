@@ -19,7 +19,7 @@
 
 - **No driver.** Most system-wide EQs on macOS add a virtual audio device. eqx uses the process taps built into macOS 14.2, so your real output stays selected and nothing is installed into the audio system.
 - **Correction and taste are separate.** Headphone correction follows the output; presets change only your sound and never overwrite the correction.
-- **Fair comparisons.** A/B compare matches loudness, so the louder setting doesn't win just for being louder. Hold to hear the original at any time.
+- **Fair comparisons.** A/B compare matches loudness across the whole chain, effects included, so the louder setting doesn't win just for being louder. Hold to hear the original at any time.
 - **Scriptable.** A CLI, a terminal UI and a JSON socket API alongside the menu bar app. The daemon pushes state changes, so every client stays in sync.
 
 ## What it does
@@ -67,7 +67,7 @@ On first launch macOS asks once for **System Audio Recording** permission.
 - App Volume
 - Settings (accent colour, fallback presets, graphic compensation, calls passthrough, backup & restore, start at login)
 
-**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it, `h`/`l` set the strength, `[`/`]` the bass shelf, `{`/`}` the tilt, `K` keeps the headphones' own bass). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. In the graphic fader view `h`/`l` select and `j`/`k` adjust. `T` opens the EQ type picker (Simple, Graphic 10/15/31, Parametric; each keeps its own bands), `:eq <type>` and `:bands 10|15|31` pick one. `A` switches A/B compare (level-matched; `:compare off` ends it), `C` stores the current sound in the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
+**Terminal UI.** Run `eqx tui`. The full editor works from the keyboard or mouse, with a live spectrum and meters. Tabs: EQ, FX, Apps, Presets, and Headphones (outputs and headphone correction: search AutoEq with `/`, pick a saved correction with `c`, import a `ParametricEQ.txt` with `i`, Space turns it on or off, `dd` clears it, `h`/`l` set the strength, `[`/`]` the bass shelf, `{`/`}` the tilt, `K` keeps the headphones' own bass). Keys are the same across tabs: `j`/`k` select, `h`/`l` adjust (Shift for coarse steps), Enter types a value, Space toggles, `a` adds, `dd` deletes, `yy`/`Y` copy and paste, Ctrl-d/u scroll. In the graphic fader view `h`/`l` select and `j`/`k` adjust. `T` opens the EQ type picker (Simple, Graphic 10/15/31, Parametric; each keeps its own bands), `:eq <type>` and `:bands 10|15|31` pick one. `A` switches A/B compare (level-matched; `:compare off` ends it, `:compare with <preset>` loads a preset into the other slot), `C` copies the current sound to the other slot, and `O` holds the original until you press it again. `:` opens a fuzzy command palette and `?` lists every key for the current tab.
 
 ![Terminal UI](assets/tui.png)
 
@@ -76,7 +76,7 @@ On first launch macOS asks once for **System Audio Recording** permission.
 ```
 eqx on | off | toggle | status | watch
 eqx hold        on | off
-eqx compare     a | b | off | store a|b
+eqx compare     a | b | off | copy a|b | with <preset> [--kind eq|fx]
 eqx volume      [<dB|+dB|-dB|up|down|reset>]
 eqx meter       [--lufs] [--reset]
 eqx preset      list [--kind eq|fx] | load <name> [--kind eq|fx] | save <name> [--kind eq|fx] | rm <name> [--kind eq|fx]

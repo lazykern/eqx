@@ -138,6 +138,7 @@ pub fn apply_state(app: &mut App, ev: StateEvent) {
     app.hold = ev.hold;
     app.compare = ev.compare;
     app.match_loudness = ev.match_loudness;
+    app.compare_trim_db = ev.compare_trim_db;
     app.stored_slots = ev.stored_slots;
     app.engine = ev.engine;
     app.calls_bypass = ev.calls_bypass;
@@ -511,13 +512,33 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
         },
         Action::CopyToParametric => switch_eq(app, client, Request::CopyToParametric),
         Action::AbSwap => {
+            if let Some(q) = arg.strip_prefix("with ").map(str::trim) {
+                let find = |list: &[String]| {
+                    let ql = q.to_lowercase();
+                    list.iter().find(|n| n.to_lowercase() == ql).or_else(|| list.iter().find(|n| n.to_lowercase().contains(&ql))).cloned()
+                };
+                let req = match (find(&app.eq_presets), find(&app.fx_presets)) {
+                    (Some(eq), _) => Request::CompareWith { eq: Some(eq), fx: None },
+                    (None, Some(fx)) => Request::CompareWith { eq: None, fx: Some(fx) },
+                    (None, None) => {
+                        app.message = format!("no preset matches {q:?}");
+                        return false;
+                    }
+                };
+                if let Some(r) = report(app, client.call(&req)) {
+                    adopt_resp(app, &r);
+                    app.compare = Some(app.compare.map_or(Slot::B, Slot::other));
+                    app.message = format!("compare: slot {:?} plays {q}", app.compare.unwrap_or(Slot::B));
+                }
+                return false;
+            }
             let slot = match arg.to_ascii_lowercase().as_str() {
                 "" => Some(app.compare.map_or(Slot::B, Slot::other)),
                 "a" => Some(Slot::A),
                 "b" => Some(Slot::B),
                 "off" => None,
                 _ => {
-                    app.message = "usage: :compare [a|b|off]".into();
+                    app.message = "usage: :compare [a|b|off|with <preset>]".into();
                     return false;
                 }
             };
@@ -536,7 +557,7 @@ fn run(app: &mut App, client: &mut impl Api, action: Action, arg: &str, key: Key
                 if !app.stored_slots.contains(&slot) {
                     app.stored_slots.push(slot);
                 }
-                app.message = format!("stored the current sound in slot {slot:?}");
+                app.message = format!("copied the current sound to slot {slot:?}");
             }
         }
         Action::MatchLoudness => {

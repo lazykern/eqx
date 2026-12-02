@@ -30,6 +30,10 @@ struct MenuHeaderView: View {
                                     .font(.caption)
                                     .buttonStyle(.plain)
                                     .foregroundStyle(.secondary)
+                                    .help("End compare and keep the slot you're hearing")
+                            }
+                            if let trim = store.compareTrimLabel {
+                                Text(trim).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
                         } else {
                             let eq = store.eqPresetLabel

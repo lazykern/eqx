@@ -136,7 +136,11 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
                 spans.push(Span::styled(" · OFF", Style::default().fg(th.warn).add_modifier(Modifier::BOLD)));
             }
             if let Some(slot) = app.compare {
-                let m = if app.match_loudness { " matched" } else { "" };
+                let m = match app.compare_trim_db {
+                    Some(t) if app.match_loudness && t < -0.05 => format!(" matched {t:+.1} dB"),
+                    _ if app.match_loudness => " matched".into(),
+                    _ => String::new(),
+                };
                 spans.push(Span::styled(format!(" · A/B: {slot:?}{m}"), Style::default().fg(th.accent).add_modifier(Modifier::BOLD)));
             }
             if app.hold {

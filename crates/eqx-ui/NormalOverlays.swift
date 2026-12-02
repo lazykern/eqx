@@ -432,6 +432,8 @@ struct NormalCommandPalette: View {
                 store.stopComparing()
             })
             out.append(ActionItem(category: "Equalizer", label: "Copy \(slot) to \(other)", shortcut: "") { store.copyCurrentToOtherSlot() })
+            out.append(ActionItem(category: "Equalizer", label: "Keep A and stop comparing", shortcut: "") { store.stopComparing(keepB: false) })
+            out.append(ActionItem(category: "Equalizer", label: "Keep B and stop comparing", shortcut: "") { store.stopComparing(keepB: true) })
         }
         out.append(ActionItem(category: "Equalizer", label: store.levelMatch ? "Don't match loudness in A/B" : "Match loudness in A/B", shortcut: "") {
             store.setLevelMatch(!store.levelMatch)
@@ -489,6 +491,9 @@ struct NormalCommandPalette: View {
             out.append(ActionItem(category: "EQ preset", label: "Load EQ preset \(p)", shortcut: "") {
                 ui.requestLoadPreset(p, kind: .eq, store: store)
             })
+            out.append(ActionItem(category: "EQ preset", label: "Compare with EQ preset \(p)", shortcut: "") {
+                setPage(.sound); store.compareWith(eq: p, fx: nil)
+            })
             let inMb = store.isInMenubar(p, kind: .eq)
             out.append(ActionItem(
                 category: "EQ preset",
@@ -501,6 +506,9 @@ struct NormalCommandPalette: View {
         for p in (store.userPresetsList(for: .fx) + store.builtinPresetsList(for: .fx)) {
             out.append(ActionItem(category: "Effect preset", label: "Load effect preset \(p)", shortcut: "") {
                 ui.requestLoadPreset(p, kind: .fx, store: store)
+            })
+            out.append(ActionItem(category: "Effect preset", label: "Compare with effect preset \(p)", shortcut: "") {
+                store.compareWith(eq: nil, fx: p)
             })
             let inMb = store.isInMenubar(p, kind: .fx)
             out.append(ActionItem(

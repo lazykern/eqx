@@ -18,7 +18,11 @@ struct NormalSoundPage: View {
             subBar(inset: inset)
             Rectangle().fill(NormalColor.line).frame(height: 1)
 
-            infoBar(inset: inset)
+            if store.comparing {
+                NormalCompareBar(store: store, inset: inset)
+            } else {
+                infoBar(inset: inset)
+            }
             Rectangle().fill(NormalColor.line).frame(height: 1)
 
             GeometryReader { geo in
@@ -1464,5 +1468,95 @@ struct NormalParametricTable: View {
             }
         }
         .padding(.horizontal, inset)
+    }
+}
+
+struct NormalCompareBar: View {
+    @Bindable var store: EqxStore
+    var inset: CGFloat
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("A/B")
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.dim)
+            slotButton(b: false)
+            slotButton(b: true)
+            Text(playingSummary)
+                .font(NormalFont.body)
+                .foregroundStyle(NormalColor.mid)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let trim = store.compareTrimLabel {
+                Text(trim)
+                    .font(NormalFont.body)
+                    .foregroundStyle(NormalColor.accent())
+                    .lineLimit(1)
+                    .help("Level matching turns the louder slot down so loudness doesn't decide the comparison")
+            }
+            Spacer(minLength: 8)
+            NormalButton(title: "Swap", small: true, helpText: "Switch between A and B (⌘B)") {
+                store.toggleCompareSlot()
+            }
+            NormalButton(title: "Keep A", small: true, helpText: "End compare and keep slot A") {
+                store.stopComparing(keepB: false)
+            }
+            NormalButton(title: "Keep B", small: true, helpText: "End compare and keep slot B") {
+                store.stopComparing(keepB: true)
+            }
+            NormalMenuButton(small: true, helpText: "More compare options") {
+                Button("Copy \(slotName(store.compareIsB)) to \(slotName(!store.compareIsB))") {
+                    store.copyCurrentToOtherSlot()
+                }
+                Toggle("Match loudness", isOn: Binding(get: { store.levelMatch }, set: { store.setLevelMatch($0) }))
+                Divider()
+                compareWithMenu(kind: .eq, title: "Compare with EQ preset")
+                compareWithMenu(kind: .fx, title: "Compare with effect preset")
+            } label: {
+                Text("⋯").font(NormalFont.body)
+            }
+            .accessibilityLabel("More compare options")
+        }
+        .padding(.horizontal, inset)
+        .frame(height: 40)
+    }
+
+    private var playingSummary: String {
+        let eq = store.eqPresetLabel
+        let fx = store.fxPresetLabel
+        return "\(slotName(store.compareIsB)): \(eq) · \(fx)"
+    }
+
+    private func slotName(_ b: Bool) -> String { b ? "B" : "A" }
+
+    private func slotButton(b: Bool) -> some View {
+        let playing = store.compareIsB == b
+        return NormalButton(
+            title: slotName(b),
+            isOn: playing,
+            hasLed: true,
+            ledOn: playing,
+            small: true,
+            helpText: playing ? "Slot \(slotName(b)) is playing" : "Play slot \(slotName(b))"
+        ) {
+            store.selectCompareSlot(b: b)
+        }
+        .accessibilityLabel("Slot \(slotName(b))")
+        .accessibilityValue(playing ? "Playing" : "Stored")
+    }
+
+    @ViewBuilder
+    private func compareWithMenu(kind: PresetKind, title: String) -> some View {
+        Menu(title) {
+            ForEach(store.presetLoadGroups(for: kind)) { group in
+                Section(group.id) {
+                    ForEach(group.names, id: \.self) { name in
+                        Button(name) {
+                            store.compareWith(eq: kind == .eq ? name : nil, fx: kind == .fx ? name : nil)
+                        }
+                    }
+                }
+            }
+        }
     }
 }

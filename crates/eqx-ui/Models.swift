@@ -966,6 +966,7 @@ struct Status: Codable, Sendable {
     var rev: UInt64? = nil
     var hold: Bool? = nil
     var compare: String? = nil
+    var compare_trim_db: Double? = nil
     var engine: EngineHealth? = nil
     var calls_bypass: Bool? = nil
     var calls: [CallApp]? = nil
@@ -993,6 +994,7 @@ struct StateEvent: Decodable, Sendable {
     var fx_preset: String?
     var hold: Bool
     var compare: String?
+    var compare_trim_db: Double?
     var match_loudness: Bool
     var stored_slots: [String]
     var presets: [String]?

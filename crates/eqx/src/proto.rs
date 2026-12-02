@@ -194,6 +194,12 @@ pub enum Request {
         match_loudness: Option<bool>,
     },
     CompareStore { slot: Slot },
+    CompareWith {
+        #[serde(default)]
+        eq: Option<String>,
+        #[serde(default)]
+        fx: Option<String>,
+    },
     Reset {
         #[serde(default)]
         scope: ResetScope,
