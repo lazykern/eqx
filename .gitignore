@@ -1,2 +1,4 @@
 target/
 .sign/
+.build/
+.swiftpm/

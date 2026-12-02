@@ -563,11 +563,6 @@ fn local<T>(r: Result<T, String>) -> Res<T> {
     r.map_err(Fail::Local)
 }
 
-/// Finder and `open eqx.app` start the bundle's `eqx` with no arguments (or only `-psn_*`); that runs the daemon.
-pub fn is_bundle_launch(args: &[String], exe: &std::path::Path) -> bool {
-    args.iter().skip(1).all(|a| a.starts_with("-psn_")) && exe.to_string_lossy().contains(".app/Contents/MacOS/")
-}
-
 /// Rewrites the pre-clap `eqx ctl ...` and `eqx autoeq ...` forms into the current command tree.
 pub fn rewrite_legacy(args: Vec<String>) -> Vec<String> {
     let Some(first) = args.get(1) else { return args };
@@ -1703,18 +1698,6 @@ mod tests {
 
     fn cmd(args: &[&str]) -> Cmd {
         parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}")).cmd
-    }
-
-    #[test]
-    fn bundle_launch_detection() {
-        let app = std::path::Path::new("/Users/x/Applications/eqx.app/Contents/MacOS/eqx");
-        let bin = std::path::Path::new("/Users/x/.local/bin/eqx");
-        let a = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(is_bundle_launch(&a(&["eqx"]), app));
-        assert!(is_bundle_launch(&a(&["eqx", "-psn_0_12345"]), app));
-        assert!(!is_bundle_launch(&a(&["eqx", "status"]), app));
-        assert!(!is_bundle_launch(&a(&["eqx", "run", "--no-menubar"]), app));
-        assert!(!is_bundle_launch(&a(&["eqx"]), bin));
     }
 
     #[test]

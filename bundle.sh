@@ -65,7 +65,7 @@ done
 
 A=target/eqx.app
 CACHE=target/bundle-cache
-SWIFT_CACHE="$CACHE/swift-module-cache"
+SWIFTPM_SCRATCH="$CACHE/swiftpm"
 ICONSET="$CACHE/eqx.iconset"
 
 if [ "$DO_CLEAN" -eq 1 ]; then
@@ -73,26 +73,17 @@ if [ "$DO_CLEAN" -eq 1 ]; then
 fi
 
 rm -rf "$A"
-mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" "$SWIFT_CACHE"
+mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" "$SWIFTPM_SCRATCH"
 
 if [ "$MODE" = "dev" ]; then
   CARGO_PROFILE_FLAG=""
   CARGO_OUT_DIR="debug"
-  SWIFT_OPT_FLAG="-Onone"
+  SWIFT_CONF="debug"
 else
-  CARGO_PROFILE_FLAG="--release"
+  CARGO_PROFILE_FLAG="--release --locked"
   CARGO_OUT_DIR="release"
-  SWIFT_OPT_FLAG="-O"
+  SWIFT_CONF="release"
 fi
-
-swift_needs_rebuild() {
-  bin="$1"
-  [ ! -f "$bin" ] && return 0
-  for f in crates/eqx-ui/*.swift; do
-    [ "$f" -nt "$bin" ] && return 0
-  done
-  return 1
-}
 
 RUST_BINS=""
 SWIFT_BINS=""
@@ -104,28 +95,18 @@ for arch in $ARCHS; do
     *)      echo "unsupported arch: $arch" >&2; exit 2 ;;
   esac
 
-  ARCH_CACHE="$CACHE/$MODE/$arch"
-  mkdir -p "$ARCH_CACHE"
-  SWIFT_BIN="$ARCH_CACHE/eqx-ui"
-
-  SWIFT_PID=""
-  if swift_needs_rebuild "$SWIFT_BIN"; then
-    swiftc $SWIFT_OPT_FLAG -parse-as-library -target "$arch-apple-macosx14.2" \
-      -module-cache-path "$SWIFT_CACHE" \
-      -framework SwiftUI -framework AppKit -framework Foundation -framework Carbon \
-      -o "$SWIFT_BIN" crates/eqx-ui/*.swift &
-    SWIFT_PID=$!
-  fi
+  swift build --package-path crates/eqx-ui --scratch-path "$SWIFTPM_SCRATCH" \
+    -c "$SWIFT_CONF" --arch "$arch" -Xswiftc -target -Xswiftc "${arch}-apple-macosx14.2" &
+  SWIFT_PID=$!
 
   MACOSX_DEPLOYMENT_TARGET=14.2 cargo rustc -p eqx --bin eqx $CARGO_PROFILE_FLAG --target "$triple" -- \
     -C link-arg=-Wl,-sectcreate,__TEXT,__info_plist,crates/eqx/Info.plist
 
-  if [ -n "$SWIFT_PID" ]; then
-    wait "$SWIFT_PID"
-  fi
+  wait "$SWIFT_PID"
+  SWIFT_BIN_DIR="$(swift build --show-bin-path --package-path crates/eqx-ui --scratch-path "$SWIFTPM_SCRATCH" -c "$SWIFT_CONF" --arch "$arch")"
 
   RUST_BINS="$RUST_BINS target/$triple/$CARGO_OUT_DIR/eqx"
-  SWIFT_BINS="$SWIFT_BINS $SWIFT_BIN"
+  SWIFT_BINS="$SWIFT_BINS $SWIFT_BIN_DIR/eqx-ui"
 done
 
 # shellcheck disable=SC2086
@@ -183,7 +164,7 @@ fi
 VERSION=$(awk -F'"' '/^version *= *"/ { print $2; exit }' crates/eqx/Cargo.toml)
 cp crates/eqx/Info.plist "$A/Contents/Info.plist"
 /usr/libexec/PlistBuddy \
-  -c "Add :CFBundleExecutable string eqx" \
+  -c "Add :CFBundleExecutable string eqx-ui" \
   -c "Add :CFBundlePackageType string APPL" \
   -c "Add :LSUIElement bool true" \
   -c "Add :CFBundleIconFile string eqx" \
@@ -207,7 +188,7 @@ if [ -z "$EQX_SIGN_ID" ]; then
   fi
 fi
 
-codesign -s "$EQX_SIGN_ID" -f --identifier dev.lazykern.eqx.ui "$A/Contents/MacOS/eqx-ui"
+codesign -s "$EQX_SIGN_ID" -f --identifier dev.lazykern.eqx "$A/Contents/MacOS/eqx"
 codesign -s "$EQX_SIGN_ID" -f --identifier dev.lazykern.eqx "$A"
 echo "$A"
 
@@ -225,9 +206,8 @@ if [ "$DO_INSTALL" -eq 1 ]; then
   mkdir -p "$APP_DIR" "$BIN_DIR"
   rm -rf "$APP_DIR/eqx.app"
   cp -R "$A" "$APP_DIR/eqx.app"
-  rm -f "$BIN_DIR/eqx"
-  cp "$A/Contents/MacOS/eqx" "$BIN_DIR/eqx"
-  echo "installed $APP_DIR/eqx.app and $BIN_DIR/eqx"
+  ln -sf "$INSTALLED_EQX" "$BIN_DIR/eqx"
+  echo "installed $APP_DIR/eqx.app and linked $BIN_DIR/eqx"
 
   if [ "$WAS_RUNNING" -eq 1 ]; then
     "$INSTALLED_EQX" daemon start >/dev/null && echo "restarted eqx daemon"

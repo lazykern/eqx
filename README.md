@@ -46,9 +46,9 @@
 git clone https://github.com/lazykern/eqx
 cd eqx
 ./bundle.sh setup-sign       # optional: creates a local eqx-dev cert so macOS remembers audio permission
-./bundle.sh install          # builds and copies eqx.app to ~/Applications and the CLI to ~/.local/bin/eqx
+./bundle.sh install          # builds and installs eqx.app to ~/Applications and symlinks ~/.local/bin/eqx
 eqx autostart on             # start at login (optional)
-open -n ~/Applications/eqx.app --args run
+open ~/Applications/eqx.app
 ```
 
 On first launch macOS asks once for **System Audio Recording** permission.

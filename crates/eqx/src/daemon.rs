@@ -451,17 +451,6 @@ fn spawn_daemon_process(no_menubar: bool, open_window: bool) -> Result<std::proc
         .map_err(|e| format!("failed to start eqx daemon: {e}"))
 }
 
-/// Starts from `eqx.app` (Finder / Spotlight): detaches the daemon if needed, or asks the running UI to open its window, then exits so LaunchServices can re-deliver future opens.
-pub fn run_bundle() -> i32 {
-    if UnixStream::connect(socket_path()).is_ok() && !replace_outdated_daemon() {
-        return crate::launch_ui(&[]);
-    }
-    match spawn_daemon_process(false, true) {
-        Ok(_) => 0,
-        Err(_) => run_impl(false, true),
-    }
-}
-
 /// Starts the daemon detached in the background and waits until its socket accepts connections.
 /// Returns `Ok(true)` if started, or `Ok(false)` if a current daemon was already running.
 pub fn start_background(no_menubar: bool) -> Result<bool, String> {

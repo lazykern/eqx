@@ -39,53 +39,76 @@ enum PinnedPresets {
 enum DaemonLauncher {
     /// True when this process already shows the menu bar icon, so the daemon must not spawn another one.
     @MainActor static var ownsMenuBar = false
-    /// Kept true when the user explicitly stops the engine from Settings so the managed UI stays open.
+    /// Kept true when the user explicitly stops or restarts the engine so the managed UI stays open.
     @MainActor static var keepAliveOnDaemonStop = false
     @MainActor private static var lastLaunch = Date.distantPast
 
-    /// Starts this bundle's `eqx run`. A daemon from an older protocol already running is asked to
-    /// quit by the new one, which takes over. When this app is the old daemon's managed menu bar
-    /// app it goes away with it, so the new daemon brings its own.
+    private static func eqxExecutable() -> URL? {
+        var candidates: [URL] = []
+        if let sibling = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("eqx") {
+            candidates.append(sibling)
+        }
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        candidates.append(URL(fileURLWithPath: home).appendingPathComponent("Applications/eqx.app/Contents/MacOS/eqx"))
+        candidates.append(URL(fileURLWithPath: "/Applications/eqx.app/Contents/MacOS/eqx"))
+        candidates.append(URL(fileURLWithPath: home).appendingPathComponent(".local/bin/eqx"))
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    @MainActor static func startIfNeeded(store: EqxStore) {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        let sock = URL(fileURLWithPath: home).appendingPathComponent(".config/eqx/eqx.sock").path
+        if FileManager.default.fileExists(atPath: sock) {
+            // Let store.connect() attach; if stale, user or daemon start handles it.
+            return
+        }
+        start(store: store)
+    }
+
+    /// Restarts the daemon without spawning a duplicate menu bar icon.
     @MainActor static func restart(store: EqxStore) {
         lastLaunch = .distantPast
+        keepAliveOnDaemonStop = true
         store.message = "Restarting eqx…"
-        start(store: store, menuBar: CommandLine.arguments.contains("--managed") || !ownsMenuBar)
+        runDaemonCommand(["daemon", "restart", "--no-menubar"], store: store)
     }
 
     @MainActor static func start(store: EqxStore) {
-        start(store: store, menuBar: !ownsMenuBar)
+        let args = ownsMenuBar ? ["daemon", "start", "--no-menubar"] : ["daemon", "start"]
+        runDaemonCommand(args, store: store)
     }
 
-    @MainActor private static func start(store: EqxStore, menuBar: Bool) {
+    @MainActor private static func runDaemonCommand(_ args: [String], store: EqxStore) {
         guard Date().timeIntervalSince(lastLaunch) > 3 else { return }
         lastLaunch = Date()
-        let args = menuBar ? ["run"] : ["run", "--no-menubar"]
-        let bundle = Bundle.main.bundleURL
-        if bundle.pathExtension == "app" {
-            let config = NSWorkspace.OpenConfiguration()
-            config.createsNewApplicationInstance = true
-            config.activates = false
-            config.arguments = args
-            NSWorkspace.shared.openApplication(at: bundle, configuration: config) { _, error in
+        guard let exe = eqxExecutable() else {
+            store.message = "Could not find the eqx binary. Run `eqx daemon start` in Terminal."
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let p = Process()
+            p.executableURL = exe
+            p.arguments = args
+            let errPipe = Pipe()
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = errPipe
+            do {
+                try p.run()
+                p.waitUntilExit()
+                let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 DispatchQueue.main.async {
-                    if let error { store.message = "Could not start eqx: \(error.localizedDescription)" } else { store.refreshAll() }
+                    if p.terminationStatus != 0 {
+                        store.message = errText.isEmpty ? "Could not start eqx (exit \(p.terminationStatus))" : errText
+                    } else {
+                        store.refreshAll()
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    store.message = "Could not start eqx: \(error.localizedDescription)"
                 }
             }
-            return
-        }
-        let exe = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("eqx")
-        guard let exe, FileManager.default.isExecutableFile(atPath: exe.path) else {
-            store.message = "Could not find the eqx binary. Run `eqx run` in Terminal."
-            return
-        }
-        let p = Process()
-        p.executableURL = exe
-        p.arguments = args
-        do {
-            try p.run()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { store.refreshAll() }
-        } catch {
-            store.message = "Could not start eqx: \(error.localizedDescription)"
         }
     }
 }

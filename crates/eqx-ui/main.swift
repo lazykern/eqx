@@ -128,6 +128,9 @@ final class EqxUiApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         }
         store.connect()
         DaemonLauncher.ownsMenuBar = true
+        if !managed {
+            DaemonLauncher.startIfNeeded(store: store)
+        }
         installStatusItem()
         let mods = UInt32(cmdKey | optionKey | controlKey)
         hotKeys = GlobalHotKeys([

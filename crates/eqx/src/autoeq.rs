@@ -46,8 +46,12 @@ pub fn entry_url(e: &Entry) -> Option<String> {
     Some(format!("{BASE}/{}/{last}%20ParametricEQ.txt", e.path))
 }
 
+fn fetch_with(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    agent.get(url).call().map_err(|e| format!("fetch {url}: {e}"))?.body_mut().read_to_string().map_err(|e| format!("fetch {url}: {e}"))
+}
+
 fn fetch(url: &str) -> Result<String, String> {
-    AGENT.get(url).call().map_err(|e| format!("fetch {url}: {e}"))?.body_mut().read_to_string().map_err(|e| format!("fetch {url}: {e}"))
+    fetch_with(&AGENT, url)
 }
 
 pub fn fetch_index_cached() -> Result<Vec<Entry>, String> {
