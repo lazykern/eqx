@@ -636,7 +636,85 @@ struct TeMarquee: View {
     }
 }
 
-// MARK: - Interactive Value Control (Drag / Scroll / Double-click reset / Click or Enter to type / 0 reset)
+// MARK: - Interactive Value Control (Drag / Scroll / Click to type / Option-click or menu to reset)
+
+private struct TeSelectAllTextField: NSViewRepresentable {
+    @Binding var text: String
+    var font: NSFont
+    var onCommit: () -> Void
+    var onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let tf = NSTextField()
+        tf.isBordered = false
+        tf.drawsBackground = false
+        tf.focusRingType = .none
+        tf.font = font
+        tf.textColor = NSColor(TeColor.text)
+        tf.alignment = .left
+        tf.lineBreakMode = .byTruncatingHead
+        tf.delegate = context.coordinator
+        tf.stringValue = text
+        DispatchQueue.main.async {
+            if let win = tf.window, win.firstResponder !== tf.currentEditor() {
+                win.makeFirstResponder(tf)
+                tf.selectText(nil)
+            }
+        }
+        return tf
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.currentEditor() == nil && nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: TeSelectAllTextField
+        private var finished = false
+
+        init(_ parent: TeSelectAllTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let tf = obj.object as? NSTextField else { return }
+            parent.text = tf.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                guard !finished else { return true }
+                finished = true
+                parent.text = (control as? NSTextField)?.stringValue ?? parent.text
+                parent.onCommit()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                guard !finished else { return true }
+                finished = true
+                parent.onCancel()
+                return true
+            }
+            return false
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            guard !finished else { return }
+            finished = true
+            if let tf = obj.object as? NSTextField {
+                parent.text = tf.stringValue
+            }
+            parent.onCommit()
+        }
+    }
+}
 
 struct TeValueControl: View {
     var displayText: String
@@ -652,35 +730,35 @@ struct TeValueControl: View {
     @State private var editing = false
     @State private var draft = ""
     @State private var dragging = false
+    @State private var hovering = false
     @State private var accumDy: CGFloat = 0
-    @State private var clickPendingTask: Task<Void, Never>? = nil
-    @FocusState private var textFocused: Bool
 
     var body: some View {
         ZStack(alignment: .leading) {
             if editing {
-                TextField("", text: $draft)
-                    .textFieldStyle(.plain)
-                    .font(TeFont.body)
-                    .foregroundStyle(TeColor.text)
-                    .focused($textFocused)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .frame(minWidth: 88, maxWidth: 130)
-                    .background(TeColor.canvas)
-                    .overlay(Rectangle().strokeBorder(TeColor.accent(), lineWidth: 1))
-                    .onSubmit { commitEdit() }
-                    .onExitCommand { cancelEdit() }
-                    .onChange(of: textFocused) { _, f in
-                        if !f && editing { commitEdit() }
-                    }
+                TeSelectAllTextField(
+                    text: $draft,
+                    font: TeFont.nsFont(size: 11),
+                    onCommit: { commitEdit() },
+                    onCancel: { cancelEdit() }
+                )
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
+                .frame(minWidth: 48, maxWidth: 104, alignment: .leading)
+                .background(TeColor.canvas)
+                .overlay(Rectangle().strokeBorder(TeColor.accent(), lineWidth: 1))
             } else {
                 Text(displayText)
                     .font(font)
                     .foregroundStyle(disabled ? TeColor.dim : color)
                     .lineLimit(1)
                     .fixedSize()
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(hovering && !disabled ? TeColor.sel : Color.clear)
+                    .overlay(Rectangle().strokeBorder(hovering && !disabled ? TeColor.faint : Color.clear, lineWidth: 1))
                     .contentShape(Rectangle())
+                    .onHover { hovering = $0 }
                     .modifier(ScrollWheelModifier { dy in
                         guard !disabled else { return }
                         onBeginUndo()
@@ -692,7 +770,6 @@ struct TeValueControl: View {
                                 guard !disabled else { return }
                                 if !dragging && abs(value.translation.height) > 2 {
                                     dragging = true
-                                    clickPendingTask?.cancel()
                                     onBeginUndo()
                                 }
                                 if dragging {
@@ -710,34 +787,35 @@ struct TeValueControl: View {
                                 dragging = false
                                 accumDy = 0
                                 if !wasDrag {
-                                    clickPendingTask?.cancel()
-                                    clickPendingTask = Task {
-                                        try? await Task.sleep(for: .milliseconds(250))
-                                        if !Task.isCancelled { beginEdit() }
+                                    if NSEvent.modifierFlags.contains(.option) {
+                                        onBeginUndo()
+                                        onReset()
+                                    } else {
+                                        beginEdit()
                                     }
                                 }
                             }
                     )
-                    .simultaneousGesture(
-                        TapGesture(count: 2).onEnded {
-                            guard !disabled else { return }
-                            clickPendingTask?.cancel()
+                    .contextMenu {
+                        Button("Edit Value") { beginEdit() }
+                        Button("Reset to Default") {
                             onBeginUndo()
                             onReset()
                         }
-                    )
-                    .help("Drag or scroll to change\nDouble-click to reset\nClick to type a value")
+                    }
+                    .help("Click to type · Drag or scroll to change · ⌥-click to reset")
             }
         }
     }
 
     private func beginEdit() {
+        guard !disabled else { return }
         draft = editInitialText
         editing = true
-        Task { textFocused = true }
     }
 
     private func commitEdit() {
+        guard editing else { return }
         editing = false
         if let v = TeFormat.parseNumber(draft) {
             onBeginUndo()

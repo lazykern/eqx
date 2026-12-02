@@ -59,6 +59,18 @@ final class EqxStore {
     var fxPreset: String? = nil
     var graphicCompensated = false
     var graphicGains: [Double] = []
+    /// Live-adjusted compensated gains so the graph responds smoothly during continuous slider drags
+    /// before the daemon's next status frame arrives.
+    var effectiveGraphicGains: [Double] {
+        let bands = settings.bands
+        guard graphicGains.count == bands.count else { return graphicGains }
+        guard let daemonBands = daemonSettings?.bands, daemonBands.count == bands.count else {
+            return graphicGains
+        }
+        return zip(graphicGains, zip(bands, daemonBands)).map { g, pair in
+            g + (pair.0.gain_db - pair.1.gain_db)
+        }
+    }
     private(set) var daemonProto: UInt32 = EqxStore.expectedProto
     private var lastGraphic: EqType = .graphic10
     private var pendingEq: EqSnapshot? = nil
@@ -1797,12 +1809,13 @@ enum BuiltinPresets {
         "Rumble cut", "Less boxy", "Softer highs",
     ]
     static let fxBuiltins = [
-        "Small speakers", "Podcast and voice", "Late night",
+        "None", "Small speakers", "Podcast and voice", "Late night",
         "Warm analog", "Room space", "Cinema", "Punch and sparkle",
     ]
     static func describe(_ name: String) -> String? {
         switch name {
         case "Flat": return "No change"
+        case "None": return "No effects"
         case "Bass boost": return "More low end"
         case "Bass reduction": return "Less boom without boosting the highs"
         case "Treble boost": return "More detail and air"
@@ -1835,6 +1848,7 @@ enum BuiltinPresets {
     static func typeNote(_ name: String, kind: PresetKind) -> String? {
         if kind == .fx {
             switch name {
+            case "None": return "No effects"
             case "Small speakers", "Late night", "Warm analog", "Room space", "Punch and sparkle": return "2 effects"
             case "Podcast and voice", "Cinema": return "3 effects"
             default: return nil

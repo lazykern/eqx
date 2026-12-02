@@ -29,7 +29,7 @@ struct TeSoundPage: View {
                         VStack(spacing: 0) {
                             TeEqGraphView(store: store, ui: ui, dbRange: ui.dbRange, interactive: true, showGrid: showGrid, narrow: narrow, inset: inset)
                                 .frame(height: gh)
-                            TeParametricTable(store: store, narrow: narrow, inset: inset)
+                            TeParametricTable(store: store, dbRange: ui.dbRange, narrow: narrow, inset: inset)
                                 .frame(height: avail - gh)
                         }
                     } else {
@@ -243,10 +243,10 @@ struct TeEqGraphView: View {
 
     @State private var hoveredBandIndex: Int? = nil
     @State private var draggingIndex: Int? = nil
+    @State private var dragStart: (freq: Double, gain: Double, point: CGPoint)? = nil
 
     private let gutterW: CGFloat = 52
     private let axisH: CGFloat = 24
-    private let nPts = 200
     private let frequencies: [Double] = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
     private let axisLabels: [Double] = [50, 100, 200, 500, 1000, 2000, 5000, 10000]
 
@@ -267,10 +267,10 @@ struct TeEqGraphView: View {
         Double(h / 2.0 - y) / Double(max(1, h / 2.0 - 18.0)) * dbRange
     }
 
-    private func curvePoints(bands: [BandParams]) -> [Double] {
+    private func curvePoints(bands: [BandParams], count: Int) -> [Double] {
         let active = bands.filter(\.enabled)
-        return (0..<nPts).map { i in
-            let f = 20.0 * pow(1000.0, Double(i) / Double(nPts - 1))
+        return (0..<count).map { i in
+            let f = 20.0 * pow(1000.0, Double(i) / Double(max(count - 1, 1)))
             return active.reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: f, sampleRate: store.sampleRate) }
         }
     }
@@ -279,10 +279,12 @@ struct TeEqGraphView: View {
         let bands = store.settings.bands
         if store.eqType.graphicCount != nil,
            store.settings.graphic_compensation,
-           store.graphicCompensated,
-           store.graphicGains.count == bands.count {
-            return zip(bands, store.graphicGains).map { b, g in
-                var copy = b; copy.gain_db = g; return copy
+           store.graphicCompensated {
+            let gains = store.effectiveGraphicGains
+            if gains.count == bands.count {
+                return zip(bands, gains).map { b, g in
+                    var copy = b; copy.gain_db = g; return copy
+                }
             }
         }
         if let soloIdx = store.settings.solo_band, soloIdx >= 0, soloIdx < bands.count {
@@ -434,9 +436,11 @@ struct TeEqGraphView: View {
             }
         }
 
+        let nPts = max(512, Int(w.rounded()))
+
         // Dashed headphone correction overlay
         if let corr = store.settings.activeCorrection {
-            let pts = curvePoints(bands: corr.effectiveBands)
+            let pts = curvePoints(bands: corr.effectiveBands, count: nPts)
             var cp = Path()
             for (i, g) in pts.enumerated() {
                 let pt = CGPoint(x: CGFloat(i) / CGFloat(nPts - 1) * w, y: yOf(g.clamped(to: -dbRange * 1.25...dbRange * 1.25), h))
@@ -447,7 +451,7 @@ struct TeEqGraphView: View {
 
         // Main EQ curve
         let eqBypassed = bypass || store.settings.eq_bypass
-        let mainPts = eqBypassed ? Array(repeating: 0.0, count: nPts) : curvePoints(bands: effectiveEqCurveBands())
+        let mainPts = eqBypassed ? Array(repeating: 0.0, count: nPts) : curvePoints(bands: effectiveEqCurveBands(), count: nPts)
         var line = Path()
         for (i, g) in mainPts.enumerated() {
             let pt = CGPoint(x: CGFloat(i) / CGFloat(nPts - 1) * w, y: yOf(g.clamped(to: -dbRange * 1.25...dbRange * 1.25), h))
@@ -520,16 +524,36 @@ struct TeEqGraphView: View {
             .onHover { inside in
                 hoveredBandIndex = inside ? idx : (hoveredBandIndex == idx ? nil : hoveredBandIndex)
             }
+            .onScrollWheel { dy in
+                store.selectedBandIndex = idx
+                store.beginUndoGroup()
+                store.mutate({ s in
+                    guard idx < s.bands.count else { return }
+                    s.bands[idx].q = ((s.bands[idx].q * pow(1.04, dy)) * 100.0).rounded() / 100.0
+                    s.bands[idx].q = s.bands[idx].q.clamped(to: 0.1...18.0)
+                }, recordUndo: false)
+            }
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("plot"))
                     .onChanged { value in
-                        if draggingIndex != idx {
-                            draggingIndex = idx
+                        if dragStart == nil {
                             store.selectedBandIndex = idx
+                            dragStart = (b.freq, b.gain_db, value.startLocation)
+                        }
+                        guard let start = dragStart else { return }
+                        let moved = hypot(value.location.x - start.point.x, value.location.y - start.point.y)
+                        if draggingIndex != idx {
+                            guard moved > 1.5 else { return }
+                            draggingIndex = idx
                             store.beginUndoGroup()
                         }
-                        let newFreq = fOf(value.location.x, pw).clamped(to: 20...20000)
-                        let newGain = b.kind.hasGain ? (gOf(value.location.y, ph) * 10.0).rounded() / 10.0 : b.gain_db
+                        let fine = NSEvent.modifierFlags.contains(.option) ? 0.2 : 1.0
+                        let dx = (value.location.x - start.point.x) * fine
+                        let dy = (value.location.y - start.point.y) * fine
+                        let newFreq = fOf(xOf(start.freq, pw) + dx, pw).clamped(to: 20...20000)
+                        let span = Double(max(1, ph / 2.0 - 18.0))
+                        let rawGain = start.gain - Double(dy) / span * dbRange
+                        let newGain = b.kind.hasGain ? (rawGain * 10.0).rounded() / 10.0 : b.gain_db
                         let clampedGain = newGain.clamped(to: -dbRange...dbRange)
                         store.mutate({ s in
                             guard idx < s.bands.count else { return }
@@ -539,6 +563,7 @@ struct TeEqGraphView: View {
                     }
                     .onEnded { _ in
                         draggingIndex = nil
+                        dragStart = nil
                     }
             )
             .simultaneousGesture(
@@ -550,7 +575,7 @@ struct TeEqGraphView: View {
                     }
                 }
             )
-            .help("Drag to move\nDouble-click to set gain to 0 dB")
+            .help("Drag to move · Scroll for Q · ⌥-drag for fine control\nDouble-click to set gain to 0 dB")
 
             if rawY < 13 || rawY > ph - 13 {
                 Text(TeFormat.db(b.gain_db))
@@ -753,40 +778,80 @@ struct TeGraphicBars: View {
                 let sel = idx == ui.selectedGraphicIndex
                 let hover = idx == hoveredIdx
                 let showVal = n != 31 || sel || hover
-                let showLabel = idx % every == 0 || sel
+                let showLabel = idx % every == 0 || sel || hover
                 let actualCurve: Double = {
                     guard tot else { return g }
                     return bands.filter(\.enabled).reduce(0.0) { $0 + BiquadEval.magnitudeDb(band: $1, freq: b.freq, sampleRate: store.sampleRate) }
                 }()
                 let diff = abs(actualCurve - g)
+                let barH = CGFloat(half * 2) * (sh + 2.0) + 2.0
 
                 VStack(spacing: 0) {
                     Text(n == 10 ? TeFormat.db(g) : TeFormat.db(g, unit: false))
                         .font(TeFont.body)
                         .foregroundStyle(sel ? TeColor.param(.green) : TeColor.text)
                         .lineLimit(1)
+                        .fixedSize(horizontal: n == 31 && (hover || sel), vertical: false)
+                        .padding(.horizontal, hover && n == 31 ? 3 : 0)
+                        .background(hover && n == 31 ? TeColor.canvas : Color.clear)
                         .frame(height: 20)
                         .opacity(showVal ? 1 : 0)
 
-                    VStack(spacing: 2) {
-                        ForEach((-half...half).reversed(), id: \.self) { s in
-                            if s == 0 {
-                                Rectangle().fill(Color(hex: 0x55555B)).frame(width: fw, height: 2)
-                            } else {
-                                let gq = Int((g / step).rounded())
-                                let lit = (g > 0 && s > 0 && s <= gq) || (g < 0 && s < 0 && s >= gq)
-                                Rectangle()
-                                    .fill(lit ? (sel ? TeColor.param(.green) : TeColor.text) : TeColor.meterOff)
-                                    .frame(width: fw, height: sh)
+                    GeometryReader { barGeo in
+                        VStack(spacing: 2) {
+                            ForEach((-half...half).reversed(), id: \.self) { s in
+                                if s == 0 {
+                                    Rectangle().fill(Color(hex: 0x55555B)).frame(width: fw, height: 2)
+                                } else {
+                                    let gq = Int((g / step).rounded())
+                                    let lit = (g > 0 && s > 0 && s <= gq) || (g < 0 && s < 0 && s >= gq)
+                                    Rectangle()
+                                        .fill(lit ? (sel ? TeColor.param(.green) : TeColor.text) : TeColor.meterOff)
+                                        .frame(width: fw, height: sh)
+                                }
                             }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    if !dragStartSet {
+                                        dragStartSet = true
+                                        ui.selectedGraphicIndex = idx
+                                        store.beginUndoGroup()
+                                    }
+                                    if abs(value.translation.width) > 14 {
+                                        ui.showLockedHint()
+                                    }
+                                    let mid = barGeo.size.height / 2.0
+                                    let halfPx = max(20.0, barH / 2.0)
+                                    let rawGain = ((mid - value.location.y) / halfPx * 12.0 * 2.0).rounded() / 2.0
+                                    let clamped = rawGain.clamped(to: -12...12)
+                                    store.mutate({ s in
+                                        if idx < s.bands.count { s.bands[idx].gain_db = clamped }
+                                    }, recordUndo: false)
+                                }
+                                .onEnded { _ in dragStartSet = false }
+                        )
+                        .simultaneousGesture(
+                            TapGesture(count: 2).onEnded {
+                                ui.selectedGraphicIndex = idx
+                                store.mutate { s in
+                                    if idx < s.bands.count { s.bands[idx].gain_db = 0.0 }
+                                }
+                            }
+                        )
                     }
-                    .frame(maxHeight: .infinity, alignment: .center)
+                    .frame(maxHeight: .infinity)
 
                     Text(n == 10 ? TeFormat.hz(b.freq) : TeFormat.hzShort(b.freq))
                         .font(TeFont.body)
                         .foregroundStyle(sel ? TeColor.param(.blue) : TeColor.mid)
                         .lineLimit(1)
+                        .fixedSize(horizontal: n == 31 && (hover || sel), vertical: false)
+                        .padding(.horizontal, hover && n == 31 ? 3 : 0)
+                        .background(hover && n == 31 ? TeColor.canvas : Color.clear)
                         .padding(.top, 6)
                         .frame(height: 20)
                         .opacity(showLabel ? 1 : 0)
@@ -809,37 +874,10 @@ struct TeGraphicBars: View {
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
+                .zIndex(hover ? 10 : (sel ? 5 : 0))
                 .onHover { inside in hoveredIdx = inside ? idx : (hoveredIdx == idx ? nil : hoveredIdx) }
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            if !dragStartSet {
-                                dragStartSet = true
-                                ui.selectedGraphicIndex = idx
-                                store.beginUndoGroup()
-                            }
-                            if abs(value.translation.width) > 14 {
-                                ui.showLockedHint()
-                            }
-                            let mid = height / 2.0
-                            let halfPx = max(30.0, height / 2.0 - 34.0)
-                            let rawGain = ((mid - value.location.y) / halfPx * 12.0 * 2.0).rounded() / 2.0
-                            let clamped = rawGain.clamped(to: -12...12)
-                            store.mutate({ s in
-                                if idx < s.bands.count { s.bands[idx].gain_db = clamped }
-                            }, recordUndo: false)
-                        }
-                        .onEnded { _ in dragStartSet = false }
-                )
-                .simultaneousGesture(
-                    TapGesture(count: 2).onEnded {
-                        ui.selectedGraphicIndex = idx
-                        store.mutate { s in
-                            if idx < s.bands.count { s.bands[idx].gain_db = 0.0 }
-                        }
-                    }
-                )
-                .help("\(TeFormat.hz(b.freq))\nDrag to change\nDouble-click to reset")
+                .onTapGesture { ui.selectedGraphicIndex = idx }
+                .help("\(TeFormat.hz(b.freq))  \(TeFormat.db(g))\nDrag bar to change\nDouble-click bar to reset")
             }
         }
         .padding(.horizontal, inset)
@@ -1121,6 +1159,7 @@ struct TeParametricInspector: View {
 
 struct TeParametricTable: View {
     @Bindable var store: EqxStore
+    var dbRange: Double = 12.0
     var narrow: Bool
     var inset: CGFloat
 
@@ -1160,9 +1199,10 @@ struct TeParametricTable: View {
                                 }
                             } label: {
                                 TeLed(on: b.enabled)
+                                    .frame(width: narrow ? 26 : 34, height: 26, alignment: .leading)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .frame(width: narrow ? 26 : 34, alignment: .leading)
 
                             Text(b.role == .none ? "\(idx + 1)" : b.role.rawValue.capitalized)
                                 .font(TeFont.body)
@@ -1229,12 +1269,12 @@ struct TeParametricTable: View {
                                     onBeginUndo: { store.selectedBandIndex = idx; store.beginUndoGroup() },
                                     onDeltaSteps: { steps in
                                         store.mutate({ s in
-                                            if idx < s.bands.count { s.bands[idx].gain_db = (s.bands[idx].gain_db + steps * 0.5).clamped(to: -12...12) }
+                                            if idx < s.bands.count { s.bands[idx].gain_db = (s.bands[idx].gain_db + steps * 0.5).clamped(to: -dbRange...dbRange) }
                                         }, recordUndo: false)
                                     },
                                     onCommitNumber: { v in
                                         store.mutate({ s in
-                                            if idx < s.bands.count { s.bands[idx].gain_db = v.clamped(to: -12...12) }
+                                            if idx < s.bands.count { s.bands[idx].gain_db = v.clamped(to: -dbRange...dbRange) }
                                         }, recordUndo: false)
                                     },
                                     onReset: {
@@ -1300,9 +1340,10 @@ struct TeParametricTable: View {
                                 store.mutate { s in s.solo_band = isSolo ? nil : idx }
                             } label: {
                                 TeLed(on: isSolo)
+                                    .frame(width: narrow ? 40 : 70, height: 26, alignment: .leading)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .frame(width: narrow ? 40 : 70, alignment: .leading)
 
                             Spacer()
 
