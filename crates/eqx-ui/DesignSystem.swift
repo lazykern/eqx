@@ -244,36 +244,84 @@ extension ChannelMode {
     }
 }
 
-private final class ScrollWheelHolder: @unchecked Sendable {
-    var onScroll: (Double) -> Bool = { _ in false }
-    weak var view: NSView?
-    var monitor: Any?
+private final class ScrollWheelRouter: @unchecked Sendable {
+    static let shared = ScrollWheelRouter()
+    private static let pageScrollGrace: TimeInterval = 0.4
 
-    func install() {
+    private final class Weak {
+        weak var holder: ScrollWheelHolder?
+        init(_ h: ScrollWheelHolder) { holder = h }
+    }
+
+    private var holders: [Weak] = []
+    private var monitor: Any?
+    private var lastPassedAt: TimeInterval = 0
+    private weak var claimed: ScrollWheelHolder?
+
+    func add(_ h: ScrollWheelHolder) {
+        holders.removeAll { $0.holder == nil || $0.holder === h }
+        holders.append(Weak(h))
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self,
-                  let view = self.view,
-                  let win = view.window,
-                  event.window === win,
-                  !view.isHiddenOrHasHiddenAncestor else { return event }
-            let pt = view.convert(event.locationInWindow, from: nil)
-            guard view.visibleRect.contains(pt) else { return event }
-            let dy = Double(event.scrollingDeltaY)
-            if abs(dy) > 0.001, self.onScroll(event.hasPreciseScrollingDeltas ? dy / 8 : dy) {
-                return nil
-            }
-            return event
+            self?.route(event) ?? event
         }
     }
 
-    func remove() {
-        if let m = monitor { NSEvent.removeMonitor(m) }
-        monitor = nil
+    func remove(_ h: ScrollWheelHolder) {
+        holders.removeAll { $0.holder == nil || $0.holder === h }
+        if claimed === h { claimed = nil }
     }
 
-    deinit {
-        remove()
+    private func holder(at event: NSEvent) -> ScrollWheelHolder? {
+        for w in holders.reversed() {
+            guard let h = w.holder, let view = h.view, let win = view.window,
+                  event.window === win, !view.isHiddenOrHasHiddenAncestor else { continue }
+            let rect = view.bounds.intersection(view.visibleRect)
+            if rect.contains(view.convert(event.locationInWindow, from: nil)) { return h }
+        }
+        return nil
+    }
+
+    private func route(_ event: NSEvent) -> NSEvent? {
+        let ts = event.timestamp
+        let pageScrolling = ts - lastPassedAt < Self.pageScrollGrace
+        var target: ScrollWheelHolder?
+        if !event.momentumPhase.isEmpty {
+            target = nil
+        } else if event.phase.isEmpty {
+            target = pageScrolling ? nil : holder(at: event)
+        } else {
+            if event.phase.contains(.began) {
+                claimed = pageScrolling ? nil : holder(at: event)
+            }
+            target = claimed
+            if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+                claimed = nil
+            }
+        }
+        if let target {
+            let dy = Double(event.scrollingDeltaY)
+            if abs(dy) <= 0.001 { return nil }
+            if target.onScroll(event.hasPreciseScrollingDeltas ? dy / 8 : dy) { return nil }
+            if claimed === target { claimed = nil }
+        }
+        if abs(event.scrollingDeltaY) > 0.001 || abs(event.scrollingDeltaX) > 0.001 {
+            lastPassedAt = ts
+        }
+        return event
+    }
+}
+
+private final class ScrollWheelHolder: @unchecked Sendable {
+    var onScroll: (Double) -> Bool = { _ in false }
+    weak var view: NSView?
+
+    func install() {
+        ScrollWheelRouter.shared.add(self)
+    }
+
+    func remove() {
+        ScrollWheelRouter.shared.remove(self)
     }
 }
 
