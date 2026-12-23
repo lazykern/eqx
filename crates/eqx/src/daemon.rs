@@ -970,6 +970,43 @@ fn device_bypass(state: &DaemonState) -> bool {
     output_is_off(&state.prefs.off_outputs, state.settings_uid.as_deref())
 }
 
+pub fn should_suspend_engine(device_bypass: bool, persisted_bypass: bool, hold: bool, calls_bypass: bool, active_calls: bool) -> bool {
+    device_bypass || (persisted_bypass && !hold) || (calls_bypass && active_calls)
+}
+
+fn engine_suspended(state: &DaemonState) -> bool {
+    should_suspend_engine(
+        device_bypass(state),
+        state.persisted.bypass,
+        state.sync.hold,
+        state.prefs.calls_bypass,
+        !state.calls.active().is_empty(),
+    )
+}
+
+fn stop_engine(
+    state: &mut DaemonState,
+    analyzer: &mut Option<Analyzer>,
+    analyzer_pre: &mut Option<Analyzer>,
+    loudness_meter: &mut Option<LoudnessMeter>,
+    watcher: &mut Option<HalWatcher>,
+    silent_since: &mut Option<Instant>,
+) {
+    if state.engine.take().is_some() {
+        state.au_slots.clear();
+        state.active_layout.clear();
+        state.active_bypass.clear();
+        state.output_name.clear();
+        *analyzer = None;
+        *analyzer_pre = None;
+        *loudness_meter = None;
+        if let Some(w) = watcher.as_mut() {
+            w.watch_device(None);
+        }
+    }
+    *silent_since = None;
+}
+
 fn live_for(state: &DaemonState, persisted: &EqSettings) -> EqSettings {
     let mut s = persisted.clone();
     if state.sync.hold || device_bypass(state) {
@@ -1734,7 +1771,11 @@ fn run_loop() -> i32 {
     let mut gate = WakeGate::default();
     let startup_procs = list_audio_processes();
     seed_calls(&mut state, Instant::now(), &startup_procs);
-    let mut build: Option<Build> = Some(start_engine(None, state.settings.clone(), layouts(&state, &startup_procs)));
+    let mut build: Option<Build> = if engine_suspended(&state) {
+        None
+    } else {
+        Some(start_engine(None, state.settings.clone(), layouts(&state, &startup_procs)))
+    };
     let mut perm = capture_permission();
     let mut last_perm_check = Instant::now();
     let mut silent_since: Option<Instant> = None;
@@ -1766,6 +1807,12 @@ fn run_loop() -> i32 {
                     }
                     gate.finished(Instant::now(), true);
                     state.engine_error = None;
+                    if engine_suspended(&state) {
+                        drop(new);
+                        stop_engine(&mut state, &mut analyzer, &mut analyzer_pre, &mut loudness_meter, &mut watcher, &mut silent_since);
+                        refresh_health(&mut state, false, effective_permission(perm, audio_seen), false);
+                        continue;
+                    }
                     let mut eng = state.settings.for_engine(new.sample_rate);
                     presets::prepare_convolvers(&mut eng, new.sample_rate);
                     let _ = new.set_settings(eng);
@@ -1821,9 +1868,18 @@ fn run_loop() -> i32 {
             Ok(Job::Rpc(req, reply)) => {
                 let touches_apps = matches!(req, Request::SetAppVolume { .. } | Request::ClearApp { .. });
                 let touches_calls = matches!(req, Request::Calls { bypass: Some(_) });
+                let was_suspended = engine_suspended(&state);
                 let resp = handle(req, &mut state);
                 let _ = reply.send(resp);
-                if touches_apps {
+                let now_suspended = engine_suspended(&state);
+                if now_suspended {
+                    build = None;
+                    stop_engine(&mut state, &mut analyzer, &mut analyzer_pre, &mut loudness_meter, &mut watcher, &mut silent_since);
+                    refresh_health(&mut state, false, effective_permission(perm, audio_seen), false);
+                } else if was_suspended {
+                    deferred.output = true;
+                }
+                if touches_apps && !now_suspended {
                     if let Some(e) = state.engine.as_ref() {
                         apply_gains(e, &state.active_layout, &state.volumes);
                     }
@@ -1839,16 +1895,7 @@ fn run_loop() -> i32 {
                 gate.sleep();
                 build = None;
                 deferred = HalEvents::default();
-                if state.engine.take().is_some() {
-                    analyzer = None;
-                    analyzer_pre = None;
-                    loudness_meter = None;
-                    state.output_name.clear();
-                    if let Some(w) = watcher.as_mut() {
-                        w.watch_device(None);
-                    }
-                }
-                silent_since = None;
+                stop_engine(&mut state, &mut analyzer, &mut analyzer_pre, &mut loudness_meter, &mut watcher, &mut silent_since);
                 drop(ack);
                 refresh_health(&mut state, false, effective_permission(perm, audio_seen), false);
             }
@@ -2022,7 +2069,9 @@ fn run_loop() -> i32 {
                 }
                 _ => None,
             };
-            let need_procs = delta.is_some_and(|d| d <= 0.0) || state.prefs.calls_bypass || !state.calls.active().is_empty() || !state.app_sounds.is_empty();
+            let need_procs = delta.is_some_and(|d| d <= 0.0)
+                || ((state.prefs.calls_bypass || !state.calls.active().is_empty()) && (!device_bypass(&state) || state.engine.is_some()))
+                || !state.app_sounds.is_empty();
             let procs = if need_procs { list_audio_processes() } else { Vec::new() };
             if update_calls(&mut state, now, &procs) {
                 deferred.processes = true;
@@ -2073,7 +2122,8 @@ fn run_loop() -> i32 {
             debounce.note(now, ev);
         }
         let mut due = debounce.take_due(now).unwrap_or_default();
-        let fallback_every = if watcher.is_none() || state.engine.is_none() || start_failed { Duration::from_secs(1) } else { Duration::from_secs(5) };
+        let suspended = engine_suspended(&state);
+        let fallback_every = if watcher.is_none() || (state.engine.is_none() && !suspended) || start_failed { Duration::from_secs(1) } else { Duration::from_secs(5) };
         if last_fallback.elapsed() >= fallback_every {
             last_fallback = now;
             due = HalEvents::ALL;
@@ -2089,6 +2139,10 @@ fn run_loop() -> i32 {
                 deferred = due;
             } else {
                 build = react(&mut state, due);
+                if engine_suspended(&state) {
+                    stop_engine(&mut state, &mut analyzer, &mut analyzer_pre, &mut loudness_meter, &mut watcher, &mut silent_since);
+                    refresh_health(&mut state, false, effective_permission(perm, audio_seen), false);
+                }
             }
         }
     }
@@ -2171,6 +2225,15 @@ fn react(state: &mut DaemonState, due: HalEvents) -> Option<Build> {
         procs = Some(p);
     }
     let default_uid = default_output_uid().ok();
+    if let Some(u) = default_uid.as_deref()
+        && !is_virtual_loopback(u)
+        && state.settings_uid.as_deref() != Some(u)
+    {
+        switch_output_layers(state, u);
+    }
+    if engine_suspended(state) {
+        return None;
+    }
     let live = state.engine.as_ref().map(|e| LiveEngine { uid: &e.output_uid, device_rate: e.device_rate });
     let device_rate = state.engine.as_ref().and_then(|e| e.output_device).and_then(nominal_sample_rate);
     let plan = plan_rebuild(live, default_uid.as_deref(), device_rate, stale)?;
@@ -2200,6 +2263,9 @@ fn wake_build(state: &mut DaemonState) -> Option<Build> {
     update_calls(state, Instant::now(), &procs);
     if let Some(b) = react(state, HalEvents::ALL) {
         return Some(b);
+    }
+    if engine_suspended(state) {
+        return None;
     }
     let uid = state.engine.as_ref()?.output_uid.clone();
     println!("rebuilding on {uid} after wake");
@@ -4265,5 +4331,16 @@ mod tests {
         // Reset Effects clears fx_preset.
         assert!(call(&mut state, serde_json::json!({"cmd":"reset","scope":"effects"})).ok);
         assert!(state.fx_preset.is_none());
+    }
+
+    #[test]
+    fn engine_suspends_for_off_outputs_manual_off_and_active_calls_only() {
+        assert!(!should_suspend_engine(false, false, false, true, false));
+        assert!(should_suspend_engine(true, false, false, false, false), "off output suspends");
+        assert!(should_suspend_engine(false, true, false, false, false), "manual eqx off suspends");
+        assert!(!should_suspend_engine(false, false, true, false, false), "momentary A/B hold stays warm");
+        assert!(!should_suspend_engine(false, true, true, false, false), "hold keeps warm for instant A/B toggle");
+        assert!(should_suspend_engine(false, false, false, true, true), "active call with calls_bypass suspends");
+        assert!(!should_suspend_engine(false, false, false, false, true), "active call without calls_bypass keeps running");
     }
 }

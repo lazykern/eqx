@@ -831,6 +831,8 @@ pub struct MagicBoostState {
     t_hp_mid: Coeffs,
     t_ap_low: Coeffs,
     env: [f64; 3],
+    gains: [f32; 3],
+    tick: u8,
     att: f64,
     rel: f64,
     sm: f64,
@@ -1216,6 +1218,8 @@ impl EffectState {
                 t_hp_mid: hp(c.high_xover, sr),
                 t_ap_low: ap(c.high_xover, sr),
                 env: [0.0; 3],
+                gains: [1.0; 3],
+                tick: 0,
                 att: coef(12.0, sr),
                 rel: coef(160.0, sr),
                 sm,
@@ -1685,16 +1689,22 @@ impl EffectState {
                 let high_r = s.hp_mid_b[1].process(&s.c_hp_mid, s.hp_mid_a[1].process(&s.c_hp_mid, rem_r));
 
                 let bands = [(low_l, low_r), (mid_l, mid_r), (high_l, high_r)];
-                let targets = [0.18, 0.14, 0.08];
-                let max_boost = [0.65 * s.amount, 0.55 * s.amount + 0.35 * s.clarity, 0.85 * s.amount + 0.75 * s.clarity];
-                let mut gains = [1.0f32; 3];
                 for i in 0..3 {
                     let sq = 0.5 * ((bands[i].0 as f64).powi(2) + (bands[i].1 as f64).powi(2));
                     s.env[i] = if sq > s.env[i] { s.env[i] + (sq - s.env[i]) * (1.0 - s.att) } else { s.env[i] * s.rel + sq * (1.0 - s.rel) };
-                    let rms = s.env[i].sqrt().max(0.015);
-                    let g = (targets[i] / rms).powf(0.38 * s.amount);
-                    gains[i] = g.clamp(0.85, 1.0 + max_boost[i]) as f32;
                 }
+                if s.tick & 15 == 0 {
+                    let targets = [0.18, 0.14, 0.08];
+                    let max_boost = [0.65 * s.amount, 0.55 * s.amount + 0.35 * s.clarity, 0.85 * s.amount + 0.75 * s.clarity];
+                    let exp = 0.38 * s.amount;
+                    for i in 0..3 {
+                        let rms = s.env[i].sqrt().max(0.015);
+                        let g = (targets[i] / rms).powf(exp);
+                        s.gains[i] = g.clamp(0.85, 1.0 + max_boost[i]) as f32;
+                    }
+                }
+                s.tick = s.tick.wrapping_add(1);
+                let gains = s.gains;
                 let clarity = 1.0 + (s.clarity as f32) * 0.35;
                 let norm = 1.0 / (1.0 + 0.25 * (s.amount as f32));
                 let ol = (low_l * gains[0] + mid_l * gains[1] + high_l * gains[2] * clarity) * norm;
