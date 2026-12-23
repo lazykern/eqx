@@ -938,7 +938,7 @@ impl Chain {
                 {
                     bury(&mut self.graveyard, std::mem::replace(&mut slot.st, next));
                 }
-                let (da, db) = slot.dry.process(a, b, lat);
+                let (da, db) = if lat == 0 { (a, b) } else { slot.dry.process(a, b, lat) };
                 let target = slot.target();
                 if slot.on == 0.0 && target == 0.0 {
                     (a, b) = (da, db);
@@ -953,7 +953,7 @@ impl Chain {
                     (da + (wa - da) * g, db + (wb - db) * g)
                 };
             }
-            let (pa, pb) = self.fx_pad.process(a, b, FX_LATENCY - self.fx_latency);
+            let (pa, pb) = if self.fx_latency == FX_LATENCY { (a, b) } else { self.fx_pad.process(a, b, FX_LATENCY - self.fx_latency) };
             let (da, db) = self.fx_dry.process(fx_in_a, fx_in_b, FX_LATENCY);
             if self.fx_gate == 0.0 && self.fx_hold > 0 {
                 self.fx_hold -= 1;
